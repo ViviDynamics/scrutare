@@ -27,9 +27,11 @@ jobs:
     with:
       # 2026.11.48 is a computed release, so its pipeline.yml defaults qare-ref to an older one.
       qare-ref: '2026.11.48'
-      # The model scrutare's own reviews use (scrutare.yaml), through the same endpoint.
-      nare-base-url: https://litellm.vividynamics.com/v1
+      # The model scrutare's own reviews name (scrutare.yaml), through the public proxy: the
+      # endpoint scrutare.yaml names resolves only on the internal network, which
+      # GitHub-hosted runners are not on.
+      nare-base-url: https://llm.vividynamics.com/v1
       nare-model: gpt-6.1-sol
       nare-stream: 'true'
     secrets:
-      model-key: ${{ secrets.OPENAI_API_KEY }}
+      model-key: ${{ secrets.QARE_MODEL_KEY }}
