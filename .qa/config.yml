@@ -2,8 +2,10 @@ app:
   boot: { compose: compose.qa.yaml, service: app, build: { timeout: 25m } }
   health: { http: "http://localhost:{{run.app_port}}/healthz", timeout: 120s }
   # The App server holds no state worth planting: an empty job store is what a fresh
-  # installation serves. The seed is a no-op that proves the service answers a command.
-  seed: { command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app scrutare-app --help" }
+  # installation serves. The seed only proves the service runs a command: it prints the
+  # installed version. (scrutare-app takes no flags; run again, it would start a second
+  # server. The seed runs without a shell, so it takes no quoted argument either.)
+  seed: { command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app scrutare --version" }
 # No app.login: the API authenticates with a bearer token and webhooks with a signature, and
 # no criterion here needs a signed-in browser. The stack dials nothing outside itself (see
 # compose.qa.yaml and QA.md, Egress), so it has no stub.
