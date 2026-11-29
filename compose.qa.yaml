@@ -1,0 +1,44 @@
+# The QARE stack (.qa/config.yml boots it): the GitHub App server alone, with settings for this
+# stack only. Every value below is a throwaway: the private key is generated when the
+# container starts and never leaves it, the webhook secret and API token are fixed strings, and
+# the one installation and model origin are placeholders. The reconcile loop is off (SCRUTARE_APP_RECONCILE_SECONDS=0) and no
+# review is ever queued, so the worker never calls GitHub or a model and the stack dials
+# nothing outside itself. QARE publishes the app on a port of its own (QARE_APP_PORT).
+services:
+  app:
+    build:
+      context: .
+      dockerfile: qa.Dockerfile
+    command:
+      - sh
+      - -c
+      - >-
+        python -c "from cryptography.hazmat.primitives import serialization;
+        from cryptography.hazmat.primitives.asymmetric import rsa;
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048);
+        open('/run/scrutare/app.pem', 'wb').write(key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))"
+        && exec scrutare-app
+    environment:
+      SCRUTARE_APP_HOST: 0.0.0.0
+      SCRUTARE_APP_PORT: "8080"
+      SCRUTARE_APP_HEALTH_PORT: "8081"
+      SCRUTARE_APP_RECONCILE_SECONDS: "0"
+      SCRUTARE_APP_ID: "1"
+      SCRUTARE_APP_PRIVATE_KEY: /run/scrutare/app.pem
+      # Throwaway values for this stack only.
+      SCRUTARE_APP_WEBHOOK_SECRET: qa-webhook-secret
+      SCRUTARE_APP_API_TOKEN: qa-api-token
+      # One placeholder installation and model origin, because the settings require one of
+      # each. Neither is real: the repository name is no repository's, and .invalid never resolves.
+      SCRUTARE_APP_INSTALLATIONS: '{"qa-example/qa-repo": 1}'
+      SCRUTARE_APP_MODEL_ORIGINS: '["https://models.qa.invalid"]'
+      SCRUTARE_APP_DATA_DIR: /data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    ports:
+      - "127.0.0.1:${QARE_APP_PORT:-8080}:8080"

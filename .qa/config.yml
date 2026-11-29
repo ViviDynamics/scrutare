@@ -1,0 +1,20 @@
+app:
+  boot: { compose: compose.qa.yaml, service: app, build: { timeout: 25m } }
+  health: { http: "http://localhost:{{run.app_port}}/healthz", timeout: 120s }
+  # The App server holds no state worth planting: an empty job store is what a fresh
+  # installation serves. The seed is a no-op that proves the service answers a command.
+  seed: { command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app scrutare-app --help" }
+# No app.login: the API authenticates with a bearer token and webhooks with a signature, and
+# no criterion here needs a signed-in browser. The stack dials nothing outside itself (see
+# compose.qa.yaml and QA.md, Egress), so it has no stub.
+stubs: []
+visual:
+  widths: [1280]
+  themes: [light]
+suites:
+  - { name: app, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest tests/test_app.py", kind: command }
+  - { name: pytest, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit {{test}}", kind: command, filter: test, report: junit-xml }
+base:
+  # Compare every criterion at the base, including ones this pull request introduces.
+  criteria: all
+flavour: core

@@ -1,0 +1,25 @@
+# The QA image's build context (qa.Dockerfile): the whole tree the tests read, and nothing
+# local: no git metadata, agent state, virtualenvs, caches, runs, worktrees, environment, auth
+# or token files.
+.git
+.agents
+.superpowers
+.claude
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+.scrutare
+dist
+build
+*.egg-info
+repo.env
+.env
+.env.*
+**/*.token
+**/.gh_token
+**/token.txt
+**/*.pem
+**/*.key
