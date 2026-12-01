@@ -1,0 +1,10 @@
+#!/bin/sh
+# A QARE suite runs here, inside the booted `app` service of compose.qa.yaml, against the tree
+# and the pinned nare the QA image installed (qa.Dockerfile).
+#
+# The tests that build or run the release container are left out: they need docker, which the
+# booted service does not carry (CI runs them on the runner). Those are
+# tests/test_action_container.py.
+set -e
+cd /app
+exec pytest -q -p no:cacheprovider --ignore=tests/test_action_container.py "$@"

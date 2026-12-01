@@ -1,0 +1,10 @@
+#!/bin/sh
+# bin/qa-pytest, then the JUnit report printed on stdout after the progress output, so a
+# QARE run can count which tests a filter selected. The exit status is pytest's.
+set -e
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+status=0
+/app/bin/qa-pytest --junitxml="$report" "$@" || status=$?
+cat "$report" 2>/dev/null || true
+exit "$status"

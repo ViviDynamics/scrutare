@@ -1,0 +1,37 @@
+name: QARE
+
+# Caller of qare's reusable pipeline; the jobs live in the pinned release's pipeline.yml.
+# QARE checks the acceptance criteria of the issue a pull request closes, against the QA
+# stack in compose.qa.yaml (.qa/config.yml). This repository is public, so every job runs on
+# GitHub-hosted runners. The main lane is not enabled yet.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qare:
+    permissions:
+      actions: read
+      checks: write
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.11.48
+    with:
+      # 2026.11.48 is a computed release, so its pipeline.yml defaults qare-ref to an older one.
+      qare-ref: '2026.11.48'
+      # The model scrutare's own reviews name (scrutare.yaml), through the public proxy: the
+      # endpoint scrutare.yaml names resolves only on the internal network, which
+      # GitHub-hosted runners are not on.
+      nare-base-url: https://llm.vividynamics.com/v1
+      nare-model: gpt-6.1-sol
+      nare-stream: 'true'
+    secrets:
+      model-key: ${{ secrets.QARE_MODEL_KEY }}

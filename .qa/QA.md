@@ -1,0 +1,35 @@
+# scrutare under QARE
+
+scrutare is a code review harness: a CLI, a Python API and a GitHub App server
+(`scrutare-app`). QARE boots the App server alone, from `compose.qa.yaml`, with
+settings that are throwaway values for that stack.
+
+## What the stack serves
+
+The App server listens on the port QARE publishes:
+
+- `GET /healthz` answers 200 with `{"status": "ok"}` while the worker thread is alive.
+- `POST /webhook` admits a GitHub webhook. A body whose `X-Hub-Signature-256`
+  header does not match it under the webhook secret is refused with 401 and
+  `{"error": "invalid webhook signature"}`. The secret in this stack is
+  `qa-webhook-secret`; a check that needs a valid signature computes
+  `sha256=` and the hex HMAC-SHA256 of the exact body with that secret.
+- `GET /api/jobs/<id>` and `POST /api/reviews` need `Authorization: Bearer qa-api-token`,
+  and answer 401 without it.
+- Any other path answers 404 with `{"error": "route not found"}`.
+
+Prefer an http check for anything the API answers, and the `app` or `pytest`
+suite for behaviour the tests cover. `tests/test_app.py` holds the App
+server's tests; name a test file or `file::test` as the `pytest` suite's filter.
+
+## Login
+
+There is no browser sign-in. The API authenticates by bearer token and webhooks
+by signature, both above.
+
+## Egress
+
+The stack makes no outbound call. The reconcile loop that asks GitHub for
+missed webhooks is off, the one listed installation and model origin are
+placeholders, and no review is ever queued, so the worker never starts a run
+that would reach GitHub or a model.
