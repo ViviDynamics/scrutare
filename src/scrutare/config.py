@@ -344,6 +344,7 @@ DEFAULT_CHECKS_TIMEOUT = 3600
 MAX_CHECKS_TIMEOUT = 86400
 MAX_REQUIRED_CHECKS = 20
 MAX_CHECK_NAME = 200
+MAX_QUIET_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -361,6 +362,11 @@ class GitHubSettings:
     # `checks_timeout_seconds`. Read by the App only.
     require_checks: tuple[str, ...] = ()
     checks_timeout_seconds: int = DEFAULT_CHECKS_TIMEOUT
+    # Push bursts (#112), read by the App only and recorded only when set. The worker starts
+    # a push's review this long after the push, and a newer push restarts the wait.
+    quiet_seconds: int = 0
+    # Stop a running review when a newer push arrives, before it posts anything.
+    stop_superseded: bool = False
 
     def __post_init__(self) -> None:
         if type(self.review_drafts) is not bool:
@@ -375,6 +381,12 @@ class GitHubSettings:
         if type(seconds) is not int or not 0 < seconds <= MAX_CHECKS_TIMEOUT:
             raise ConfigError("github.checks_timeout_seconds: expected an integer from 1 to "
                               f"{MAX_CHECKS_TIMEOUT}")
+        quiet = self.quiet_seconds
+        if type(quiet) is not int or not 0 <= quiet <= MAX_QUIET_SECONDS:
+            raise ConfigError("github.quiet_seconds: expected an integer from 0 to "
+                              f"{MAX_QUIET_SECONDS}")
+        if type(self.stop_superseded) is not bool:
+            raise ConfigError("github.stop_superseded: expected a boolean")
 
 
 @dataclass(frozen=True)
@@ -657,6 +669,10 @@ class ReviewConfig:
             result["github"]["require_checks"] = list(self.github.require_checks)
         if self.github.checks_timeout_seconds != DEFAULT_CHECKS_TIMEOUT:
             result["github"]["checks_timeout_seconds"] = self.github.checks_timeout_seconds
+        if self.github.quiet_seconds:
+            result["github"]["quiet_seconds"] = self.github.quiet_seconds
+        if self.github.stop_superseded:
+            result["github"]["stop_superseded"] = True
         if self.context != ContextSettings():
             result["context"] = self.context.record()
             for field in ("include", "exclude", "related_paths"):
@@ -1032,7 +1048,8 @@ def _verdict(value: object) -> VerdictSettings:
 def _github(value: object) -> GitHubSettings:
     fields = _mapping(value, "github", ("post_mode", "human_reviewers", "paths",
                                         "timing_footer", "review_drafts", "require_checks",
-                                        "checks_timeout_seconds"))
+                                        "checks_timeout_seconds", "quiet_seconds",
+                                        "stop_superseded"))
     paths = _mapping(fields.get("paths", {}), "github.paths",
                      ("include", "exclude", "exclude_generated"))
     footer = fields.get("timing_footer", True)
@@ -1053,6 +1070,8 @@ def _github(value: object) -> GitHubSettings:
         fields.get("review_drafts", True),
         _strings(fields.get("require_checks", []), "github.require_checks"),
         fields.get("checks_timeout_seconds", DEFAULT_CHECKS_TIMEOUT),
+        fields.get("quiet_seconds", 0),
+        fields.get("stop_superseded", False),
     )
 
 
