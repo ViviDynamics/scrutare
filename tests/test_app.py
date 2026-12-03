@@ -785,3 +785,46 @@ def test_a_closed_pull_request_is_not_held_waiting_on_its_checks(tmp_path):
     assert work(tmp_path, store, client, cli)
     assert store.get(job["id"])["status"] != "held"
     assert client.check_reads == []
+
+
+# Push bursts (#112): the quiet period and stopping superseded reviews.
+
+def test_a_burst_of_pushes_inside_the_quiet_period_produces_one_review_of_the_last_head(
+        tmp_path, monkeypatch):
+    import time
+    clock = [1_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  quiet_seconds: 60\n")
+    cli = ReviewCLI(client)
+    first = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    waiting = store.get(first["id"])
+    assert (waiting["status"], waiting["not_before"]) == ("queued", 1_060.0)
+    clock[0] = 1_030.0
+    second = push(tmp_path, store, client, "b" * 40)  # Restarts the wait.
+    assert work(tmp_path, store, client, cli)
+    assert store.get(second["id"])["not_before"] == 1_090.0
+    clock[0] = 1_080.0
+    third = push(tmp_path, store, client, "c" * 40)
+    clock[0] = 1_089.0
+    assert work(tmp_path, store, client, cli)
+    assert store.get(third["id"])["not_before"] == 1_140.0
+    clock[0] = 1_139.0
+    assert not work(tmp_path, store, client, cli)
+    assert cli.reviewed == []
+    clock[0] = 1_140.0
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["c" * 40]
+    assert [store.get(job["id"])["status"] for job in (first, second, third)] == [
+        "superseded", "superseded", "posted"]
+
+
+def test_the_quiet_period_applies_to_pushes_only(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  quiet_seconds: 600\n")
+    cli = ReviewCLI(client)
+    job = store.enqueue("api:task", "owner/repo", 12, 456)
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+    assert store.get(job["id"])["status"] == "posted"

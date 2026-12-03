@@ -607,8 +607,15 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
             store.finish(job["id"], "unchanged",
                          {"reason": "replies are not enabled for this repository"})
             return
-        if (not reply and job["delivery"].startswith("webhook:")
-                and (not config.github.review_drafts or config.github.require_checks)
+        push = not reply and job["delivery"].startswith("webhook:")
+        if push and config.github.quiet_seconds:
+            # Opt-in (#112): start a push's review only once the pull request has been
+            # quiet this long. A newer push supersedes this job, so its wait restarts.
+            due = job["created"] + config.github.quiet_seconds
+            if time.time() < due:
+                store.defer(job["id"], due)
+                return
+        if (push and (not config.github.review_drafts or config.github.require_checks)
                 and hold_head(store, job, config, api, token)):
             # Opt-in (#111): a performer request is never held, and a reply reassesses a
             # head already reviewed.
