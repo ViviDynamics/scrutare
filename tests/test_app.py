@@ -964,3 +964,16 @@ def test_recovery_ends_a_lease_left_mid_stop_as_it_ends_any_interrupted_one(tmp_
     results = [store.get(job["id"]) for job in jobs]
     assert [job["status"] for job in results] == ["interrupted", "interrupted"]
     assert [job["result"]["delivery"] for job in results] == ["not_sent", "not_sent"]
+
+
+def test_docs_describe_the_quiet_period_and_stopping_superseded_reviews():
+    """The configuration, App and CLI docs cover push bursts (#112)."""
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    config = (docs / "config.md").read_text()
+    for field in ("github.quiet_seconds", "github.stop_superseded"):
+        assert f"| `{field}` |" in config
+    assert "## Push bursts (opt-in)" in config
+    assert "default" in config.split("## Push bursts (opt-in)", 1)[1].split("\n## ", 1)[0]
+    app = (docs / "app.md").read_text()
+    assert "\n## Push bursts\n" in app and "SCRUTARE_STOP_FILE" in app
+    assert "| 3 | Superseded" in (docs / "cli.md").read_text()
