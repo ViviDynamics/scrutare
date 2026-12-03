@@ -10,8 +10,16 @@ from pathlib import Path
 from typing import Any
 
 from scrutare.config import ReviewConfig, parse_config
+from scrutare.engine.attributes import generated_files
 from scrutare.engine.github import GitHubError, assert_pr_open, resolve_pr
-from scrutare.engine.paths import ChangedFile, parse_changed_files, select_changed_files
+from scrutare.engine.paths import (
+    ChangedFile,
+    ExcludedFile,
+    count_changed_lines,
+    excluded_changed_files,
+    parse_changed_files,
+    select_changed_files,
+)
 from scrutare.engine.repository_context import context_contents
 from scrutare.engine.routing import plan_routing
 from scrutare.engine.static_analysis import static_analysis_contents
@@ -151,7 +159,11 @@ def _expected(
         raise ReviewInputError(
             "Cannot prepare review inputs: captured files and diff sections disagree."
         )
-    selected = select_changed_files(files, config.github.paths)
+    generated = generated_files(run_dir, config, files)
+    selected = select_changed_files(files, config.github.paths, generated)
+    excluded = excluded_changed_files(
+        files, config.github.paths, generated,
+        {section.file: count_changed_lines(section.data) for section in sections})
     names = tuple(file.filename for file in selected)
     selected_names = frozenset(names)
     contents = {
@@ -177,8 +189,33 @@ def _expected(
         "include": list(config.github.paths.include),
         "exclude": list(config.github.paths.exclude),
         "files": list(names),
+        "excluded": [file.to_dict() for file in excluded],
     })
     return context["head_sha"], names, contents, manifest
+
+
+def saved_exclusions(run_dir: Path) -> tuple[tuple[str, ...], tuple[ExcludedFile, ...]] | None:
+    """The reviewed files and the excluded files a prepared run recorded.
+
+    None for a run with no prepared view, or one prepared before exclusions were recorded.
+    """
+    path = run_dir / "effective-files.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        manifest = _read_json(path)
+        if not isinstance(manifest, dict) or "excluded" not in manifest:
+            return None
+        files, excluded = manifest["files"], manifest["excluded"]
+        if (not isinstance(files, list) or any(not isinstance(name, str) for name in files)
+                or not isinstance(excluded, list)
+                or any(not isinstance(item, dict) or set(item) != {
+                    "filename", "reason", "pattern", "changed_lines"} for item in excluded)):
+            raise ValueError
+        return tuple(files), tuple(ExcludedFile(**item) for item in excluded)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ReviewInputError(
+            "Cannot read the prepared file selection; inspect the captured run.") from None
 
 
 def _verify(run_dir: Path, contents: dict[str, bytes], manifest: bytes) -> None:

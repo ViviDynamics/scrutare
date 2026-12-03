@@ -77,6 +77,11 @@ def _validate_settings(paths: PathSettings) -> None:
 def _matches(filename: str, pattern: str) -> bool:
     if "/" not in pattern:
         return fnmatchcase(filename.rsplit("/", 1)[-1], pattern)
+    return _matches_path(filename, pattern)
+
+
+def _matches_path(filename: str, pattern: str) -> bool:
+    """Match the whole repository path, one pattern segment per path segment."""
     parts = filename.split("/")
     # Positions in the path reachable after consuming each pattern segment.
     # A complete ** segment may consume any number of directories, including zero.
@@ -92,21 +97,140 @@ def _matches(filename: str, pattern: str) -> bool:
     return len(parts) in positions
 
 
-def select_changed_files(
-    files: tuple[ChangedFile, ...], paths: PathSettings,
-) -> tuple[ChangedFile, ...]:
-    """Keep canonical include matches unless either identity matches an exclusion."""
+@dataclass(frozen=True)
+class ExcludedFile:
+    """A changed file no reviewer sees, why, and how many diff lines it changed.
+
+    `reason` is `not_included` (no include pattern matched), `pattern` (the first exclude
+    pattern, in configured order, that matched either identity; `pattern` names it) or
+    `generated` (the head's .gitattributes marks it linguist-generated).
+    """
+
+    filename: str
+    reason: str
+    pattern: str | None
+    changed_lines: int
+
+    def __post_init__(self) -> None:
+        _path(self.filename, "excluded.filename")
+        if self.reason not in ("not_included", "pattern", "generated"):
+            raise FindingError("excluded.reason: expected not_included, pattern or generated")
+        if (self.reason == "pattern") != isinstance(self.pattern, str) or (
+                self.pattern is not None and not self.pattern.strip()):
+            raise FindingError("excluded.pattern: expected the matching pattern, only for one")
+        if type(self.changed_lines) is not int or self.changed_lines < 0:
+            raise FindingError("excluded.changed_lines: expected a nonnegative integer")
+
+    def to_dict(self) -> dict[str, object]:
+        return {"filename": self.filename, "reason": self.reason, "pattern": self.pattern,
+                "changed_lines": self.changed_lines}
+
+
+def _exclusion(file: ChangedFile, paths: PathSettings,
+               generated: frozenset[str]) -> tuple[str, str | None] | None:
+    if paths.include and not any(_matches(file.filename, p) for p in paths.include):
+        return "not_included", None
+    names = tuple(name for name in (file.filename, file.previous_filename) if name is not None)
+    for pattern in paths.exclude:
+        if any(_matches(name, pattern) for name in names):
+            return "pattern", pattern
+    if any(name in generated for name in names):
+        return "generated", None
+    return None
+
+
+def _checked(files: tuple[ChangedFile, ...], paths: PathSettings,
+             generated: frozenset[str]) -> None:
     _validate_settings(paths)
     if not isinstance(files, tuple):
         raise FindingError("files: expected a tuple")
+    if not isinstance(generated, frozenset) or any(
+            not isinstance(name, str) for name in generated):
+        raise FindingError("generated: expected a frozenset of paths")
     _unique(files)
-    return tuple(
-        file for file in files
-        if (not paths.include or any(_matches(file.filename, pattern) for pattern in paths.include))
-        and not any(
-            _matches(name, pattern)
-            for name in (file.filename, file.previous_filename)
-            if name is not None
-            for pattern in paths.exclude
-        )
-    )
+
+
+def select_changed_files(
+    files: tuple[ChangedFile, ...], paths: PathSettings,
+    generated: frozenset[str] = frozenset(),
+) -> tuple[ChangedFile, ...]:
+    """Keep canonical include matches unless either identity is excluded.
+
+    An identity is excluded when an exclude pattern matches it, or when it is in
+    `generated`, the paths the head marks linguist-generated.
+    """
+    _checked(files, paths, generated)
+    return tuple(file for file in files if _exclusion(file, paths, generated) is None)
+
+
+def excluded_changed_files(
+    files: tuple[ChangedFile, ...], paths: PathSettings,
+    generated: frozenset[str] = frozenset(), changed_lines: dict[str, int] | None = None,
+) -> tuple[ExcludedFile, ...]:
+    """Every changed file selection leaves out, in canonical order, with its reason."""
+    _checked(files, paths, generated)
+    counts = changed_lines or {}
+    result = []
+    for file in files:
+        exclusion = _exclusion(file, paths, generated)
+        if exclusion is not None:
+            result.append(ExcludedFile(file.filename, exclusion[0], exclusion[1],
+                                       counts.get(file.filename, 0)))
+    return tuple(result)
+
+
+def count_changed_lines(section: bytes) -> int:
+    """Added plus removed lines of one file's diff section; 0 for a binary or mode change."""
+    count = 0
+    in_hunk = False
+    for line in section.split(b"\n"):
+        if line.startswith(b"@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in (b"+", b"-"):
+            count += 1
+    return count
+
+
+_GENERATED_ON = ("linguist-generated", "linguist-generated=true")
+_GENERATED_OFF = ("-linguist-generated", "linguist-generated=false", "!linguist-generated")
+
+
+def generated_rules(text: str) -> tuple[tuple[str, bool], ...]:
+    """The linguist-generated rules of one root .gitattributes, in file order.
+
+    Each rule is a pattern and whether it sets (True) or unsets (False) the attribute.
+    Comments, macro definitions and quoted patterns are skipped, as are patterns ending in
+    `/`, which git matches only against directories and so never against a file.
+    """
+    rules = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "[attr]", '"')):
+            continue
+        pattern, *attributes = line.split()
+        value = None
+        for attribute in attributes:
+            if attribute in _GENERATED_ON:
+                value = True
+            elif attribute in _GENERATED_OFF:
+                value = False
+        if value is None or pattern.endswith("/") or not pattern.strip("/"):
+            continue
+        rules.append((pattern, value))
+    return tuple(rules)
+
+
+def _attribute_matches(filename: str, pattern: str) -> bool:
+    # A leading slash anchors a pattern to the root, as any inner slash does.
+    if pattern.startswith("/"):
+        return _matches_path(filename, pattern[1:])
+    return _matches(filename, pattern)
+
+
+def is_generated(filename: str, rules: tuple[tuple[str, bool], ...]) -> bool:
+    """Whether the last rule that matches the path sets linguist-generated."""
+    state = False
+    for pattern, value in rules:
+        if _attribute_matches(filename, pattern):
+            state = value
+    return state

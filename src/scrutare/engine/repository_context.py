@@ -58,9 +58,12 @@ def _revision(pr: dict[str, Any], side: str) -> tuple[str | None, str]:
     return repo["full_name"], sha
 
 
-def _candidates(files_data: object, config: ReviewConfig) -> list[dict[str, Any]]:
+def _candidates(files_data: object, config: ReviewConfig, run: Path) -> list[dict[str, Any]]:
+    from scrutare.engine.attributes import generated_files
+
     files = parse_changed_files(files_data)
-    eligible = {file.filename for file in select_changed_files(files, config.github.paths)}
+    eligible = {file.filename for file in select_changed_files(
+        files, config.github.paths, generated_files(run, config, files))}
     result: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for file in sorted(files, key=lambda file: file.filename):
@@ -114,7 +117,7 @@ def _capture_repository_context(client: RepositoryObjectClient, run: Path, confi
     if not config.context.enabled:
         return
     metadata = _json(run / "metadata.json")
-    candidates = _candidates(_json(run / "files.json"), config)
+    candidates = _candidates(_json(run / "files.json"), config, run)
     revisions = {side: _revision(metadata["pull_request"], side) for side in ("base", "head")}
     trees: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {}
     roots: dict[str, str | None] = {}
@@ -215,11 +218,11 @@ def _context_contents(run: Path, config: ReviewConfig) -> dict[str, bytes]:
     manifest_bytes = regular(directory / MANIFEST)
     manifest = _json(directory / MANIFEST)
     metadata = _json(run / "metadata.json")
-    candidates = _candidates(_json(run / "files.json"), config)
+    candidates = _candidates(_json(run / "files.json"), config, run)
     # Iterative projections preserve the parent's complete context, separately from child anchors.
     source = run / "context-source-files.json"
     if source.exists() or source.is_symlink():
-        candidates = _candidates(_json(source), config)
+        candidates = _candidates(_json(source), config, run)
     if (not isinstance(manifest, dict) or set(manifest) != {
                 "schema_version", "source", "settings", "revisions", "entries",
                 "retained_bytes", "tree_requests", "truncated"}

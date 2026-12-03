@@ -165,3 +165,106 @@ def test_selection_rejects_duplicate_direct_records_before_filtering():
     with pytest.raises(FindingError):
         select_changed_files((ChangedFile("docs/a.py", "added"),
                               ChangedFile("docs/a.py", "removed")), PathSettings())
+
+
+def test_defaults_exclude_lock_vendored_minified_and_snapshot_files_but_keep_manifests():
+    lock_files = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock",
+                  "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "web/package-lock.json",
+                  "services/api/go.sum")
+    bundled = ("vendor/github.com/x/y.go", "third_party/vendor/lib.rb",
+               "node_modules/left-pad/index.js", "web/node_modules/a/b.js",
+               "static/app.min.js", "static/app.min.css", "tests/__snapshots__/view.snap")
+    manifests = ("package.json", "Gemfile", "go.mod", "Cargo.toml", "pyproject.toml",
+                 "web/package.json")
+    sources = ("src/vendor.py", "src/vendors/a.py", "app.js", "lock.py", "uv.locked")
+    names = lock_files + bundled + manifests + sources
+    assert select(names, exclude=PathSettings().exclude) == manifests + sources
+
+
+def test_excluded_files_carry_their_reason_and_changed_lines():
+    from scrutare.engine.paths import (
+        ExcludedFile,
+        count_changed_lines,
+        excluded_changed_files,
+        parse_changed_files,
+    )
+
+    files = parse_changed_files([
+        {"filename": "src/app.py", "status": "modified"},
+        {"filename": "uv.lock", "status": "modified"},
+        {"filename": "src/gen/api.py", "status": "added"},
+        {"filename": "docs/guide.md", "status": "modified"},
+        {"filename": "other/x.py", "status": "modified"},
+    ])
+    excluded = excluded_changed_files(
+        files, PathSettings(("src/**", "uv.lock", "docs/**")), frozenset({"src/gen/api.py"}),
+        {"uv.lock": 120, "src/gen/api.py": 7, "docs/guide.md": 3, "other/x.py": 2})
+    assert excluded == (
+        ExcludedFile("uv.lock", "pattern", "uv.lock", 120),
+        ExcludedFile("src/gen/api.py", "generated", None, 7),
+        ExcludedFile("docs/guide.md", "pattern", "docs/**", 3),
+        ExcludedFile("other/x.py", "not_included", None, 2),
+    )
+    assert excluded[0].to_dict() == {"filename": "uv.lock", "reason": "pattern",
+                                     "pattern": "uv.lock", "changed_lines": 120}
+    section = (b"diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n"
+               b"@@ -1,3 +1,3 @@\n context\n-old\n+new\n+++plus\n---minus\n")
+    assert count_changed_lines(section) == 4
+    assert count_changed_lines(b"diff --git a/x.bin b/x.bin\nBinary files differ\n") == 0
+    for reason, pattern, lines in (("pattern", None, 1), ("generated", "*.py", 1),
+                                   ("other", None, 1), ("pattern", "x", -1)):
+        with pytest.raises(FindingError):
+            ExcludedFile("a.py", reason, pattern, lines)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("gen/** linguist-generated\n", {"gen/a.py", "gen/keep.py", "gen/deep/b.py"}),
+    ("*.pb.go linguist-generated=true\n", {"api.pb.go", "deep/x.pb.go"}),
+    ("/root.js linguist-generated\n", {"root.js"}),
+    ("gen/** linguist-generated\ngen/keep.py -linguist-generated\n",
+     {"gen/a.py", "gen/deep/b.py"}),
+    ("gen/** linguist-generated\ngen/keep.py linguist-generated=false\n",
+     {"gen/a.py", "gen/deep/b.py"}),
+    ("gen/** linguist-generated\ngen/keep.py !linguist-generated\n",
+     {"gen/a.py", "gen/deep/b.py"}),
+    ("# gen/** linguist-generated\n[attr]gen linguist-generated\n", set()),
+    ("gen/ linguist-generated\n\"gen/a.py\" linguist-generated\n", set()),
+    ("gen/** text eol=lf\n*.py linguist-vendored\n", set()),
+])
+def test_linguist_generated_rules_follow_gitattributes_order(text, want):
+    from scrutare.engine.paths import generated_rules, is_generated
+
+    names = ("gen/a.py", "gen/keep.py", "gen/deep/b.py", "api.pb.go", "deep/x.pb.go",
+             "root.js", "deep/root.js", "src/app.py")
+    rules = generated_rules(text)
+    assert {name for name in names if is_generated(name, rules)} == want
+
+
+def test_selection_leaves_out_generated_identities_after_patterns():
+    from scrutare.engine.paths import parse_changed_files, select_changed_files
+
+    files = parse_changed_files([
+        {"filename": "src/app.py", "status": "modified"},
+        {"filename": "src/gen.py", "status": "modified"},
+        {"filename": "src/new.py", "previous_filename": "gen/old.py", "status": "renamed"},
+    ])
+    selected = select_changed_files(files, PathSettings(), frozenset({"src/gen.py", "gen/old.py"}))
+    assert tuple(file.filename for file in selected) == ("src/app.py",)
+    with pytest.raises(FindingError):
+        select_changed_files(files, PathSettings(), {"src/gen.py"})
+
+
+def test_docs_list_every_default_exclude_and_how_to_extend_them():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/path-filters.md").read_text(encoding="utf-8")
+    reference = (root / "docs/config.md").read_text(encoding="utf-8")
+    listed = "[" + ", ".join(f'"{pattern}"' for pattern in PathSettings().exclude) + "]"
+    assert f"    exclude: {listed}\n" in guide
+    assert listed in reference
+    assert "exclude_generated" in guide and "exclude_generated" in reference
+    # Keeping the defaults and adding one is spelled out with the full default list.
+    assert "## Keep the defaults and add to them" in guide
+    section = guide.split("## Keep the defaults and add to them", 1)[1].split("\n## ", 1)[0]
+    assert all(f'"{pattern}"' in section for pattern in PathSettings().exclude)

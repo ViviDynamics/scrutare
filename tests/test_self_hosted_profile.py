@@ -11,7 +11,7 @@ from test_replay import bundle
 from test_replay_structured_output import marker_line
 from test_review_inputs import capture as capture
 
-from scrutare.config import ConfigError, explain_config, parse_config
+from scrutare.config import ConfigError, PathSettings, explain_config, parse_config
 from scrutare.engine.nare_session import _rail_argv, _rail_options
 from scrutare.engine.session_models import NareCapability
 from scrutare.interfaces.cli import main
@@ -205,7 +205,8 @@ def test_a_configuration_without_a_profile_records_and_launches_as_before():
         "verdict": {"blocking_categories": ["correctness", "security", "regression"],
                     "advisory_categories": ["style", "consistency", "docs"]},
         "github": {"post_mode": "review", "human_reviewers": [],
-                   "paths": {"include": [], "exclude": ["docs/**", "*.md"]}},
+                   # Deliberate: the default exclude list grew (#113).
+                   "paths": {"include": [], "exclude": list(PathSettings().exclude)}},
     }, indent=2) + "\n"
     rail = config.models.default
     assert _rail_argv(rail, CAPABLE) + _rail_options(rail) == [

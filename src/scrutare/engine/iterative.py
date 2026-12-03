@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from scrutare.config import ReviewConfig
+from scrutare.engine.attributes import ATTRIBUTES_FILE
 from scrutare.engine.panel import PanelResult, run_panel
 from scrutare.engine.panel_artifacts import encode_panel, preflight_panel, publish_panel
 from scrutare.engine.recovery import frozen_history, record_history_input, remember_history
@@ -132,6 +133,9 @@ def _project(run: Path, config: ReviewConfig, patches: dict[str, bytes]) -> Path
     (child / "diff.patch").write_bytes(b"".join(patches.values()))
     for name in ("comments.json", "reviews.json", "review_comments.json"):
         (child / name).write_bytes(b"[]\n")
+    if (run / ATTRIBUTES_FILE).exists():
+        # The parent's context candidates name generated files; the child reads them alike.
+        shutil.copyfile(run / ATTRIBUTES_FILE, child / ATTRIBUTES_FILE)
     if config.context.enabled:
         contents = context_contents(run, config)
         directory = child / "repository-context"

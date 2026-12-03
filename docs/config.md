@@ -49,7 +49,8 @@ Errors identify a field path or YAML location without echoing field values.
 | `github.post_mode` | `review` (blocking review), `comment` (never blocks) | `review` |
 | `github.human_reviewers` | List of nonempty reviewer-name strings for escalation | `[]` |
 | `github.paths.include` | List of nonempty glob strings | `[]` |
-| `github.paths.exclude` | List of nonempty glob strings | `["docs/**", "*.md"]` |
+| `github.paths.exclude` | List of nonempty glob strings; an explicit list replaces the whole default ([keep the defaults and add to them](path-filters.md#keep-the-defaults-and-add-to-them)) | `["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]` |
+| `github.paths.exclude_generated` | Boolean; `true` also leaves out files the head's root `.gitattributes` marks `linguist-generated` ([path filters](path-filters.md#what-the-defaults-leave-out)) | `true` |
 | `github.timing_footer` | Boolean; `false` leaves the [review time line](#review-timing) out of the posted summary | `true` |
 | `findings.protocol_correction` | Boolean; `true` requires v2 evidence and OpenAI rails; takes precedence over citation correction | `false` (off) |
 | `findings.citation_correction` | Boolean; `true` requires `findings.evidence: v2` and `provider: openai` on every rail | `false` (off) |
