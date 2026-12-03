@@ -21,6 +21,8 @@ LOCAL_VERSION = "2026.10.2"
 CALVER = re.compile(r"[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
+# The CLI exit for a draft the configuration holds (github.review_drafts: false).
+HELD = 5
 
 
 class ActionError(ValueError):
@@ -370,6 +372,22 @@ def review() -> int:
         finally:
             for number_signal, handler in handlers.items():
                 signal.signal(number_signal, handler)
+    if code == HELD:
+        # The configuration holds this draft (github.review_drafts: false). Nothing was
+        # reviewed or posted, which is a successful execution with no verdict.
+        held = document(stdout_path.read_bytes())
+        head = scalar(held.get("head_sha"))
+        if (
+            type(held.get("schema_version")) is not int
+            or held["schema_version"] != 1
+            or held.get("scrutare_version") != version
+            or held.get("status") != "held"
+            or held.get("reason") != "draft"
+            or SHA.fullmatch(head) is None
+        ):
+            raise ActionError("invalid held result contract")
+        emit({"held": "draft", "head-sha": head})
+        return 0
     if code != 0:
         return code if code > 0 else 128 - code
     raw = stdout_path.read_bytes()

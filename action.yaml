@@ -10,8 +10,11 @@ outputs:
     description: Recorded posted verdict, only after successful execution.
     value: ${{ steps.review.outputs.verdict }}
   head-sha:
-    description: Captured commit reviewed by Scrutare.
+    description: Captured commit reviewed by Scrutare, or the draft head it held.
     value: ${{ steps.review.outputs.head-sha }}
+  held:
+    description: "`draft` when github.review_drafts is false and the pull request is a draft; no review was posted."
+    value: ${{ steps.review.outputs.held }}
   run-dir:
     description: Runner-local evidence directory for the successful review.
     value: ${{ steps.review.outputs.run-dir }}

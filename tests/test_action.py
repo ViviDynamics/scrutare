@@ -679,3 +679,39 @@ def test_review_refuses_invalid_owned_release_version_before_docker(runner, tmp_
     assert invoke(env, "review").returncode == 1
     assert outputs(env) == {}
     assert not docker.with_suffix(".log").exists()
+
+
+def held_document(**changes):
+    record = {"schema_version": 1, "scrutare_version": "2026.10.2", "status": "held",
+              "reason": "draft", "head_sha": HEAD_SHA} | changes
+    return json.dumps(record, indent=2, sort_keys=True) + "\n"
+
+
+def test_action_reports_a_held_draft_without_a_review(runner, tmp_path):
+    """A draft the configuration holds succeeds with a `held` output and no verdict (#111)."""
+    env, prepared, _, docker = review_context(
+        runner, tmp_path, {"exit": 5, "stdout": held_document(),
+                           "stderr": "scrutare: pull request is a draft\n"})
+    result = invoke(env, "review")
+    assert result.returncode == 0, result.stderr
+    assert outputs(env) == {"held": "draft", "head-sha": HEAD_SHA}
+    evidence = Path(prepared["evidence-root"])
+    assert (evidence / "cli-stdout.bin").read_text() == held_document()
+    assert len(docker.with_suffix(".log").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("stdout", [
+    "",
+    "{broken",
+    held_document(status="posted"),
+    held_document(reason="checks_failed"),
+    held_document(reason="draft\nverdict=approve"),
+    held_document(head_sha="not-a-sha"),
+    held_document(scrutare_version="2026.10.0"),
+    held_document(schema_version=2),
+])
+def test_action_refuses_an_unvalidated_held_document(runner, tmp_path, stdout):
+    env, _, _, _ = review_context(runner, tmp_path, {"exit": 5, "stdout": stdout})
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert outputs(env) == {}
