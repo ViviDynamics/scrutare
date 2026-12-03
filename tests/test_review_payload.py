@@ -318,7 +318,7 @@ def test_summary_lists_excluded_paths_grouped_by_reason():
 
 
 def test_excluded_names_are_quoted_text_and_a_long_list_is_counted():
-    from scrutare.poster.payload import EXCLUDED_LISTED
+    from scrutare.poster.payload import EXCLUDED_CHARACTERS, EXCLUDED_LISTED
 
     hostile = excluded(("vendor/@team/[x](https:e)<b>.go", "pattern", "**/vendor/**", 2))
     body = build(excluded=hostile).body
@@ -329,6 +329,14 @@ def test_excluded_names_are_quoted_text_and_a_long_list_is_counted():
     body = build(excluded=many).body
     assert body.count("\n- vendor/") == EXCLUDED_LISTED
     assert "\nand 5 more\n" in body
+    # Long names are bounded by characters too, whatever their count.
+    deep = "/".join(["d" * 200] * 20)
+    long = excluded(*((f"vendor/{deep}/f{index}.go", "pattern", "**/vendor/**", 1)
+                      for index in range(30)))
+    body = build(excluded=long).body
+    assert len(body) < EXCLUDED_CHARACTERS + 1000
+    assert body.count("\n- vendor/") == EXCLUDED_CHARACTERS // len(
+        f"- vendor/{deep}/f10.go (1 changed line)")
 
 
 def test_nothing_reviewed_is_a_comment_and_never_an_approval():

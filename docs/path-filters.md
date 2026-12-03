@@ -165,8 +165,9 @@ Marked linguist-generated in .gitattributes (1, 40 changed lines):
 ```
 
 File names and patterns are quoted text, escaped like every other captured
-string, since a pull request's author chooses its file names. At most 100 names
-are listed; the rest of each group is counted (`and 12 more`). A run with
+string, since a pull request's author chooses its file names. At most 100 names,
+in at most 20,000 characters, are listed; the rest of each group is counted
+(`and 12 more`). A run with
 nothing left out posts the summary it always did.
 
 ## Nothing left to review

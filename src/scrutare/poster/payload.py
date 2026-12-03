@@ -105,8 +105,10 @@ def _field(label: str, text: str, *, neutralize_mentions: bool = False) -> str:
     return f"{label}:\n\n" + "\n".join(quoted)
 
 
-# A summary lists at most this many excluded paths; the rest of each group is counted.
+# A summary lists at most this many excluded paths, in at most this many characters, so a
+# review body stays far inside GitHub's limit; the rest of each group is counted.
 EXCLUDED_LISTED = 100
+EXCLUDED_CHARACTERS = 20000
 
 
 def _lines(count: int) -> str:
@@ -127,7 +129,7 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
     total = sum(file.changed_lines for file in excluded)
     noun = "file" if len(excluded) == 1 else "files"
     parts = [f"Not reviewed: {len(excluded)} {noun} ({_lines(total)}), left out by path filters."]
-    listed = 0
+    listed = size = 0
     for (reason, pattern), files in groups.items():
         if reason == "pattern":
             assert pattern is not None
@@ -138,11 +140,13 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
             heading = "Matched no include pattern"
         lines = [f"{heading} ({len(files)}, {_lines(sum(f.changed_lines for f in files))}):"]
         for file in files:
-            if listed == EXCLUDED_LISTED:
+            line = (f"- {_escape(file.filename, neutralize_mentions=True)} "
+                    f"({_lines(file.changed_lines)})")
+            if listed == EXCLUDED_LISTED or size + len(line) > EXCLUDED_CHARACTERS:
                 break
             listed += 1
-            lines.append(f"- {_escape(file.filename, neutralize_mentions=True)} "
-                         f"({_lines(file.changed_lines)})")
+            size += len(line)
+            lines.append(line)
         hidden = len(files) - (len(lines) - 1)
         if hidden:
             lines.append(f"and {hidden} more")
