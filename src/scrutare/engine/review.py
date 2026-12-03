@@ -322,7 +322,10 @@ async def review_pr(
         raise
     except (asyncio.CancelledError, KeyboardInterrupt) as error:
         confirmed = confirmed or isinstance(error, PostingInterruptedError)
-        if not confirmed and stop_requested():
+        posting = run_dir is not None and any(
+            (run_dir / name).exists() or (run_dir / name).is_symlink()
+            for name in ("posting.json", "reply-posting.json"))
+        if not confirmed and not posting and stop_requested():
             # The caller stopped this review for a newer push before anything was posted.
             raise ReviewSupersededError(
                 "a newer push superseded this review; it was stopped before posting.",
