@@ -338,3 +338,38 @@ def test_stop_interrupts_a_running_cli_then_kills_sessions_in_their_own_groups(t
     # After stop, a claimed job is released rather than started.
     with pytest.raises(WorkerStopping):
         runner([sys.executable, "-c", "pass"], capture_output=True, shell=False, timeout=5)
+
+
+def test_interrupt_stops_only_the_running_cli_and_the_worker_keeps_running(tmp_path):
+    """A review stopped for a newer push is interrupted like one at its deadline, but the
+    worker is not shutting down: the next job still runs (#112)."""
+    import sys
+
+    from scrutare.interfaces.app_server import WorkerProcess
+    runner = WorkerProcess(grace=1)
+    ready = tmp_path / "ready"
+    script = ("import pathlib, signal, sys, time\n"
+              "def stop(*_):\n"
+              "    pathlib.Path(sys.argv[1]).with_suffix('.stopped').write_text('1')\n"
+              "    sys.exit(130)\n"
+              "signal.signal(signal.SIGINT, stop)\n"
+              "pathlib.Path(sys.argv[1]).write_text('1')\n"
+              "time.sleep(30)\n")
+    runner.interrupt()  # Nothing running: nothing happens.
+    def interrupt_when_ready():
+        for _ in range(600):
+            if ready.exists():
+                break
+            time.sleep(0.01)
+        runner.interrupt()
+    thread = threading.Thread(target=interrupt_when_ready)
+    thread.start()
+    started = time.monotonic()
+    completed = runner([sys.executable, "-c", script, str(ready)], capture_output=True,
+                       timeout=30)
+    thread.join()
+    assert completed.returncode == 130
+    assert time.monotonic() - started < 20
+    assert ready.with_suffix(".stopped").read_text() == "1"
+    assert runner([sys.executable, "-c", "print('next')"], capture_output=True,
+                  timeout=30).stdout == b"next\n"

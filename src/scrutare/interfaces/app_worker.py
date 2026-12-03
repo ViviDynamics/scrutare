@@ -8,11 +8,13 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ from scrutare.config import ConfigError, ReviewConfig, parse_config
 from scrutare.engine.github import TOKEN_FILE_VARIABLE
 from scrutare.engine.preflight import PreflightError, PreflightReport, run_preflight
 from scrutare.engine.session_models import NareRuntime
+from scrutare.engine.stopping import STOP_FILE_VARIABLE
 from scrutare.interfaces.app import (
     CHECK_SUITE_ACTIONS,
     CHECK_SUITE_EVENT,
@@ -439,6 +442,59 @@ class TokenRefresher:
         self.path.unlink(missing_ok=True)
 
 
+# How often a running review checks for a newer push of its pull request (#112).
+STOP_POLL_SECONDS = 2.0
+STOP_FILE = "stop"
+
+
+def _posting_started(runs: set[Path]) -> bool:
+    """Whether any of these runs began posting a review or a threaded response."""
+    return any((run / name).exists() or (run / name).is_symlink()
+               for run in runs for name in ("posting.json", "reply-posting.json"))
+
+
+class SupersedeWatcher:
+    """Stop the running review when a newer push of its pull request is queued (#112).
+
+    Opt-in with `github.stop_superseded`. It never stops a run that began posting: that
+    review finishes, and the newer head is reviewed after it. To stop, it writes the job's
+    stop file, which tells the CLI the interruption is for a newer push, then interrupts
+    the CLI as the job deadline would.
+    """
+
+    def __init__(self, store: JobStore, job: dict[str, Any], runs: Path, known: set[Path],
+                 stop_file: Path, interrupt: Callable[[], None]):
+        self.store, self.job, self.runs, self.known = store, job, runs, known
+        self.stop_file, self.interrupt = stop_file, interrupt
+        self.superseded_by: str | None = None
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="supersede-watch", daemon=True)
+
+    def _run(self) -> None:
+        while not self._done.wait(STOP_POLL_SECONDS):
+            try:
+                newer = self.store.newer_push(self.job["repository"], self.job["number"],
+                                              self.job["id"])
+                if newer is None:
+                    continue
+                if _posting_started(_runs(self.runs) - self.known):
+                    return
+                _write_token(self.stop_file, json.dumps({"superseded_by": newer}))
+            except (AppError, OSError, sqlite3.Error):
+                continue  # A missed check is retried; the review is never stopped blind.
+            self.superseded_by = newer
+            self.interrupt()
+            return
+
+    def __enter__(self) -> SupersedeWatcher:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._done.set()
+        self._thread.join()
+
+
 def _run_timing(runs: set[Path]) -> dict[str, Any] | None:
     """The latest new run's timing record, for jobs that stopped before a CLI result."""
     for run in sorted(runs, reverse=True):
@@ -664,12 +720,19 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
             argv.extend(("--whole-review-retry", "--expected-head",
                          api.head(job["repository"], job["number"], token)))
         known = _runs(runs)
+        watcher: SupersedeWatcher | None = None
+        interrupt = getattr(runner, "interrupt", None)
+        if push and config.github.stop_superseded and callable(interrupt):
+            stop_file = root / STOP_FILE
+            stop_file.unlink(missing_ok=True)
+            environment[STOP_FILE_VARIABLE] = str(stop_file)
+            watcher = SupersedeWatcher(store, job, runs, known, stop_file, interrupt)
         started = time.monotonic()
         refresher = TokenRefresher(
             token_file, lambda: api.installation_token(job["repository"], job["installation"]),
             initial=token, interval=refresh_seconds)
         try:
-            with refresher:
+            with refresher, watcher if watcher is not None else nullcontext():
                 completed = runner(argv, cwd=repository_root, env=environment,
                                    capture_output=True, shell=False,
                                    timeout=settings.job_timeout)
@@ -690,6 +753,21 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
         # CLI diagnostics exclude credentials. Save both streams for failed-run inspection.
         (root / "stdout.json").write_bytes(completed.stdout)
         (root / "stderr.log").write_bytes(completed.stderr)
+        if watcher is not None and watcher.superseded_by is not None and code != 0:
+            # Stopped for a newer push (#112). Superseded only when the journal shows
+            # nothing was sent; otherwise it is the interruption it would have been.
+            delivery, _ = _journal(_runs(runs) - known)
+            if delivery == "not_sent":
+                superseded: dict[str, Any] = {
+                    "superseded_by": watcher.superseded_by,
+                    "reason": "a newer push arrived; the review was stopped before posting",
+                    "delivery": delivery, "work_dir": str(root), "exit_code": code,
+                    **measured}
+                timing = _run_timing(_runs(runs) - known)
+                if timing is not None:
+                    superseded["timing"] = timing
+                store.finish(job["id"], "superseded", superseded)
+                return
         if code == HELD_EXIT:
             # The pull request became a draft after the worker's own read.
             try:
