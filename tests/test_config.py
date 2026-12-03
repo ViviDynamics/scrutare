@@ -759,3 +759,50 @@ def test_exclude_generated_is_a_recorded_boolean_only_when_turned_off():
     for value in ("'false'", "1", "[]", "null"):
         with pytest.raises(ConfigError, match="github.paths.exclude_generated"):
             parse_config(MINIMAL + f"github: {{paths: {{exclude_generated: {value}}}}}\n")
+
+
+def test_review_drafts_and_require_checks_default_off():
+    """Without the settings every draft and every head is reviewed, as before (#111)."""
+    config = parse_config(MINIMAL)
+    assert config.github.review_drafts is True
+    assert config.github.require_checks == ()
+    assert config.github.checks_timeout_seconds == 3600
+    # The recorded configuration keeps its bytes: the new fields appear only when set.
+    assert set(config.to_dict()["github"]) == {"post_mode", "human_reviewers", "paths"}
+
+
+def test_hold_settings_parse_record_and_round_trip():
+    import json
+
+    config = parse_config(MINIMAL + "github:\n  review_drafts: false\n"
+                          "  require_checks: [test, lint]\n  checks_timeout_seconds: 900\n")
+    assert config.github.review_drafts is False
+    assert config.github.require_checks == ("test", "lint")
+    assert config.github.checks_timeout_seconds == 900
+    recorded = config.to_dict()["github"]
+    assert recorded["review_drafts"] is False
+    assert recorded["require_checks"] == ["test", "lint"]
+    assert recorded["checks_timeout_seconds"] == 900
+    assert parse_config(json.dumps(config.to_dict())) == config
+    # A timeout without named checks is recorded too, so a replay sees the same settings.
+    timeout = parse_config(MINIMAL + "github: {checks_timeout_seconds: 60}\n")
+    assert timeout.to_dict()["github"]["checks_timeout_seconds"] == 60
+
+
+@pytest.mark.parametrize(("text", "field"), [
+    ("github: {review_drafts: 'false'}", "github.review_drafts"),
+    ("github: {review_drafts: null}", "github.review_drafts"),
+    ("github: {require_checks: test}", "github.require_checks"),
+    ("github: {require_checks: ['']}", r"github.require_checks\[0\]"),
+    ("github: {require_checks: [test, test]}", "github.require_checks"),
+    ("github: {require_checks: [" + ", ".join(f"c{i}" for i in range(21)) + "]}",
+     "github.require_checks"),
+    ("github: {require_checks: ['" + "x" * 201 + "']}", "github.require_checks"),
+    ("github: {checks_timeout_seconds: 0}", "github.checks_timeout_seconds"),
+    ("github: {checks_timeout_seconds: 1.5}", "github.checks_timeout_seconds"),
+    ("github: {checks_timeout_seconds: true}", "github.checks_timeout_seconds"),
+    ("github: {checks_timeout_seconds: 86401}", "github.checks_timeout_seconds"),
+])
+def test_invalid_hold_settings_name_their_field(text, field):
+    with pytest.raises(ConfigError, match=field):
+        parse_config(MINIMAL + text + "\n")
