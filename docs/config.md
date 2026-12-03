@@ -1255,7 +1255,9 @@ seconds for a newer push of the same pull request. When one is queued and the
 review has not begun posting, the worker stops it: it writes the job's stop
 file, which the CLI is given in `SCRUTARE_STOP_FILE`, and interrupts the CLI as
 it would at the job deadline. The CLI stops its sessions, keeps its run as an
-interrupted run, posts nothing and exits 3 (superseded). The job is recorded
+interrupted run, posts nothing and exits 3 (superseded); on Python 3.10 the
+interruption can reach the CLI outside the review and exit 130 instead, which
+the worker treats the same when nothing was sent. The job is recorded
 `superseded`, naming the newer job, with `delivery: not_sent` and the run's
 [`timing`](#review-timing), which carries the tokens the stopped sessions
 spent; each session's own record keeps its usage, as an interrupted session's

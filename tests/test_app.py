@@ -839,10 +839,11 @@ class StoppableCLI:
     """
 
     def __init__(self, tmp_path, store, client, *, newer="b" * 40, posting=False,
-                 newer_delivery=None):
+                 newer_delivery=None, stopped_exit=3):
         import threading
         self.tmp_path, self.store, self.client = tmp_path, store, client
         self.newer, self.posting, self.newer_delivery = newer, posting, newer_delivery
+        self.stopped_exit = stopped_exit
         self.interrupted = threading.Event()
         self.stop_file = None
 
@@ -874,7 +875,7 @@ class StoppableCLI:
                                                           "head_sha": "a" * 40}))
             return subprocess.CompletedProcess(argv, 0, raw, b"")
         return subprocess.CompletedProcess(
-            argv, 3, b"", b"scrutare: a newer push superseded this review; it was stopped")
+            argv, self.stopped_exit, b"", b"scrutare: a newer push superseded this review")
 
 
 @pytest.fixture
@@ -883,13 +884,15 @@ def fast_watch(monkeypatch):
     monkeypatch.setattr(app_worker, "STOP_POLL_SECONDS", 0.01)
 
 
+@pytest.mark.parametrize("stopped_exit", [3, 130])
 def test_a_newer_push_stops_the_running_review_which_records_its_usage_and_posts_nothing(
-        tmp_path, fast_watch):
+        tmp_path, fast_watch, stopped_exit):
     """A stopped review records the usage it actually spent and posts nothing, and the
-    newer head is queued and reviewed (#112)."""
+    newer head is queued and reviewed (#112). On Python 3.10 a stop can reach the CLI
+    outside the review and exit 130; with nothing sent it is the same stop."""
     store = JobStore(tmp_path / "jobs.sqlite")
     client = HoldClient(b"github:\n  stop_superseded: true\n")
-    stoppable = StoppableCLI(tmp_path, store, client)
+    stoppable = StoppableCLI(tmp_path, store, client, stopped_exit=stopped_exit)
     running = push(tmp_path, store, client, "a" * 40, "opened")
     assert work(tmp_path, store, client, stoppable)
     assert stoppable.interrupted.is_set()
@@ -900,7 +903,7 @@ def test_a_newer_push_stops_the_running_review_which_records_its_usage_and_posts
     assert stop == {"superseded_by": newer}
     assert stopped["result"]["superseded_by"] == newer
     assert stopped["result"]["delivery"] == "not_sent"
-    assert stopped["result"]["exit_code"] == 3
+    assert stopped["result"]["exit_code"] == stopped_exit
     assert stopped["result"]["timing"] == {"tokens": 1234, "output_tokens": 56}
     assert store.reviewed("owner/repo", 12, "a" * 40) is None
     cli = ReviewCLI(client)
