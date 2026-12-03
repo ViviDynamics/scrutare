@@ -93,8 +93,10 @@ class AppSettings:
 class JobStore:
     """SQLite admissions and leases; running work is never replayed after restart.
 
-    Statuses: queued, running, then posted, unchanged, failed, interrupted, superseded or
-    not_started. A queued job may wait until ``not_before`` after a failed preflight.
+    Statuses: queued, running, then posted, unchanged, failed, interrupted, superseded,
+    not_started or held. A queued job may wait until ``not_before`` after a failed
+    preflight. A held job (#111) is admitted again by a later event for its head, and one
+    waiting on checks is also claimed again at its ``not_before``.
     """
 
     def __init__(self, path: Path, max_pending: int = 100):
@@ -114,7 +116,8 @@ class JobStore:
             db.execute("CREATE INDEX IF NOT EXISTS jobs_target ON jobs (repository, number)")
             # Added with the route preflight; older stores gain the columns empty.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
-            for column in ("not_before REAL", "preflight TEXT"):
+            # `held_since` came with holds (#111): when a head first waited on its checks.
+            for column in ("not_before REAL", "preflight TEXT", "held_since REAL"):
                 if column.split()[0] not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
             db.execute("""CREATE TABLE IF NOT EXISTS redeliveries (
@@ -133,7 +136,13 @@ class JobStore:
         return job
 
     def enqueue(self, delivery: str, repository: str, number: int,
-                installation: int, head: str | None = None) -> dict[str, Any]:
+                installation: int, head: str | None = None, *,
+                held_only: bool = False) -> dict[str, Any]:
+        """Admit a job, or return the one already admitted for this delivery.
+
+        ``held_only`` admits nothing new: it only revives a head held for its checks, and
+        otherwise answers ``{"status": "ignored"}`` (a completed check suite, #111).
+        """
         if not isinstance(delivery, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", delivery):
             raise AppError("invalid delivery identity")
         webhook = delivery.startswith("webhook:")
@@ -145,11 +154,17 @@ class JobStore:
                         repository, number, installation):
                 raise AppError("delivery identity conflicts with prior target", 409)
             # A head that was superseded before any review is admitted again when it
-            # returns, for example after a force-push back to it.
-            revive = (prior is not None and webhook and prior["status"] == "superseded"
+            # returns, for example after a force-push back to it. A held head is admitted
+            # again by a later event for it, such as `ready_for_review`.
+            revive = (prior is not None and webhook
+                      and prior["status"] in ("superseded", "held")
                       and head is not None and db.execute(
                           "SELECT 1 FROM jobs WHERE repository = ? AND number = ? "
                           "AND reviewed = ?", (repository, number, head)).fetchone() is None)
+            if held_only and not (revive and prior["status"] == "held" and str(
+                    json.loads(prior["result"] or "{}").get("reason", "")).startswith(
+                        "checks_")):
+                return {"status": "ignored"}
             if prior is not None and not revive:
                 return self._job(prior)
             identity = prior["id"] if prior is not None else uuid.uuid4().hex
@@ -165,11 +180,13 @@ class JobStore:
             elif webhook:
                 # One queued push per pull request. The review that runs captures the
                 # head current then, so older queued pushes announce heads that are gone,
-                # and one author cannot fill the queue for every other pull request.
+                # and one author cannot fill the queue for every other pull request. A
+                # held head is gone too: only the newest head is worth waiting for.
                 db.execute(
-                    "UPDATE jobs SET status = 'superseded', result = ? WHERE status = 'queued' "
+                    "UPDATE jobs SET status = 'superseded', result = ?, not_before = NULL, "
+                    "held_since = NULL WHERE status IN ('queued', 'held') AND id != ? "
                     "AND repository = ? AND number = ? AND delivery LIKE 'webhook:%'",
-                    (json.dumps({"superseded_by": identity}), repository, number))
+                    (json.dumps({"superseded_by": identity}), identity, repository, number))
             count = db.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
             if count >= self.max_pending:
@@ -200,8 +217,9 @@ class JobStore:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM jobs WHERE status = 'queued' AND (not_before IS NULL "
-                "OR not_before <= ?) ORDER BY created, rowid LIMIT 1", (current,)
+                "SELECT * FROM jobs WHERE (status = 'queued' AND (not_before IS NULL "
+                "OR not_before <= ?)) OR (status = 'held' AND not_before <= ?) "
+                "ORDER BY created, rowid LIMIT 1", (current, current)
             ).fetchone()
             if row is None:
                 return None
@@ -226,6 +244,23 @@ class JobStore:
             cursor = db.execute("UPDATE jobs SET status = ?, result = ?, reviewed = ? "
                                 "WHERE id = ? AND status = 'running'",
                                 (status, json.dumps(result, allow_nan=False), reviewed, identity))
+            if cursor.rowcount != 1:
+                raise AppError("job does not own a running lease", 409)
+
+    def hold(self, identity: str, result: dict[str, Any], *,
+             recheck_at: float | None = None, since: float | None = None) -> None:
+        """Hold a running job's head without a review, recording why (#111).
+
+        ``recheck_at`` claims it again then, for a head whose checks are still pending.
+        ``since`` starts the hold's clock, kept from the first such hold; without it the
+        clock is cleared.
+        """
+        with closing(self._connect()) as db, db:
+            cursor = db.execute(
+                "UPDATE jobs SET status = 'held', result = ?, not_before = ?, "
+                "held_since = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(held_since, ?) END "
+                "WHERE id = ? AND status = 'running'",
+                (json.dumps(result, allow_nan=False), recheck_at, since, since, identity))
             if cursor.rowcount != 1:
                 raise AppError("job does not own a running lease", 409)
 

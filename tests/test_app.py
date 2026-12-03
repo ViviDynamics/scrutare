@@ -375,3 +375,86 @@ def test_push_event_from_an_unlisted_repository_is_refused_before_its_body_is_re
         admit_webhook(settings(tmp_path), JobStore(tmp_path / "jobs.sqlite"), "pull_request",
                       "delivery", signature, body)
     assert refused.value.status == 403
+
+
+def test_held_job_records_its_reason_and_a_later_event_for_its_head_admits_it_again(tmp_path):
+    """A held head is recorded `held` with its reason, and is not reviewed twice (#111)."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "draft", "head": "a" * 40})
+    held = store.get(job["id"])
+    assert (held["status"], held["result"]) == ("held", {"reason": "draft", "head": "a" * 40})
+    assert held["not_before"] is None and held["held_since"] is None
+    # Held is not pending work: it never blocks admission and is never claimed by itself.
+    assert store.claim() is None
+    with pytest.raises(AppError, match="running lease"):
+        store.hold(job["id"], {"reason": "draft"})
+    # `ready_for_review` (or any event) announcing the same head admits the same job again.
+    again = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    assert (again["id"], again["status"], again["result"]) == (job["id"], "queued", None)
+    store.claim()
+    store.finish(job["id"], "posted", {"head_sha": "a" * 40}, reviewed="a" * 40)
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)["status"] == "posted"
+
+
+def test_held_jobs_do_not_count_against_the_admission_cap(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite", max_pending=1)
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "draft"})
+    assert store.enqueue("webhook:other", "owner/repo", 13, 456, "c" * 40)["status"] == "queued"
+
+
+def test_a_held_head_waiting_on_checks_is_checked_again_when_due(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim(now=1000.0)
+    store.hold(job["id"], {"reason": "checks_pending"}, recheck_at=1300.0, since=1000.0)
+    held = store.get(job["id"])
+    assert (held["status"], held["not_before"], held["held_since"]) == ("held", 1300.0, 1000.0)
+    assert store.claim(now=1299.0) is None
+    rechecked = store.claim(now=1300.0)
+    assert (rechecked["id"], rechecked["status"]) == (job["id"], "running")
+    # The hold's start is kept across rechecks and revivals, so its timeout cannot slide.
+    store.hold(job["id"], {"reason": "checks_pending"}, recheck_at=1600.0, since=1300.0)
+    assert store.get(job["id"])["held_since"] == 1000.0
+    store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    assert store.get(job["id"])["held_since"] == 1000.0
+    # A hold for another reason (a draft) starts no clock.
+    store.claim(now=2000.0)
+    store.hold(job["id"], {"reason": "draft"})
+    assert store.get(job["id"])["held_since"] is None
+
+
+def test_a_new_push_supersedes_a_held_head(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    held = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(held["id"], {"reason": "checks_failed"})
+    pushed = store.enqueue("webhook:h2", "owner/repo", 12, 456, "b" * 40)
+    assert store.get(held["id"])["status"] == "superseded"
+    assert store.get(held["id"])["result"] == {"superseded_by": pushed["id"]}
+    assert store.get(pushed["id"])["status"] == "queued"
+
+
+def test_check_suite_revival_admits_only_a_head_held_for_its_checks(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    # Nothing admitted for the head: a completed check suite creates no job.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    assert store.claim() is None
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    # A queued or running head is left alone.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    store.claim()
+    store.hold(job["id"], {"reason": "draft"})
+    # A draft is admitted again by `ready_for_review`, never by its checks.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "checks_failed"})
+    revived = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40, held_only=True)
+    assert (revived["id"], revived["status"]) == (job["id"], "queued")
