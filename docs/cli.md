@@ -92,6 +92,7 @@ GitHub access. See
 | 1 | Configuration, runtime, capture, execution, posting or required persistence failed. |
 | 2 | Command-line usage error. |
 | 4 | The opt-in route preflight failed; nothing was started. Stdout is a `status: not_started` document with the `reason`. See [the configuration reference](config.md#route-preflight-opt-in). |
+| 5 | `github.review_drafts` is `false` and the pull request is a draft; nothing was started, captured or posted. Stdout is a `status: held` document with `reason: draft` and the `head_sha` read. See [holds](config.md#holds-for-drafts-and-required-checks-opt-in). |
 | 130 | Interrupted; owned session processes are cleaned up. |
 
 Success writes exactly the UTF-8 bytes in `result.json` to stdout. The JSON

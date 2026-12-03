@@ -71,7 +71,8 @@ implemented. Every model call goes through the separately pinned nare runtime.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Optional provider credentials matching the trusted config, forwarded only when present. |
 | GitHub runner environment | Event file/name, repository, run ID/attempt, workspace, temp and output paths must be supplied by the runner. |
 | `outputs.verdict` | `approve`, `changes_requested`, or `escalated`, emitted only after one successful posted CLI result is validated. |
-| `outputs.head-sha` | Captured reviewed SHA from the CLI, which can differ from event head after a force-push. |
+| `outputs.head-sha` | Captured reviewed SHA from the CLI, which can differ from event head after a force-push. For a held draft, the head the CLI read. |
+| `outputs.held` | `draft` when the configuration sets `github.review_drafts: false` and the pull request is a draft. The step succeeds with no review, no verdict and no run directory. Unset otherwise. |
 | `outputs.run-dir` | Absolute runner-local run directory, useful only in this job; download the uploaded artifact for durable evidence. |
 
 There are no command, engine, image, executable, model, budget, URL or identity
@@ -81,6 +82,13 @@ uses only the base repository and exact base SHA, without credential persistence
 submodules or LFS. The Action copies only the regular trusted config into a
 separate read-only container mount and runs as the host UID/GID with `HOME=/tmp`.
 The caller's source checkout and home are never container mounts.
+
+A draft the configuration holds ([holds](config.md#holds-for-drafts-and-required-checks-opt-in))
+is not an error: the CLI exits 5 with a validated `status: held` document and
+the Action sets `held` and `head-sha` and succeeds. Mark the pull request ready
+and the `ready_for_review` event, which the caller above already lists, reviews
+it. The Action ignores `github.require_checks`; order the review after the
+checks it should wait for with `needs:` in the same workflow.
 
 One CLI review runs, with no wrapper retry. A posted `changes_requested` verdict
 is a successful execution; branch protection should enforce the review itself.

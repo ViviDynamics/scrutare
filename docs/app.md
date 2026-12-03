@@ -2,7 +2,9 @@
 
 The App service admits signed `pull_request` events on `opened`, `synchronize`,
 `reopened`, and `ready_for_review`, and signed `pull_request_review_comment`
-events on `created` and `edited` that [reply on a review thread](#replies-on-review-threads).
+events on `created` and `edited` that [reply on a review thread](#replies-on-review-threads),
+and signed `check_suite` events on `completed`, which admit again a head
+[held for its required checks](#holds).
 Its worker calls the same installed
 `scrutare review` CLI used by standalone callers, so the `panel`,
 [iterative](iterative-review.md) and [debate](debate.md) strategies and every
@@ -79,7 +81,8 @@ before any model call and names the missing file or invalid field. Three current
 The App requires Contents read, Issues read, Pull requests write, and Metadata
 read permissions, with the Pull request webhook subscription. Answering replies
 additionally needs the **Pull request review comment** subscription and no
-further permission. Each job obtains
+further permission. A repository that sets `github.require_checks` additionally
+needs **Checks** read and the **Check suite** subscription ([holds](#holds)). Each job obtains
 a fresh installation token narrowed to exactly its repository and these
 permissions. That token lasts one hour. The worker renews it while the review
 runs (see [Job deadline and token refresh](#job-deadline-and-token-refresh)) and
@@ -142,6 +145,7 @@ describes.
 | `interrupted` | The CLI was interrupted (exit 130 or a signal), reached the job deadline, was running when the service restarted, or ended with a review POST whose outcome is unknown. |
 | `superseded` | A webhook job that needed no review of its own. Its `result` names the job that covers it. |
 | `not_started` | The repository's opt-in route preflight failed on every attempt. No review was started and nothing was posted: `delivery` is `not_sent`, `reason` is the last failure's and `preflight` lists every attempt. |
+| `held` | The repository's opt-in [holds](#holds) kept this head from a review: `result.reason` says why and `result.head` names the head. Nothing was started, spent or posted. A later event for the head admits the job again. |
 
 Every `failed` and `interrupted` result carries `delivery`, read from the run's
 posting journal rather than inferred from the exit code:
@@ -191,6 +195,44 @@ pending work, not the job table or lifetime disk usage.
 Jobs run sequentially under one process-wide filesystem lock. State is SQLite on
 local or block-backed storage; NFS is unsupported.
 
+## Holds
+
+A repository opts in with `github.review_drafts: false` or
+`github.require_checks` in its default-branch `scrutare.yaml`
+([configuration](config.md#holds-for-drafts-and-required-checks-opt-in)). Before
+the model origin check, the route preflight and the CLI, the worker reads the
+pull request's current head and draft state, and with `require_checks` the
+latest check runs of each named check on that head. A held job starts nothing,
+spends nothing and posts nothing. Its `result.reason` is one of:
+
+| Reason | Meaning | What admits the head again |
+| --- | --- | --- |
+| `draft` | The pull request is a draft and `review_drafts` is `false`. | `ready_for_review` (or any `pull_request` event at that head). |
+| `checks_failed` | A named check completed with a conclusion other than `success`, `neutral` or `skipped`. `result.checks` gives each named check's state. The head is never reviewed while that stays true. | A completed check suite, for example after the check is re-run. |
+| `checks_pending` | A named check has not completed. | A completed check suite, or a read every five minutes (`result.recheck_at`). |
+| `checks_missing` | A named check has no run on the head yet. | The same as `checks_pending`. |
+| `checks_timed_out` | A named check was still pending or missing `checks_timeout_seconds` after the head was first held (`result.waited_seconds`). It is not read again on a timer. | A completed check suite; the wait's start is kept, so it is reviewed only once its checks pass. |
+| `checks_unreadable` | The check runs could not be read: usually the App lacks Checks read. `result.error` says so. | A completed check suite. |
+
+A hold applies only to webhook push jobs. A performer API request is an
+explicit ask and is never held; a reply job reassesses a head already reviewed.
+A held job does not count against `SCRUTARE_APP_MAX_PENDING`, and a new push
+supersedes it as it supersedes a queued job, so each pull request keeps at most
+one waiting head. A `check_suite` event never creates a job: it admits again
+only a head already held for its checks, at each pull request the suite lists
+whose base is this repository. Missed suite deliveries are requested again like
+pushes. A pull request made a draft after the worker's read is held by the CLI
+itself (exit 5), and the job is recorded `held` the same way.
+
+Reading check runs needs **Checks** read, and admitting a held head when its
+checks finish needs the **Check suite** event. Only the App's owner can grant
+them, under **Permissions & events**. The worker asks for a separate token with
+only Checks read, and only for a repository that sets `require_checks`, so
+installations that do not use it need no change. Without the permission every
+such head is held as `checks_unreadable`; without the subscription a head held
+as pending still reaches a decision through its five-minute reads and the
+timeout, but a failed or timed-out head waits for a new push.
+
 ## Performer API
 
 `POST /api/reviews` with `Authorization: Bearer <api-token>` and JSON:
@@ -216,15 +258,16 @@ acknowledged and ignored. The response carries only the job's `status` and
 signature, so admission is keyed on signed content: the repository, pull request
 number and announced head SHA. A redelivery, a replay under a new delivery ID,
 and a later `reopened` or `ready_for_review` event at the same head all return
-the job already admitted for that head. A head whose job failed is therefore
-reviewed again only by a new push or a performer API request.
+the job already admitted for that head, unless that job is
+[held](#holds): then the event admits it again. A head whose job failed is
+therefore reviewed again only by a new push or a performer API request.
 
 GitHub does not redeliver a failed webhook on its own. A delivery that arrives
 while the service is down, restarting, unreachable or at its admission cap (503)
 would otherwise be lost. At startup and every `SCRUTARE_APP_RECONCILE_SECONDS`
 the service lists the App's recent deliveries and asks GitHub to redeliver
-reviewable `pull_request` and reply `pull_request_review_comment` events from its
-allowlisted installations that failed
+reviewable `pull_request`, reply `pull_request_review_comment` and completed
+`check_suite` events from its allowlisted installations that failed
 in transport or with a 5xx status. Redelivered events pass the same signed
 admission. The bounds are the 100 most recent delivery records, the last 24
 hours, and three accepted requests per delivery. A failed check is reported on

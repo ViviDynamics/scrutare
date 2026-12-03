@@ -42,12 +42,12 @@ check runs and are not read.
 
 ## Tasks
 
-- [ ] 1. Configuration: `test_config.py` defaults off, parsing and refusals, and
+- [x] 1. Configuration: `test_config.py` defaults off, parsing and refusals, and
   the recorded configuration unchanged by default.
-- [ ] 2. CLI draft hold (`status: held`, exit 5, no run): `test_cli.py`.
-- [ ] 3. Action reports a held draft (`held` output, no review): `test_action.py`.
-- [ ] 4. Job store: `held` status, revival by a later event, rechecks, supersede:
+- [x] 2. CLI draft hold (`status: held`, exit 5, no run): `test_cli.py`.
+- [x] 3. Action reports a held draft (`held` output, no review): `test_action.py`.
+- [x] 4. Job store: `held` status, revival by a later event, rechecks, supersede:
   `test_app.py`.
-- [ ] 5. Worker holds drafts and checks; `check_suite` admission; timeouts and
+- [x] 5. Worker holds drafts and checks; `check_suite` admission; timeouts and
   missing checks: `test_app.py`, `test_app_worker.py`.
-- [ ] 6. Docs: `config.md`, `app.md`, `pipeline.md`, `cli.md`.
+- [x] 6. Docs: `config.md`, `app.md`, `pipeline.md`, `cli.md`.

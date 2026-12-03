@@ -749,3 +749,24 @@ def test_check_suite_events_are_authenticated_and_authorized(tmp_path):
     with pytest.raises(AppError, match="invalid check suite event"):
         deliver(tmp_path, store, {**check_suite("a" * 40), "check_suite": {
             "head_sha": "not-a-sha", "pull_requests": []}}, "check_suite")
+
+
+def test_docs_describe_every_hold_setting_reason_and_surface():
+    """The configuration, App, CLI and Action docs cover what the holds record (#111)."""
+    from pathlib import Path
+
+    from scrutare.interfaces.app_worker import HOLD_REASONS
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    config = (docs / "config.md").read_text()
+    for field in ("github.review_drafts", "github.require_checks",
+                  "github.checks_timeout_seconds"):
+        assert f"| `{field}` |" in config
+    assert "## Holds for drafts and required checks (opt-in)" in config
+    app = (docs / "app.md").read_text()
+    assert "| `held` |" in app and "## Holds" in app
+    section = app.split("\n## Holds\n", 1)[1].split("\n## ", 1)[0]
+    documented = {line.split("`")[1] for line in section.splitlines() if line.startswith("| `")}
+    assert documented == set(HOLD_REASONS)
+    assert "**Checks** read" in app and "**Check suite**" in app
+    assert "| 5 | `github.review_drafts` is `false`" in (docs / "cli.md").read_text()
+    assert "| `outputs.held` |" in (docs / "pipeline.md").read_text()

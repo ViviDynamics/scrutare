@@ -299,6 +299,9 @@ CHECKS_RECHECK_SECONDS = 300
 PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 # The CLI's exit for a draft the configuration holds.
 HELD_EXIT = 5
+# Every reason a held job records (docs/app.md, Holds).
+HOLD_REASONS = ("draft", "checks_failed", "checks_pending", "checks_missing",
+                "checks_timed_out", "checks_unreadable")
 
 
 def check_states(runs: dict[str, list[dict[str, Any]]]) -> dict[str, str]:

@@ -52,6 +52,9 @@ Errors identify a field path or YAML location without echoing field values.
 | `github.paths.exclude` | List of nonempty glob strings; an explicit list replaces the whole default ([keep the defaults and add to them](path-filters.md#keep-the-defaults-and-add-to-them)) | `["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]` |
 | `github.paths.exclude_generated` | Boolean; `true` also leaves out files the head's root `.gitattributes` marks `linguist-generated` ([path filters](path-filters.md#what-the-defaults-leave-out)) | `true` |
 | `github.timing_footer` | Boolean; `false` leaves the [review time line](#review-timing) out of the posted summary | `true` |
+| `github.review_drafts` | Boolean; `false` gives a draft pull request no review until it is marked ready ([holds](#holds-for-drafts-and-required-checks-opt-in)) | `true` |
+| `github.require_checks` | Up to 20 distinct check run names, each at most 200 characters, that must all pass before the App reviews a head ([holds](#holds-for-drafts-and-required-checks-opt-in)) | `[]` (off) |
+| `github.checks_timeout_seconds` | Integer from 1 to 86400: how long the App waits on a required check that is pending or missing | `3600` |
 | `findings.protocol_correction` | Boolean; `true` requires v2 evidence and OpenAI rails; takes precedence over citation correction | `false` (off) |
 | `findings.citation_correction` | Boolean; `true` requires `findings.evidence: v2` and `provider: openai` on every rail | `false` (off) |
 | `findings.citation_check` | `post_session`, or `session` (requires `findings.evidence: v2` and a nare release that advertises `check_command`; excludes both correction turns) | `post_session` |
@@ -1177,6 +1180,54 @@ trigger a reassessment. The default section is omitted from canonical
 configuration, so existing captured configurations and iterative histories are
 unchanged. See [iterative review](iterative-review.md#replies-on-scrutare-threads-opt-in).
 
+
+## Holds for drafts and required checks (opt-in)
+
+Agent workflows push to drafts and to failing heads again and again, and each
+review of them is spent on code that is about to change. Two settings hold such
+a head without a review. Both are off by default, and the canonical
+configuration records them only when set, so existing configurations, captured
+runs and iterative histories are unchanged.
+
+```yaml
+github:
+  review_drafts: false          # a draft gets no review until it is marked ready
+  require_checks: [test, lint]  # App only: these check runs must pass first
+  checks_timeout_seconds: 3600  # App only: the longest wait on a pending or missing check
+```
+
+**`review_drafts: false`.** A draft pull request is held, everywhere Scrutare
+runs:
+
+- The CLI reads the pull request before the route preflight and before any
+  capture. A draft exits 5 with a `status: held` document and starts, claims,
+  spends and posts nothing ([CLI exits](cli.md#output-and-exits)).
+- The Action succeeds with the `held` output set to `draft` and no verdict
+  ([Action contract](pipeline.md#contract)). Its workflow must list
+  `ready_for_review` among the `pull_request_target` (or `pull_request`) types,
+  which GitHub does not include by default, or a draft marked ready waits for
+  its next push.
+- The App records the job as `held` with reason `draft`. The `ready_for_review`
+  event admits that head again and it is reviewed then ([App jobs](app.md#holds)).
+
+`--replies-only` runs are never held: they reassess a head already reviewed.
+
+**`require_checks`.** Names check runs (a workflow job's name, or a check an
+app reports) that must all pass before the **App** reviews a head. A run passes
+when it completed with `success`, `neutral` or `skipped`, as GitHub's required
+status checks do; any other conclusion fails it. When several latest runs share
+a name, every one must pass. A head whose named check failed is held and never
+reviewed; re-running the check and passing it is a new result, which the next
+completed check suite brings to the App. A head whose named check is still
+running, or has not reported at all, is held and read again every five minutes,
+and when `checks_timeout_seconds` have passed since it was first held it is held
+as `checks_timed_out` instead of waiting further. Commit statuses (the older
+status API) are not check runs and are not read. The App needs extra
+permissions for this; see [App holds](app.md#holds).
+
+The CLI and the Action ignore `require_checks` and `checks_timeout_seconds`: the
+CLI has no queue to hold a head in, and a workflow orders its own jobs with
+`needs:`.
 
 ## Protocol correction turn (opt-in)
 
