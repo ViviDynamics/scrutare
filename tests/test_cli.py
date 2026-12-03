@@ -663,3 +663,29 @@ def test_draft_check_resolves_a_numbered_pull_request_once(
     assert cli_main(["review", "--pr", "12"]) == 0
     assert [call for call in gh if call[:2] == ["gh", "repo"]] == [
         ["gh", "repo", "view", "--json", "nameWithOwner"]]
+
+
+def test_a_review_stopped_for_a_newer_push_exits_superseded_and_keeps_its_run(
+        tmp_path, monkeypatch, capsys, gh):
+    """The App stops a superseded review by writing its stop file and interrupting the CLI,
+    which then exits 3 (superseded) with its run retained like an interrupted one (#112)."""
+    import asyncio
+
+    from scrutare.engine import fanout
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    stop = tmp_path / "stop"
+    stop.write_text('{"superseded_by": "newer"}')
+    monkeypatch.setenv("SCRUTARE_STOP_FILE", str(stop))
+
+    async def stopped(*args, **kwargs):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(fanout, "run_persona_session", stopped)
+    assert cli_main(["review", "--pr", "12", "--nare-executable", sys.executable]) == 3
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "newer push" in output.err
+    run = next((tmp_path / ".scrutare/runs").iterdir())
+    assert str(run.relative_to(tmp_path)) in output.err
+    assert (run / "artifacts.json").is_file()
+    assert not (run / "posting.json").exists()
