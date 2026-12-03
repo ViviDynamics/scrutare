@@ -12,14 +12,60 @@ the full review CLI pipeline remain unfinished.
 github:
   paths:
     include: []
-    exclude: ["docs/**", "*.md"]
+    exclude: ["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]
+    exclude_generated: true
 ```
 
 Paths use repository-relative POSIX names and case-sensitive matching. Empty
 `include` permits all changed files; otherwise at least one include pattern must
 match the canonical API filename. Any exclude match wins. Empty `exclude`
-disables exclusions. An empty effective selection produces empty artifacts and
-never falls back to the raw diff.
+disables pattern exclusions. An empty effective selection produces empty
+artifacts and never falls back to the raw diff, and a review of it runs no
+session (see [Nothing left to review](#nothing-left-to-review)).
+
+## What the defaults leave out
+
+The default `exclude` list leaves out files that can be most of a diff's lines
+and carry almost nothing a reviewer can judge:
+
+| Patterns | What they match |
+| --- | --- |
+| `docs/**`, `*.md` | Documentation |
+| `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Gemfile.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `go.sum` | Lock files, at any depth |
+| `**/vendor/**`, `**/node_modules/**` | Vendored and installed dependencies, at any depth |
+| `*.min.js`, `*.min.css` | Minified bundles |
+| `*.snap` | Test snapshots |
+
+A dependency change is still reviewed: each lock file's manifest
+(`package.json`, `Gemfile`, `go.mod`, `Cargo.toml`, `pyproject.toml` and so on)
+is not excluded, so a version bump reaches every persona.
+
+`exclude_generated: true`, also the default, leaves out every changed file that
+the head's root `.gitattributes` marks `linguist-generated` (or
+`linguist-generated=true`), the marking GitHub itself uses to collapse
+generated files. The last matching line decides, so a later
+`-linguist-generated`, `linguist-generated=false` or `!linguist-generated` line
+brings a file back. Only the root `.gitattributes` is read, once per review at
+the captured head, and its exact text is kept in the run's `attributes.json`.
+Quoted patterns and patterns ending in `/` (which git matches only against
+directories) mark nothing. Set `exclude_generated: false` to review generated
+files; Scrutare then reads no `.gitattributes` at all.
+
+## Keep the defaults and add to them
+
+An explicit `exclude` replaces the whole default list; it does not extend it.
+To keep every default and add your own patterns, list the defaults too:
+
+```yaml
+github:
+  paths:
+    exclude: ["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap", "*.pb.go", "generated/**"]
+```
+
+`exclude: []` reviews every changed file that `include` allows, generated files
+aside. `exclude_generated` is a separate setting, so an explicit `exclude` list
+leaves it as it is. The list above is the default in this release; a release
+that changes it says so in its notes, and an explicit list keeps what it names.
 
 | Pattern | Meaning |
 | --- | --- |
@@ -59,13 +105,23 @@ line endings, and no-newline markers.
   "schema_version": 1,
   "head_sha": "captured-head-sha",
   "include": [],
-  "exclude": ["docs/**", "*.md"],
+  "exclude": ["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"],
   "files": ["src/app.py"],
+  "excluded": [
+    {"filename": "uv.lock", "reason": "pattern", "pattern": "uv.lock", "changed_lines": 1520},
+    {"filename": "api/client.ts", "reason": "generated", "pattern": null, "changed_lines": 40}
+  ],
   "config_sha256": "sha256-of-normalized-effective-config"
 }
 ```
 
-`files` preserves the canonical GitHub file order. `config_sha256` binds the
+`files` preserves the canonical GitHub file order. `excluded` lists every
+changed file the selection left out, in the same order, with its reason:
+`not_included` (no include pattern matched), `pattern` (the first exclude
+pattern, in configured order, that matched either name, which `pattern` names)
+or `generated` (marked `linguist-generated`). `changed_lines` counts the added
+and removed lines of the file's captured diff section; a binary or mode-only
+change counts 0. `config_sha256` binds the
 complete effective configuration: SHA256 of `ReviewConfig.to_dict()` serialized
 as UTF-8 JSON with sorted keys, two-space indentation, non-ASCII characters
 preserved, finite numbers only, and a trailing newline.
@@ -91,6 +147,50 @@ Personas must use the available artifacts and acknowledge unavailable context.
 Repeated preparation validates the exact saved file set, bytes, manifest, head,
 and configuration. It rejects altered, partial, extra, or symlinked artifacts
 without overwriting the existing view or widening selection.
+
+## What the review summary says
+
+When any changed file was left out, the posted review summary lists those
+files above the run marker, grouped by reason in the order each reason first
+applied, with each group's file count and changed lines:
+
+```text
+Not reviewed: 3 files (2341 changed lines), left out by path filters.
+
+Excluded by pattern uv\.lock (1, 1500 changed lines):
+- uv\.lock (1500 changed lines)
+
+Marked linguist-generated in .gitattributes (1, 40 changed lines):
+- api/client\.ts (40 changed lines)
+```
+
+File names and patterns are quoted text, escaped like every other captured
+string, since a pull request's author chooses its file names. At most 100 names
+are listed; the rest of each group is counted (`and 12 more`). A run with
+nothing left out posts the summary it always did.
+
+## Nothing left to review
+
+When the filters leave no changed file (a pull request that only changes
+`uv.lock`, say), `review_pr` starts no session and spends no tokens. It records
+`noop.json` at the run root:
+
+```json
+{
+  "schema_version": 1,
+  "reason": "no_reviewable_files",
+  "head_sha": "captured-head-sha",
+  "excluded_files": 1,
+  "excluded_changed_lines": 1520
+}
+```
+
+It then posts a `COMMENT` review, whatever `github.post_mode` says, whose
+summary says that nothing was reviewed and that it is not an approval, followed
+by the excluded files. The result document carries the same record under
+`noop`, with verdict `approve` and rule `no_blocking_findings` (no finding
+exists), `panel_status` `complete` and zero usage. Replay recomputes that empty
+verdict from the retained `findings.json`, as for any other run.
 
 ## Python API and runner integration
 

@@ -144,7 +144,8 @@ github:
   human_reviewers: []      # escalation targets
   paths:
     include: []
-    exclude: ["docs/**", "*.md"]
+    exclude: ["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]
+    exclude_generated: true   # also leave out files .gitattributes marks linguist-generated
 ```
 
 Design choices:

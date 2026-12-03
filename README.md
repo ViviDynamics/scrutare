@@ -171,7 +171,10 @@ escalation from a failed session or a token budget stop.
 
 Every run retains raw capture and configuration bytes, a filtered three-file
 reviewer root, sessions, findings, verdict and delivery evidence when available.
-Default filters exclude `docs/**` and Markdown files. The manifest inventories a
+Default filters exclude documentation, lock files, vendored dependencies, minified
+bundles, snapshots and files `.gitattributes` marks `linguist-generated`; the review
+summary lists what was left out, and a change with nothing left to review runs no
+session. The manifest inventories a
 quiescent local snapshot; it does not authenticate artifacts or prove remote
 delivery. Replay continues to use canonical findings, policy and verdict bytes.
 See [CLI usage](docs/cli.md), [configuration](docs/config.md),

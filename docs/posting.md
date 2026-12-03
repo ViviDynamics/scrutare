@@ -43,9 +43,13 @@ strategy, mode, policy or payload fail safely.
 | review | changes_requested | REQUEST_CHANGES | CHANGES_REQUESTED |
 | comment | approve or changes_requested | COMMENT | COMMENTED |
 | either | escalated | COMMENT | COMMENTED |
+| either | approve, with nothing left to review | COMMENT | COMMENTED |
 
 The summary names the strategy, verdict, deciding rule, finding count, complete
-captured SHA and an opaque run marker. A run with a
+captured SHA and an opaque run marker. When path filters left changed files out,
+it lists them above the marker, grouped by reason; when they left nothing, the
+summary says nothing was reviewed and is never an approval
+([path filters](path-filters.md#what-the-review-summary-says)). A run with a
 [review timing](config.md#review-timing) record adds one line above the marker
 with the review time, session count and tokens, unless `github.timing_footer`
 is `false`. The line is rendered from the run's `timing.json`, which is

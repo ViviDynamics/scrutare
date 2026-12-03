@@ -93,7 +93,11 @@ def test_minimal_config_resolves_spec_defaults():
     assert config.github.post_mode == "review"
     assert config.github.human_reviewers == ()
     assert config.github.paths.include == ()
-    assert config.github.paths.exclude == ("docs/**", "*.md")
+    assert config.github.paths.exclude == (
+        "docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock",
+        "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**",
+        "*.min.js", "*.min.css", "*.snap")
+    assert config.github.paths.exclude_generated is True
     with pytest.raises(FrozenInstanceError):
         config.strategy = "debate"
 
@@ -727,3 +731,31 @@ def test_replies_are_refused_outside_iterative(strategy):
 def test_invalid_reply_settings_name_their_field(text, field):
     with pytest.raises(ConfigError, match=field):
         parse_config(MODEL + "strategy: iterative\n" + text + "\n")
+
+
+def test_explicit_exclude_replaces_the_default_list():
+    defaults = parse_config(MINIMAL).github.paths.exclude
+    replaced = parse_config(MINIMAL + 'github: {paths: {exclude: ["*.lock"]}}\n')
+    assert replaced.github.paths.exclude == ("*.lock",)
+    assert replaced.to_dict()["github"]["paths"] == {"include": [], "exclude": ["*.lock"]}
+    assert parse_config(MINIMAL + "github: {paths: {exclude: []}}\n").github.paths.exclude == ()
+    # The documented way to keep the defaults and add one: the full list, plus the addition.
+    listed = ", ".join(f'"{pattern}"' for pattern in defaults)
+    kept = parse_config(MINIMAL + f'github: {{paths: {{exclude: [{listed}, "*.pb.go"]}}}}\n')
+    assert kept.github.paths.exclude == defaults + ("*.pb.go",)
+    # Generated-file detection is its own setting, which an explicit list leaves on.
+    assert replaced.github.paths.exclude_generated is True
+
+
+def test_exclude_generated_is_a_recorded_boolean_only_when_turned_off():
+    import json
+
+    default = parse_config(MINIMAL)
+    assert "exclude_generated" not in default.to_dict()["github"]["paths"]
+    off = parse_config(MINIMAL + "github: {paths: {exclude_generated: false}}\n")
+    assert off.github.paths.exclude_generated is False
+    assert off.to_dict()["github"]["paths"]["exclude_generated"] is False
+    assert parse_config(json.dumps(off.to_dict())) == off
+    for value in ("'false'", "1", "[]", "null"):
+        with pytest.raises(ConfigError, match="github.paths.exclude_generated"):
+            parse_config(MINIMAL + f"github: {{paths: {{exclude_generated: {value}}}}}\n")

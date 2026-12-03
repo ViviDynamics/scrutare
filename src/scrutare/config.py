@@ -316,10 +316,28 @@ class VerdictSettings:
         object.__setattr__(self, "advisory_categories", advisory)
 
 
+# Files that are most of a diff's lines and carry almost nothing to review. Each lock file's
+# manifest (package.json, Gemfile, go.mod and so on) is not here, so a version bump is still
+# reviewed. An explicit github.paths.exclude replaces this whole list.
+DEFAULT_EXCLUDE: tuple[str, ...] = (
+    "docs/**", "*.md",
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock",
+    "uv.lock", "Cargo.lock", "go.sum",
+    "**/vendor/**", "**/node_modules/**",
+    "*.min.js", "*.min.css", "*.snap",
+)
+
+
 @dataclass(frozen=True)
 class PathSettings:
     include: tuple[str, ...] = ()
-    exclude: tuple[str, ...] = ("docs/**", "*.md")
+    exclude: tuple[str, ...] = DEFAULT_EXCLUDE
+    # Also leave out files the head's root .gitattributes marks linguist-generated.
+    exclude_generated: bool = True
+
+    def __post_init__(self) -> None:
+        if type(self.exclude_generated) is not bool:
+            raise ConfigError("github.paths.exclude_generated: expected a boolean")
 
 
 @dataclass(frozen=True)
@@ -603,6 +621,8 @@ class ReviewConfig:
         }
         if not self.github.timing_footer:
             result["github"]["timing_footer"] = False
+        if not self.github.paths.exclude_generated:
+            result["github"]["paths"]["exclude_generated"] = False
         if self.context != ContextSettings():
             result["context"] = self.context.record()
             for field in ("include", "exclude", "related_paths"):
@@ -978,7 +998,8 @@ def _verdict(value: object) -> VerdictSettings:
 def _github(value: object) -> GitHubSettings:
     fields = _mapping(value, "github", ("post_mode", "human_reviewers", "paths",
                                         "timing_footer"))
-    paths = _mapping(fields.get("paths", {}), "github.paths", ("include", "exclude"))
+    paths = _mapping(fields.get("paths", {}), "github.paths",
+                     ("include", "exclude", "exclude_generated"))
     footer = fields.get("timing_footer", True)
     if type(footer) is not bool:
         raise ConfigError("github.timing_footer: expected a boolean")
@@ -990,7 +1011,8 @@ def _github(value: object) -> GitHubSettings:
         _strings(fields.get("human_reviewers", []), "github.human_reviewers"),
         PathSettings(
             _strings(paths.get("include", []), "github.paths.include"),
-            _strings(paths.get("exclude", ["docs/**", "*.md"]), "github.paths.exclude"),
+            _strings(paths.get("exclude", list(DEFAULT_EXCLUDE)), "github.paths.exclude"),
+            paths.get("exclude_generated", True),
         ),
         footer,
     )
