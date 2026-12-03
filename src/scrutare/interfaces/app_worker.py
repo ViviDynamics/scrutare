@@ -27,6 +27,8 @@ from scrutare.engine.github import TOKEN_FILE_VARIABLE
 from scrutare.engine.preflight import PreflightError, PreflightReport, run_preflight
 from scrutare.engine.session_models import NareRuntime
 from scrutare.interfaces.app import (
+    CHECK_SUITE_ACTIONS,
+    CHECK_SUITE_EVENT,
     MAX_BODY,
     REPLY_ACTIONS,
     REPLY_DELIVERY,
@@ -102,11 +104,15 @@ class GitHubAppClient:
             raise AppError("cannot sign GitHub App identity; check private key") from None
 
     def installation_token(self, repository: str, installation: int) -> str:
+        return self._token(repository, installation, {
+            "contents": "read", "pull_requests": "write", "issues": "read"})
+
+    def _token(self, repository: str, installation: int, permissions: dict[str, str]) -> str:
         self.settings.authorize(repository, 1, installation)
         result = self.request("POST", f"/app/installations/{installation}/access_tokens",
                               self._jwt(),
-                              {"repositories": [repository.split("/")[1]], "permissions": {
-                                  "contents": "read", "pull_requests": "write", "issues": "read"}})
+                              {"repositories": [repository.split("/")[1]],
+                               "permissions": permissions})
         token = result.get("token")
         if not isinstance(token, str) or not token:
             raise AppError("GitHub App returned no installation token")
@@ -121,6 +127,44 @@ class GitHubAppClient:
                 or re.fullmatch(r"[0-9a-f]{40}", sha) is None):
             raise AppError("GitHub App returned invalid pull request identity")
         return sha
+
+    def pull(self, repository: str, number: int, token: str) -> dict[str, Any]:
+        """The pull request's current head and whether it is a draft (#111)."""
+        result = self.request("GET", f"/repos/{repository}/pulls/{number}", token, None)
+        head = result.get("head")
+        sha = head.get("sha") if isinstance(head, dict) else None
+        if (result.get("number") != number or not isinstance(sha, str)
+                or re.fullmatch(r"[0-9a-f]{40}", sha) is None
+                or type(result.get("draft")) is not bool):
+            raise AppError("GitHub App returned invalid pull request identity")
+        return {"head": sha, "draft": result["draft"]}
+
+    def check_runs(self, repository: str, installation: int, head: str,
+                   names: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
+        """The latest check runs of each named check on one commit (#111).
+
+        Read with a token narrowed to Checks read, asked for only here, so an installation
+        that never sets `github.require_checks` needs no new permission.
+        """
+        if re.fullmatch(r"[0-9a-f]{40}", head) is None:
+            raise AppError("invalid check run target")
+        token = self._token(repository, installation, {"checks": "read"})
+        found: dict[str, list[dict[str, Any]]] = {}
+        for name in names:
+            result = self.request(
+                "GET", f"/repos/{repository}/commits/{head}/check-runs?check_name="
+                + quote(name, safe="") + "&filter=latest&per_page=100", token, None)
+            runs = result.get("check_runs")
+            if not isinstance(runs, list) or any(
+                    not isinstance(run, dict) or run.get("name") != name
+                    or not isinstance(run.get("status"), str)
+                    or not (run.get("conclusion") is None
+                            or isinstance(run.get("conclusion"), str))
+                    for run in runs):
+                raise AppError("GitHub App returned invalid check runs")
+            found[name] = [{"name": name, "status": run["status"],
+                            "conclusion": run.get("conclusion")} for run in runs]
+        return found
 
     def configuration(self, repository: str, token: str) -> bytes:
         """Honor maintained repository config, never attacker changes on the PR head."""
@@ -167,7 +211,8 @@ class GitHubAppClient:
                     continue
                 age = current - datetime.fromisoformat(
                     item["delivered_at"].replace("Z", "+00:00")).timestamp()
-                wanted = {"pull_request": REVIEWED_ACTIONS, REPLY_EVENT: REPLY_ACTIONS}
+                wanted = {"pull_request": REVIEWED_ACTIONS, REPLY_EVENT: REPLY_ACTIONS,
+                          CHECK_SUITE_EVENT: CHECK_SUITE_ACTIONS}
                 if (item["action"] not in wanted.get(item["event"], ())
                         or item["installation_id"] not in self.settings.installations.values()
                         or age > 86400):
@@ -245,6 +290,73 @@ def app_preflight(config: ReviewConfig, settings: AppSettings,
                   nare: Path) -> PreflightReport | None:
     """The shared route preflight, sending credentials only to the operator's origins."""
     return asyncio.run(run_preflight(config, NareRuntime(nare), origins=settings.model_origins))
+
+
+# A head waiting on a pending or missing required check is read again this often, until
+# the repository's `github.checks_timeout_seconds` ends the wait (#111).
+CHECKS_RECHECK_SECONDS = 300
+# The conclusions GitHub's required status checks accept.
+PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+# The CLI's exit for a draft the configuration holds.
+HELD_EXIT = 5
+
+
+def check_states(runs: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+    """Each named check as passed, failed, pending or missing; all its latest runs count."""
+    states = {}
+    for name, items in runs.items():
+        if not items:
+            states[name] = "missing"
+        elif any(item["status"] != "completed" for item in items):
+            states[name] = "pending"
+        elif all(item["conclusion"] in PASSING_CONCLUSIONS for item in items):
+            states[name] = "passed"
+        else:
+            states[name] = "failed"
+    return states
+
+
+def hold_head(store: JobStore, job: dict[str, Any], config: ReviewConfig, api: Any,
+              token: str) -> bool:
+    """Hold a webhook job's head without a review when the repository asks (#111).
+
+    A draft is held until an event announces its head again (`ready_for_review`). A head
+    whose named check failed is held and never reviewed; one whose checks are pending or
+    missing is read again every few minutes and held as timed out at the repository's
+    limit. Returns whether the job was held; nothing was started or spent either way.
+    """
+    state = api.pull(job["repository"], job["number"], token)
+    head = state["head"]
+    if not config.github.review_drafts and state["draft"]:
+        store.hold(job["id"], {"reason": "draft", "head": head})
+        return True
+    names = config.github.require_checks
+    if not names:
+        return False
+    try:
+        checks = check_states(api.check_runs(job["repository"], job["installation"], head,
+                                             names))
+    except AppError as error:
+        store.hold(job["id"], {"reason": "checks_unreadable", "head": head,
+                               "error": str(error)})
+        return True
+    if all(value == "passed" for value in checks.values()):
+        return False
+    if "failed" in checks.values():
+        store.hold(job["id"], {"reason": "checks_failed", "head": head, "checks": checks})
+        return True
+    now = time.time()
+    since = job["held_since"] if job.get("held_since") is not None else now
+    deadline = since + config.github.checks_timeout_seconds
+    if now >= deadline:
+        store.hold(job["id"], {"reason": "checks_timed_out", "head": head, "checks": checks,
+                               "waited_seconds": round(now - since)}, since=now)
+        return True
+    recheck = min(now + CHECKS_RECHECK_SECONDS, deadline)
+    reason = "checks_pending" if "pending" in checks.values() else "checks_missing"
+    store.hold(job["id"], {"reason": reason, "head": head, "checks": checks,
+                           "recheck_at": recheck}, recheck_at=recheck, since=now)
+    return True
 
 
 def preflight_delay(settings: AppSettings, failures: int) -> int:
@@ -488,6 +600,12 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
             store.finish(job["id"], "unchanged",
                          {"reason": "replies are not enabled for this repository"})
             return
+        if (not reply and job["delivery"].startswith("webhook:")
+                and (not config.github.review_drafts or config.github.require_checks)
+                and hold_head(store, job, config, api, token)):
+            # Opt-in (#111): a performer request is never held, and a reply reassesses a
+            # head already reviewed.
+            return
         _config_origins(config, settings)
         _session_fits(config, settings)
         nare = os.environ.get("SCRUTARE_APP_NARE_EXECUTABLE", "nare")
@@ -558,6 +676,19 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
         # CLI diagnostics exclude credentials. Save both streams for failed-run inspection.
         (root / "stdout.json").write_bytes(completed.stdout)
         (root / "stderr.log").write_bytes(completed.stderr)
+        if code == HELD_EXIT:
+            # The pull request became a draft after the worker's own read.
+            try:
+                held = json.loads(completed.stdout)
+                if (held["status"] != "held" or held["reason"] != "draft"
+                        or re.fullmatch(r"[0-9a-f]{40}", held["head_sha"]) is None):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                held = None
+            if held is not None:
+                store.hold(job["id"], {"reason": "draft", "head": held["head_sha"],
+                                       "work_dir": str(root), **measured})
+                return
         if settings.whole_review_retry and code == 3:
             delivery, _ = _journal(_runs(runs) - known)
             if delivery == "not_sent":

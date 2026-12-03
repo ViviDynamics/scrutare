@@ -21,6 +21,9 @@ REVIEWED_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_re
 REPLY_EVENT = "pull_request_review_comment"
 REPLY_ACTIONS = frozenset({"created", "edited"})
 REPLY_DELIVERY = "webhook:reply:"
+# A completed check suite admits again a head held for its required checks (#111).
+CHECK_SUITE_EVENT = "check_suite"
+CHECK_SUITE_ACTIONS = frozenset({"completed"})
 _ORIGIN = re.compile(r"https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?")
 _SHA = re.compile(r"[0-9a-f]{40}")
 # The longest job deadline an operator may set. The worker refreshes the installation token
@@ -334,6 +337,8 @@ def admit_webhook(settings: AppSettings, store: JobStore, event: str, delivery: 
         document = json.loads(body)
         if not isinstance(document, dict):
             raise ValueError
+        if event == CHECK_SUITE_EVENT:
+            return _admit_check_suite(settings, store, document)
         reply = event == REPLY_EVENT and document.get("action") in REPLY_ACTIONS
         if not reply and (event != "pull_request"
                           or document.get("action") not in REVIEWED_ACTIONS):
@@ -363,6 +368,45 @@ def admit_webhook(settings: AppSettings, store: JobStore, event: str, delivery: 
         if isinstance(error, AppError):
             raise
         raise AppError("invalid pull request event") from None
+
+
+def _admit_check_suite(settings: AppSettings, store: JobStore,
+                       document: dict[str, Any]) -> dict[str, Any]:
+    """Admit again each pull request head this completed suite ran on, if it is held.
+
+    Only a head already admitted and held for its required checks is admitted again; a
+    suite never creates a job. The worker reads the checks themselves, so a suite of any
+    app or workflow is a reason to look again, never a verdict.
+    """
+    if document.get("action") not in CHECK_SUITE_ACTIONS:
+        return {"status": "ignored"}
+    try:
+        repository = document["repository"]["full_name"]
+        installation = document["installation"]["id"]
+        settings.authorize(repository, 1, installation)
+        suite = document["check_suite"]
+        head, pulls = suite["head_sha"], suite["pull_requests"]
+        if (not isinstance(head, str) or _SHA.fullmatch(head) is None
+                or not isinstance(pulls, list)):
+            raise ValueError
+        admitted: list[dict[str, Any]] = []
+        for pr in pulls:
+            number = pr["number"]
+            # A fork's pull request lists its own repository as base; it is not ours.
+            if (pr["base"]["repo"]["id"] != document["repository"]["id"]
+                    or pr["head"]["sha"] != head):
+                continue
+            settings.authorize(repository, number, installation)
+            signed = hashlib.sha256(f"{repository}\0{number}\0{head}".encode()).hexdigest()
+            job = store.enqueue("webhook:" + signed, repository, number, installation, head,
+                                held_only=True)
+            if job["status"] != "ignored":
+                admitted.append(job)
+    except AppError:
+        raise
+    except (KeyError, TypeError, ValueError):
+        raise AppError("invalid check suite event") from None
+    return admitted[0] if admitted else {"status": "ignored"}
 
 
 def _admit_reply(store: JobStore, document: dict[str, Any], repository: str, number: int,

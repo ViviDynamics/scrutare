@@ -840,3 +840,75 @@ def test_worker_opt_in_binds_retry_to_head_and_reports_superseded(tmp_path):
     assert '--whole-review-retry' in calls[0]
     assert calls[0][calls[0].index('--expected-head') + 1] == 'a' * 40
     assert store.get(job['id'])['status'] == 'superseded'
+
+
+def test_missed_completed_check_suites_are_redelivery_candidates(tmp_path):
+    """A held head must not wait on a suite whose delivery failed (#111)."""
+    suite = DELIVERY | {"event": "check_suite", "action": "completed"}
+    items = [
+        suite | {"id": 30, "guid": "g-suite", "status_code": 503},
+        suite | {"id": 31, "guid": "g-requested", "action": "requested", "status_code": 503},
+        suite | {"id": 32, "guid": "g-refused", "status_code": 400},
+    ]
+    client, _ = deliveries(tmp_path, items)
+    assert client.failed_deliveries(NOW) == [(30, "g-suite")]
+
+
+def test_app_client_reads_check_runs_with_a_checks_only_token(tmp_path):
+    """Checks are read with their own narrowed token, so other jobs need no new permission."""
+    client, _ = deliveries(tmp_path, [])
+    requests = []
+    def request(method, path, token, body):
+        requests.append((method, path, token, body))
+        if path.endswith("/access_tokens"):
+            return {"token": "checks-token"}
+        name = "unit tests" if "unit%20tests" in path else "lint"
+        return {"total_count": 2, "check_runs": [
+            {"name": name, "status": "completed", "conclusion": "success", "id": 1},
+            {"name": name, "status": "in_progress", "conclusion": None, "id": 2}]}
+    client.request = request
+    runs = client.check_runs("owner/repo", 456, "b" * 40, ("unit tests", "lint"))
+    assert runs == {name: [
+        {"name": name, "status": "completed", "conclusion": "success"},
+        {"name": name, "status": "in_progress", "conclusion": None}]
+        for name in ("unit tests", "lint")}
+    token_request, *reads = requests
+    assert token_request[1] == "/app/installations/456/access_tokens"
+    assert token_request[3] == {"repositories": ["repo"], "permissions": {"checks": "read"}}
+    assert [(method, path, token) for method, path, token, _ in reads] == [
+        ("GET", "/repos/owner/repo/commits/" + "b" * 40
+         + "/check-runs?check_name=unit%20tests&filter=latest&per_page=100", "checks-token"),
+        ("GET", "/repos/owner/repo/commits/" + "b" * 40
+         + "/check-runs?check_name=lint&filter=latest&per_page=100", "checks-token")]
+
+
+@pytest.mark.parametrize("answer", [
+    {},
+    {"check_runs": {}},
+    {"check_runs": [[]]},
+    {"check_runs": [{"name": "other", "status": "completed", "conclusion": "success"}]},
+    {"check_runs": [{"name": "test", "status": None, "conclusion": "success"}]},
+    {"check_runs": [{"name": "test", "status": "completed", "conclusion": 1}]},
+])
+def test_app_client_refuses_malformed_check_runs(tmp_path, answer):
+    client, _ = deliveries(tmp_path, [])
+    client.request = lambda method, path, token, body: (
+        {"token": "t"} if path.endswith("/access_tokens") else answer)
+    with pytest.raises(AppError, match="invalid check runs"):
+        client.check_runs("owner/repo", 456, "b" * 40, ("test",))
+    with pytest.raises(AppError, match="invalid check run target"):
+        client.check_runs("owner/repo", 456, "../" + "b" * 37, ("test",))
+
+
+def test_app_client_reads_draft_state_with_the_head(tmp_path):
+    def request(method, path, token, body):
+        assert (method, path, token) == ("GET", "/repos/owner/repo/pulls/12", "scoped")
+        return {"number": 12, "head": {"sha": "b" * 40}, "draft": True}
+    client = GitHubAppClient(settings(tmp_path), request=request)
+    assert client.pull("owner/repo", 12, "scoped") == {"head": "b" * 40, "draft": True}
+    for answer in ({"number": 12, "head": {"sha": "b" * 40}},
+                   {"number": 12, "head": {"sha": "b" * 40}, "draft": "false"},
+                   {"number": 13, "head": {"sha": "b" * 40}, "draft": False}):
+        with pytest.raises(AppError):
+            GitHubAppClient(settings(tmp_path), request=lambda *a, answer=answer: answer).pull(
+                "owner/repo", 12, "scoped")
