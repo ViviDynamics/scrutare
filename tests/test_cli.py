@@ -713,3 +713,38 @@ def test_a_stop_that_lands_while_posting_stays_an_interruption(
     run = next((tmp_path / ".scrutare/runs").iterdir())
     assert json.loads((run / "posting.json").read_bytes())["status"] == "sending"
     assert "superseded" not in capsys.readouterr().err
+
+
+def test_replay_handles_a_stopped_review_as_it_handles_an_interrupted_one(
+        tmp_path, monkeypatch, capsys, gh):
+    """A stopped run holds the same evidence as an interrupted one, and replay answers both
+    the same way (#112)."""
+    import asyncio
+
+    from scrutare.engine import fanout
+    from scrutare.replay import ReplayError, replay_run
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(fanout, "run_persona_session", cancelled)
+    outcomes = []
+    for name, stop in (("stopped", True), ("interrupted", False)):
+        root = tmp_path / name
+        root.mkdir()
+        monkeypatch.chdir(root)
+        (root / "scrutare.yaml").write_bytes(VALID_CONFIG)
+        if stop:
+            (root / "stop").write_text("{}")
+            monkeypatch.setenv("SCRUTARE_STOP_FILE", str(root / "stop"))
+        else:
+            monkeypatch.delenv("SCRUTARE_STOP_FILE")
+        assert cli_main(["review", "--pr", "12", "--nare-executable", sys.executable]) == (
+            3 if stop else 130)
+        run = next((root / ".scrutare/runs").iterdir())
+        try:
+            outcomes.append(("result", replay_run(run).to_dict()))
+        except ReplayError as error:
+            outcomes.append(("error", str(error)))
+        outcomes[-1] = (*outcomes[-1], sorted(p.name for p in run.iterdir()))
+    capsys.readouterr()
+    assert outcomes[0] == outcomes[1]
