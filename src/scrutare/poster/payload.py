@@ -9,6 +9,7 @@ from hashlib import sha256
 from typing import Any, Literal
 
 from scrutare.config import PostMode, Strategy
+from scrutare.engine.paths import ExcludedFile
 from scrutare.findings import Anchor, FindingError, MergedFinding, Verdict, parse_diff
 from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
@@ -87,20 +88,66 @@ def _utf8_text(value: object, field: str) -> None:
         raise PostingError(f"{field}: expected nonempty UTF-8 text") from None
 
 
+def _escape(line: str, *, neutralize_mentions: bool) -> str:
+    # Escape formatting, HTML, and invisible controls without hiding ordinary Unicode text.
+    visible = "".join(
+        f"\\u{ord(char):04x}" if unicodedata.category(char) in ("Cc", "Cf", "Cs") else char
+        for char in line
+    )
+    escaped = re.sub(r"([\\`*_{}\[\]()#+.!|\-])", r"\\\1", html.escape(visible, quote=False))
+    return escaped.replace("@", "＠") if neutralize_mentions else escaped
+
+
 def _field(label: str, text: str, *, neutralize_mentions: bool = False) -> str:
-    # Every physical line stays in the same quoted field. Escape formatting,
-    # HTML, and invisible controls without hiding ordinary Unicode text.
-    quoted = []
-    for line in text.splitlines():
-        visible = "".join(
-            f"\\u{ord(char):04x}" if unicodedata.category(char) in ("Cc", "Cf", "Cs") else char
-            for char in line
-        )
-        escaped = re.sub(r"([\\`*_{}\[\]()#+.!|\-])", r"\\\1", html.escape(visible, quote=False))
-        if neutralize_mentions:
-            escaped = escaped.replace("@", "＠")
-        quoted.append(f"> {escaped}")
+    # Every physical line stays in the same quoted field.
+    quoted = [f"> {_escape(line, neutralize_mentions=neutralize_mentions)}"
+              for line in text.splitlines()]
     return f"{label}:\n\n" + "\n".join(quoted)
+
+
+# A summary lists at most this many excluded paths; the rest of each group is counted.
+EXCLUDED_LISTED = 100
+
+
+def _lines(count: int) -> str:
+    return f"{count} changed line{'' if count == 1 else 's'}"
+
+
+def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
+    """The files no reviewer saw, grouped by why, in the order each reason first applied.
+
+    Paths and patterns are quoted text: a pull request's author chooses its file names.
+    """
+    if not isinstance(excluded, tuple) or any(
+            not isinstance(file, ExcludedFile) for file in excluded):
+        raise PostingError("excluded: expected a tuple of ExcludedFile values")
+    groups: dict[tuple[str, str | None], list[ExcludedFile]] = {}
+    for file in excluded:
+        groups.setdefault((file.reason, file.pattern), []).append(file)
+    total = sum(file.changed_lines for file in excluded)
+    noun = "file" if len(excluded) == 1 else "files"
+    parts = [f"Not reviewed: {len(excluded)} {noun} ({_lines(total)}), left out by path filters."]
+    listed = 0
+    for (reason, pattern), files in groups.items():
+        if reason == "pattern":
+            assert pattern is not None
+            heading = "Excluded by pattern " + _escape(pattern, neutralize_mentions=True)
+        elif reason == "generated":
+            heading = "Marked linguist-generated in .gitattributes"
+        else:
+            heading = "Matched no include pattern"
+        lines = [f"{heading} ({len(files)}, {_lines(sum(f.changed_lines for f in files))}):"]
+        for file in files:
+            if listed == EXCLUDED_LISTED:
+                break
+            listed += 1
+            lines.append(f"- {_escape(file.filename, neutralize_mentions=True)} "
+                         f"({_lines(file.changed_lines)})")
+        hidden = len(files) - (len(lines) - 1)
+        if hidden:
+            lines.append(f"and {hidden} more")
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
 
 
 def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
@@ -144,9 +191,15 @@ def build_review_payload(
     verdict: Verdict, diff: bytes | str, *, head_sha: str, strategy: Strategy,
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
     existing_threads: frozenset[tuple[Anchor, str]] = frozenset(),
-    footer: str | None = None,
+    footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
+    reviewed_nothing: bool = False,
 ) -> ReviewPayload:
     """Render the supplied code verdict and every source without external work.
+
+    `excluded` lists the changed files path filters left out; the summary lists them
+    grouped by reason, and without any the body is unchanged. `reviewed_nothing` says the
+    filters left no file at all: the review is then a COMMENT that says so, never an
+    approval, since nothing was read.
 
     `existing_threads` names inline comments Scrutare already posted at this head, by
     anchor and body SHA-256. A finding whose comment would be byte-identical is counted
@@ -183,6 +236,15 @@ def build_review_payload(
     event: ReviewEvent = "COMMENT" if escalated or post_mode == "comment" else (
         "APPROVE" if verdict.verdict == "approve" else "REQUEST_CHANGES"
     )
+    if reviewed_nothing is not False and (
+            reviewed_nothing is not True or not excluded or verdict.findings
+            or verdict.verdict != "approve"):
+        raise PostingError("reviewed_nothing: expected excluded files and an empty verdict")
+    if reviewed_nothing:
+        event = "COMMENT"
+        body = (f"Scrutare review\n\nNothing to review: path filters left out every changed "
+                f"file. This is not an approval.\n"
+                f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->")
     comments = []
     unresolved = []
     for finding in verdict.findings:
@@ -237,6 +299,9 @@ def build_review_payload(
                 "review is incomplete and needs a person.\n\n"
                 + ("\n\n".join(unresolved) or "No findings survived the last complete stage.")
                 + f"\n\n<!-- scrutare-run:{run_id} -->")
+    if excluded:
+        marker = f"<!-- scrutare-run:{run_id} -->"
+        body = body[:-len(marker)] + f"{excluded_summary(excluded)}\n\n{marker}"
     if footer is not None:
         if (not isinstance(footer, str) or not footer.strip() or "\n" in footer
                 or re.fullmatch(r"[A-Za-z0-9 ,.():]+", footer) is None):

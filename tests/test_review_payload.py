@@ -284,3 +284,64 @@ def test_plain_text_and_unicode_are_readable_under_authored_field_labels():
     assert "Reason:\n\n> Breaks naïve callers" in body
     assert '"Café' not in body
     assert "\\u00" not in body
+
+
+def excluded(*records):
+    from scrutare.engine.paths import ExcludedFile
+
+    return tuple(ExcludedFile(*record) for record in records)
+
+
+def test_summary_lists_excluded_paths_grouped_by_reason():
+    files = excluded(("uv.lock", "pattern", "uv.lock", 1500),
+                     ("web/yarn.lock", "pattern", "yarn.lock", 800),
+                     ("api/client.ts", "generated", None, 40),
+                     ("services/uv.lock", "pattern", "uv.lock", 1),
+                     ("tools/x.py", "not_included", None, 0))
+    plain = build()
+    review = build(excluded=files, footer="Review time: 1.0 s")
+    marker = f"<!-- scrutare-run:{RUN_ID} -->"
+    summary = (
+        "Not reviewed: 5 files (2341 changed lines), left out by path filters.\n\n"
+        "Excluded by pattern uv\\.lock (2, 1501 changed lines):\n"
+        "- uv\\.lock (1500 changed lines)\n- services/uv\\.lock (1 changed line)\n\n"
+        "Excluded by pattern yarn\\.lock (1, 800 changed lines):\n"
+        "- web/yarn\\.lock (800 changed lines)\n\n"
+        "Marked linguist-generated in .gitattributes (1, 40 changed lines):\n"
+        "- api/client\\.ts (40 changed lines)\n\n"
+        "Matched no include pattern (1, 0 changed lines):\n- tools/x\\.py (0 changed lines)")
+    assert review.body == (plain.body[:-len(marker)] + summary
+                           + f"\n\nReview time: 1.0 s\n\n{marker}")
+    assert review.event == plain.event == "APPROVE"
+    # Without exclusions the body is byte for byte what it always was.
+    assert build(excluded=()).body == plain.body
+
+
+def test_excluded_names_are_quoted_text_and_a_long_list_is_counted():
+    from scrutare.poster.payload import EXCLUDED_LISTED
+
+    hostile = excluded(("vendor/@team/[x](https:e)<b>.go", "pattern", "**/vendor/**", 2))
+    body = build(excluded=hostile).body
+    assert "@team" not in body and "＠team" in body
+    assert "<b>" not in body and "\\[x\\]\\(https:e\\)&lt;b&gt;\\.go" in body
+    many = excluded(*((f"vendor/f{index}.go", "pattern", "**/vendor/**", 1)
+                      for index in range(EXCLUDED_LISTED + 5)))
+    body = build(excluded=many).body
+    assert body.count("\n- vendor/") == EXCLUDED_LISTED
+    assert "\nand 5 more\n" in body
+
+
+def test_nothing_reviewed_is_a_comment_and_never_an_approval():
+    files = excluded(("uv.lock", "pattern", "uv.lock", 12))
+    review = build(excluded=files, reviewed_nothing=True)
+    assert review.event == "COMMENT" and review.comments == ()
+    assert review.body.startswith(
+        "Scrutare review\n\nNothing to review: path filters left out every changed file. "
+        f"This is not an approval.\nHead SHA: {SHA}\n\nNot reviewed: 1 file (12 changed lines)")
+    assert "Verdict:" not in review.body
+    for changes in ({"reviewed_nothing": True}, {"reviewed_nothing": 1, "excluded": files},
+                    {"reviewed_nothing": True, "excluded": files, "sources": [finding()]}):
+        from scrutare.poster import PostingError
+
+        with pytest.raises(PostingError):
+            build(**changes)

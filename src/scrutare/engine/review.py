@@ -23,12 +23,12 @@ from scrutare.engine.recovery import (
     verify_capture,
     whole_review_history,
 )
-from scrutare.engine.review_inputs import ReviewInputError
+from scrutare.engine.review_inputs import ReviewInputError, saved_exclusions
 from scrutare.engine.session_artifacts import SessionArtifactError, write_owned_bytes
 from scrutare.engine.session_models import NareRuntime, SessionCost, TokenUsage
 from scrutare.engine.strategy import StrategyNotImplementedError, run_review
 from scrutare.engine.timing import TimingError, write_review_timing
-from scrutare.findings import Verdict
+from scrutare.findings import Verdict, derive_verdict
 from scrutare.poster import (
     PostedReply,
     PostedReview,
@@ -41,6 +41,8 @@ from scrutare.poster import (
 )
 from scrutare.poster.errors import PostingInterruptedError, PostingSuperseded
 from scrutare.provenance import ProvenanceError, write_artifact_manifest
+
+NOOP_FILE = "noop.json"
 
 
 class ReviewRunError(Exception):
@@ -86,6 +88,8 @@ class ReviewRunResult:
     cost: SessionCost = SessionCost()
     # The run's timing.json: review wall clock, session totals and waits, per rail.
     timing: dict[str, Any] | None = None
+    # Present only when path filters left no file to review, so no session ran (noop.json).
+    noop: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -109,6 +113,8 @@ class ReviewRunResult:
                  "html_url": reply.html_url} for reply in self.replies]
         if self.degraded is not None:
             data["degraded"] = dict(self.degraded)
+        if self.noop is not None:
+            data["noop"] = dict(self.noop)
         if self.reviewer_request is not None:
             data["reviewer_request"] = {
                 "reviewers": list(self.reviewer_request.reviewers),
@@ -145,6 +151,26 @@ def _unchanged_head(run_dir: Path) -> str | None:
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+def _noop(run_dir: Path) -> dict[str, Any] | None:
+    """Record why no session runs when path filters left no changed file to review.
+
+    A review of nothing would spend a session per persona reading an empty diff. Recorded
+    in noop.json before anything is posted, so a resumed run sees the same decision.
+    """
+    saved = saved_exclusions(run_dir)
+    if saved is None or saved[0] or not saved[1]:
+        return None
+    excluded = saved[1]
+    record = {"schema_version": 1, "reason": "no_reviewable_files",
+              "head_sha": json.loads((run_dir / "metadata.json").read_bytes())["head_sha"],
+              "excluded_files": len(excluded),
+              "excluded_changed_lines": sum(file.changed_lines for file in excluded)}
+    write_owned_bytes(run_dir / NOOP_FILE, (json.dumps(record, sort_keys=True, indent=2)
+                                            + "\n").encode("utf-8"),
+                      prepared_root=run_dir / "review-inputs")
+    return record
 
 
 def _safe_error(error: Exception) -> str:
@@ -187,6 +213,30 @@ async def review_pr(
                             ref, runs_root, config_bytes=config_bytes,
                             config_data=config.to_dict(), review_config=config,
                             analysis_capture=analysis_capture).absolute()
+        noop = _noop(run_dir)
+        if noop is not None:
+            # Nothing to review: no session, no tokens, and a COMMENT that says so. A
+            # replies-only run (a reply, or a head already reviewed) posts it no second time.
+            verdict = derive_verdict((), config.verdict, evidence_version=2 if (
+                config.findings.evidence == "v2") else 1)
+            posted = None if replies_only else post_review(run_dir, verdict,
+                                                           client=review_client)
+            confirmed = posted is not None
+            delivered = (post_replies(run_dir, config, client=review_client)
+                         if config.replies.enabled else None)
+            await asyncio.sleep(0)
+            result = ReviewRunResult(
+                run_dir, posted.commit_id if posted is not None else noop["head_sha"],
+                verdict.verdict, verdict.rule, "complete", TokenUsage(), True, posted, None,
+                delivered, noop={key: noop[key] for key in (
+                    "reason", "excluded_files", "excluded_changed_lines")})
+            write_owned_bytes(run_dir / "result.json", result.to_bytes(),
+                              prepared_root=run_dir / "review-inputs")
+            await asyncio.sleep(0)
+            manifest_attempted = True
+            write_artifact_manifest(run_dir)
+            await asyncio.sleep(0)
+            return result
         if whole_review_retry:
             captured = json.loads((run_dir / "metadata.json").read_bytes())['head_sha']
             if expected_head is not None and captured != expected_head:

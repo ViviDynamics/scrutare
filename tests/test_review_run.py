@@ -559,3 +559,109 @@ def test_replies_past_the_bound_are_answered_without_another_escalation(tmp_path
     assert [first.to_dict()["status"], second.to_dict()["status"]] == ["unchanged"] * 2
     assert len(poster.creates) == 1 and len(poster.replies) == 2
     assert all("Not reassessed" in body for _, body in poster.replies)
+
+
+LOCK_DIFF = ("diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n"
+             "@@ -1,2 +1,2 @@\n version = 1\n-old = 1\n+new = 2\n"
+             "diff --git a/web/yarn.lock b/web/yarn.lock\n--- a/web/yarn.lock\n"
+             "+++ b/web/yarn.lock\n@@ -1 +1,2 @@\n-a\n+b\n+c\n")
+
+
+class LockOnlyClient(CaptureClient):
+    def get_pr(self, ref):
+        return {**super().get_pr(ref), "changed_files": 2}
+
+    def get_diff(self, ref):
+        return LOCK_DIFF
+
+    def get_files(self, ref):
+        return [{"filename": "uv.lock", "status": "modified"},
+                {"filename": "web/yarn.lock", "status": "modified"}]
+
+
+def test_lock_only_diff_is_a_noop_review(tmp_path, monkeypatch):
+    module = service()
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("a review of nothing must not start a session")
+
+    monkeypatch.setattr(module, "run_review", no_session)
+    poster = FakePoster(current=metadata(changed_files=2))
+    result = asyncio.run(module.review_pr(
+        REF, parse_config(RAW), config_bytes=RAW, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=LockOnlyClient(),
+        review_client=poster))
+    run = result.run_dir
+    assert json.loads((run / "noop.json").read_bytes()) == {
+        "schema_version": 1, "reason": "no_reviewable_files", "head_sha": SHA,
+        "excluded_files": 2, "excluded_changed_lines": 5}
+    assert not (run / "sessions").exists() and not (run / "panel.json").exists()
+    assert result.to_dict() == {
+        "schema_version": 1, "scrutare_version": __version__, "status": "posted",
+        "run_dir": str(run), "head_sha": SHA, "verdict": "approve",
+        "rule": "no_blocking_findings", "panel_status": "complete",
+        "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0},
+        "accounting_complete": True, "cost": {"usd": None, "source": "unknown"},
+        "review": asdict(poster.receipt),
+        "noop": {"reason": "no_reviewable_files", "excluded_files": 2,
+                 "excluded_changed_lines": 5}}
+    (posted,) = poster.creates
+    assert posted.event == "COMMENT" and posted.comments == ()
+    assert "Nothing to review" in posted.body and "This is not an approval." in posted.body
+    assert ("Excluded by pattern uv\\.lock (1, 2 changed lines):\n- uv\\.lock (2 changed lines)"
+            in posted.body)
+    assert ("Excluded by pattern yarn\\.lock (1, 3 changed lines):\n"
+            "- web/yarn\\.lock (3 changed lines)") in posted.body
+    assert (run / "result.json").read_bytes() == result.to_bytes()
+    entries = {entry["path"] for entry in
+               json.loads((run / "artifacts.json").read_bytes())["artifacts"]}
+    assert {"noop.json", "result.json", "posting.json", "verdict.json"} <= entries
+    replay = replay_run(run)
+    assert replay.exit_code == 0 and replay.issues == ()
+
+
+def test_a_reviewed_file_beside_a_lock_file_still_gets_a_full_review(tmp_path, monkeypatch):
+    class MixedClient(LockOnlyClient):
+        def get_diff(self, ref):
+            return LOCK_DIFF.split("diff --git a/web")[0] + (
+                "diff --git a/example.py b/example.py\n--- a/example.py\n+++ b/example.py\n"
+                "@@ -1 +1 @@\n-old\n+new\n")
+
+        def get_files(self, ref):
+            return [{"filename": "uv.lock", "status": "modified"},
+                    {"filename": "example.py", "status": "modified"}]
+
+    service()
+    install(monkeypatch, {"security": ()})
+    poster = FakePoster(current=metadata(changed_files=2))
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(RAW), config_bytes=RAW, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=MixedClient(),
+        review_client=poster))
+    assert "noop" not in result.to_dict() and not (result.run_dir / "noop.json").exists()
+    (posted,) = poster.creates
+    assert posted.event == "APPROVE"
+    assert ("Not reviewed: 1 file (2 changed lines), left out by path filters.\n\n"
+            "Excluded by pattern uv\\.lock (1, 2 changed lines):\n- uv\\.lock (2 changed lines)"
+            in posted.body)
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_a_replies_only_run_of_nothing_posts_no_second_noop_review(tmp_path, monkeypatch):
+    module = service()
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("a review of nothing must not start a session")
+
+    monkeypatch.setattr(module, "run_review", no_session)
+    raw = RAW + b"strategy: iterative\nreplies: {enabled: true}\n"
+    poster = FakePoster(current=metadata(changed_files=2))
+    result = asyncio.run(module.review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=LockOnlyClient(),
+        review_client=poster, replies_only=True))
+    assert poster.creates == [] and result.review is None and result.replies == ()
+    data = result.to_dict()
+    assert data["status"] == "unchanged" and data["head_sha"] == SHA and "review" not in data
+    assert data["noop"]["reason"] == "no_reviewable_files"
+    assert (result.run_dir / "result.json").read_bytes() == result.to_bytes()

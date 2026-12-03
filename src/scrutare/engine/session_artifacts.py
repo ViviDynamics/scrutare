@@ -103,7 +103,8 @@ def _destination(path: Path, prepared_root: Path) -> tuple[Path, bool]:
     if len(parts) == 1 and parts[0] in (
         "fanout.json", "panel.json", "debate.json", "findings.json", "verdict.json",
         "artifacts.json", "result.json", "iterative.json", "assessment.json", "routing.json",
-        "replies.json", "review-recovery.json", "review-history-input.json", "timing.json"
+        "replies.json", "review-recovery.json", "review-history-input.json", "timing.json",
+        "noop.json",
     ):
         return path, False
     if len(parts) == 1 and re.fullmatch(r"assessment-round-[0-9]{4}\.json", parts[0]):
