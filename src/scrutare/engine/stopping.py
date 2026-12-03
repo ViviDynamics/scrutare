@@ -16,4 +16,4 @@ STOP_FILE_VARIABLE = "SCRUTARE_STOP_FILE"
 def stop_requested() -> bool:
     """Whether the caller asked this review to stop because a newer push superseded it."""
     path = os.environ.get(STOP_FILE_VARIABLE)
-    return bool(path) and os.path.isfile(path)
+    return path is not None and path != "" and os.path.isfile(path)
