@@ -81,8 +81,12 @@ def test_prepares_minimal_filtered_artifacts_and_preserves_raw_evidence(capture)
     assert inputs.effective_files == ("src/app.py", "image.bin", "runner")
     assert read_json(capture / "effective-files.json") == {
         "schema_version": 1, "head_sha": "abc123", "include": [],
-        "exclude": ["docs/**", "*.md"], "files": ["src/app.py", "image.bin", "runner"],
-        "config_sha256": "dadd210718b656545319572f88a256c17a7f95a33a5e7d81d87c38775f2c0bf2",
+        "exclude": list(parse_config(CONFIG).github.paths.exclude),
+        "files": ["src/app.py", "image.bin", "runner"],
+        "excluded": [{"filename": "docs/secret.md", "reason": "pattern", "pattern": "docs/**",
+                      "changed_lines": 2}],
+        # Deliberate: the default exclude list grew (#113), and the hash binds it.
+        "config_sha256": "76bb502a967137457c27b650f14563bb839f8b9c3e1d61c44c29ccbd7cd9afa7",
     }
     assert {p.name for p in inputs.root.iterdir()} == {"diff.patch", "files.json", "context.json"}
     assert (inputs.root / "diff.patch").read_bytes() == SOURCE + BINARY + MODE
@@ -527,3 +531,80 @@ def test_shared_validation_rejects_untyped_inputs_safely():
     module = preparation()
     with pytest.raises(module.ReviewInputError):
         module.validate_prepared_inputs("raw-run")
+
+
+LOCK = (
+    b"diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n"
+    b"@@ -1,2 +1,3 @@\n version = 1\n-old = 1\n+new = 2\n+more = 3\n"
+)
+GENERATED = (
+    b"diff --git a/src/gen/api.py b/src/gen/api.py\n--- a/src/gen/api.py\n+++ b/src/gen/api.py\n"
+    b"@@ -1 +1 @@\n-old\n+new\n"
+)
+
+
+def attributes(run, text, head="abc123"):
+    blob = None if text is None else "e" * 40
+    run.joinpath("attributes.json").write_bytes((json.dumps(
+        {"schema_version": 1, "head_sha": head, "path": ".gitattributes", "blob_sha": blob,
+         "text": text}, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode())
+
+
+def lock_and_generated(capture):
+    metadata = read_json(capture / "metadata.json")
+    metadata["pull_request"]["changed_files"] = 3
+    save_json(capture / "metadata.json", metadata)
+    save_json(capture / "files.json", [
+        {"filename": "src/app.py", "status": "modified"},
+        {"filename": "uv.lock", "status": "modified"},
+        {"filename": "src/gen/api.py", "status": "modified"},
+    ])
+    (capture / "diff.patch").write_bytes(SOURCE + LOCK + GENERATED)
+
+
+def test_manifest_records_excluded_files_with_reason_and_changed_lines(capture):
+    lock_and_generated(capture)
+    attributes(capture, "# generated clients\nsrc/gen/** linguist-generated\n")
+    inputs = preparation().prepare_review_inputs(capture, parse_config(CONFIG))
+    assert inputs.effective_files == ("src/app.py",)
+    assert read_json(capture / "effective-files.json")["excluded"] == [
+        {"filename": "uv.lock", "reason": "pattern", "pattern": "uv.lock", "changed_lines": 3},
+        {"filename": "src/gen/api.py", "reason": "generated", "pattern": None,
+         "changed_lines": 2},
+    ]
+    assert (inputs.root / "diff.patch").read_bytes() == SOURCE
+    assert preparation().saved_exclusions(capture)[0] == ("src/app.py",)
+    preparation().validate_prepared_inputs(inputs)
+
+
+@pytest.mark.parametrize("raw,record,want", [
+    (CONFIG + b"github: {paths: {exclude_generated: false}}\n", "src/gen/** linguist-generated\n",
+     ("src/app.py", "src/gen/api.py")),
+    (CONFIG, None, ("src/app.py", "src/gen/api.py")),
+    (CONFIG, "absent", ("src/app.py", "src/gen/api.py")),
+])
+def test_generated_files_need_the_setting_and_a_captured_marking(capture, raw, record, want):
+    lock_and_generated(capture)
+    config = parse_config(raw)
+    (capture / "config.yaml").write_bytes(raw)
+    save_json(capture / "config.json", config.to_dict())
+    if record == "absent":
+        attributes(capture, None)
+    elif record is not None:
+        attributes(capture, record)
+    assert preparation().prepare_review_inputs(capture, config).effective_files == want
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda run: attributes(run, "src/gen/** linguist-generated\n", head="other"),
+    lambda run: run.joinpath("attributes.json").write_text("{}\n"),
+    lambda run: run.joinpath("attributes.json").write_text(json.dumps({
+        "schema_version": 1, "head_sha": "abc123", "path": ".gitattributes", "blob_sha": None,
+        "text": "src/gen/** linguist-generated\n"})),
+])
+def test_an_invalid_attributes_record_fails_closed(capture, mutation):
+    lock_and_generated(capture)
+    mutation(capture)
+    with pytest.raises(preparation().ReviewInputError):
+        preparation().prepare_review_inputs(capture, parse_config(CONFIG))
+    assert not (capture / "review-inputs").exists()

@@ -6,6 +6,7 @@ from collections import deque
 from pathlib import Path
 
 import pytest
+from test_post_review import HeadTree
 
 from scrutare import __version__
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef, PullRequestUnavailable
@@ -28,7 +29,7 @@ def metadata(sha="abc123", **changes):
     }
 
 
-class FakeClient(GitHubClient):
+class FakeClient(HeadTree, GitHubClient):
     def __init__(self, reads=None, failure=None):
         self.reads = deque(reads or [metadata(), metadata()])
         self.failure = failure
@@ -469,3 +470,76 @@ def test_thread_replies_are_looked_up_before_other_outside_comments(tmp_path):
     run = ingestion().ingest_pr(client, REF, tmp_path / "runs", **configured(REPLIES))
     assert client.lookups[0] == "private-member"
     assert read_json(run, "reply-permissions.json")["permissions"]["private-member"] == "write"
+
+
+class AttributedClient(FakeClient):
+    """A two-file change whose head's .gitattributes marks one file generated."""
+
+    def get_diff(self, ref):
+        super().get_diff(ref)
+        return ("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+                "@@ -1 +1 @@\n-old\n+new\n"
+                "diff --git a/api/client.ts b/api/client.ts\n--- a/api/client.ts\n"
+                "+++ b/api/client.ts\n@@ -1 +1,2 @@\n-old\n+new\n+more\n")
+
+    def get_files(self, ref):
+        return [{"filename": "src/app.py", "status": "modified"},
+                {"filename": "api/client.ts", "status": "modified"}]
+
+
+def test_capture_reads_the_heads_gitattributes_and_leaves_generated_files_out(tmp_path):
+    from scrutare.config import parse_config
+
+    raw = b"models: {default: {model: test-model}}\n"
+    config = parse_config(raw)
+    client = AttributedClient(reads=[metadata(changed_files=2), metadata(changed_files=2)])
+    client.attributes = b"* text=auto\napi/** linguist-generated=true\n"
+    run = ingestion().ingest_pr(client, REF, tmp_path, config_bytes=raw,
+                                config_data=config.to_dict(), review_config=config)
+    assert read_json(run, "attributes.json") == {
+        "schema_version": 1, "head_sha": "abc123", "path": ".gitattributes",
+        "blob_sha": client.blob_sha(), "text": "* text=auto\napi/** linguist-generated=true\n"}
+    manifest = read_json(run, "effective-files.json")
+    assert manifest["files"] == ["src/app.py"]
+    assert manifest["excluded"] == [{"filename": "api/client.ts", "reason": "generated",
+                                     "pattern": None, "changed_lines": 3}]
+
+
+@pytest.mark.parametrize("setting,present", [("", False), ("", True), (
+    "github: {paths: {exclude_generated: false}}\n", True)])
+def test_capture_records_no_gitattributes_or_skips_reading_when_turned_off(
+        tmp_path, setting, present):
+    from scrutare.config import parse_config
+
+    raw = b"models: {default: {model: test-model}}\n" + setting.encode()
+    config = parse_config(raw)
+    client = AttributedClient(reads=[metadata(changed_files=2), metadata(changed_files=2)])
+    client.attributes = b"api/** linguist-generated\n" if present else None
+    run = ingestion().ingest_pr(client, REF, tmp_path, config_bytes=raw,
+                                config_data=config.to_dict(), review_config=config)
+    files = read_json(run, "effective-files.json")["files"]
+    if setting:
+        assert not (run / "attributes.json").exists() and client.tree_reads == 0
+        assert files == ["src/app.py", "api/client.ts"]
+    elif present:
+        assert files == ["src/app.py"]
+    else:
+        assert read_json(run, "attributes.json")["blob_sha"] is None
+        assert files == ["src/app.py", "api/client.ts"]
+
+
+def test_a_failed_gitattributes_read_fails_the_capture_and_leaves_no_run(tmp_path):
+    from scrutare.config import parse_config
+
+    class Unreachable(AttributedClient):
+        def get_tree(self, repository, sha):
+            raise GitHubError("secret transport detail")
+
+    raw = b"models: {default: {model: test-model}}\n"
+    config = parse_config(raw)
+    with pytest.raises(GitHubError) as error:
+        ingestion().ingest_pr(Unreachable(reads=[metadata(changed_files=2)] * 2), REF, tmp_path,
+                              config_bytes=raw, config_data=config.to_dict(),
+                              review_config=config)
+    assert ".gitattributes" in str(error.value) and "secret" not in str(error.value)
+    assert list(tmp_path.iterdir()) == []

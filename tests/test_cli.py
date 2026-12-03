@@ -12,6 +12,7 @@ import pytest
 from test_panel import install
 from test_post_review import SHA, FakePoster
 
+from scrutare.config import PathSettings
 from scrutare.engine import github
 
 VALID_CONFIG = b"# preserved comment\r\nmodels:\r\n  default:\r\n    model: test-model\r\n"
@@ -31,7 +32,8 @@ NORMALIZED_CONFIG = {
     "github": {
         "post_mode": "review",
         "human_reviewers": [],
-        "paths": {"include": [], "exclude": ["docs/**", "*.md"]},
+        # Deliberate: the default exclude list grew (#113).
+        "paths": {"include": [], "exclude": list(PathSettings().exclude)},
     },
 }
 
@@ -61,6 +63,11 @@ def gh(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
                 '[[{"filename":"a.py","status":"modified"}]]'
                 if args[2].endswith('/files') else '[[{"id":1}]]'
             )
+        elif "/git/commits/" in args[2]:
+            # The head's root tree, read for .gitattributes, holds none.
+            output = json.dumps({"sha": args[2].rsplit("/", 1)[1], "tree": {"sha": "f" * 40}})
+        elif "/git/trees/" in args[2]:
+            output = json.dumps({"sha": "f" * 40, "truncated": False, "tree": []})
         else:
             output = json.dumps(
                 {
@@ -136,6 +143,7 @@ def test_review_snapshots_config_and_reports_persisted_delivery(
         "comments.json",
         "review_comments.json",
         "effective-files.json",
+        "attributes.json",
         "review-inputs",
         "sessions", "fanout.json", "panel.json", "findings.json", "verdict.json",
         "posting.json", "review-payload.json", ".posting.lock", "result.json", "artifacts.json",

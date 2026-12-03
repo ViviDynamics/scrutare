@@ -76,6 +76,11 @@ elif endpoint.startswith("repos/owner/repo/collaborators/"):
     print(json.dumps({"permission": spec["permissions"][login], "user": {"login": login}}))
 elif endpoint in spec.get("objects", {}):
     print(json.dumps(spec["objects"][endpoint]))
+elif "/git/commits/" in endpoint:
+    # A head the fixture does not describe has an empty root tree: no .gitattributes.
+    print(json.dumps({"sha": endpoint.rsplit("/", 1)[1], "tree": {"sha": "f" * 40}}))
+elif endpoint.endswith("/git/trees/" + "f" * 40):
+    print(json.dumps({"sha": "f" * 40, "truncated": False, "tree": []}))
 elif endpoint == "repos/owner/repo/pulls/12":
     print(json.dumps(metadata))
 else:

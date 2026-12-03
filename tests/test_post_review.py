@@ -1,5 +1,6 @@
 """Durable posting uses real captured artifacts and a network-only fake."""
 
+import hashlib
 import json
 from collections import deque
 from dataclasses import asdict
@@ -28,7 +29,33 @@ def metadata(**changes):
     }
 
 
-class CaptureClient(GitHubClient):
+class HeadTree:
+    """A head commit whose root tree holds `attributes` as .gitattributes, or none at all."""
+
+    attributes = None
+    tree_reads = 0
+
+    def get_commit(self, repository, sha):
+        return "c" * 40
+
+    def get_tree(self, repository, sha):
+        assert sha == "c" * 40
+        self.tree_reads += 1
+        if self.attributes is None:
+            return ({"path": "src", "mode": "040000", "type": "tree", "sha": "d" * 40},)
+        return ({"path": ".gitattributes", "mode": "100644", "type": "blob",
+                 "sha": self.blob_sha(), "size": len(self.attributes)},)
+
+    def blob_sha(self):
+        data = self.attributes
+        return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+    def get_blob(self, repository, sha, *, max_bytes):
+        assert sha == self.blob_sha() and len(self.attributes) <= max_bytes
+        return self.attributes
+
+
+class CaptureClient(HeadTree, GitHubClient):
     def get_pr(self, ref):
         assert ref == REF
         return metadata()
