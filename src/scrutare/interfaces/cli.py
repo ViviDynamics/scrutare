@@ -11,7 +11,7 @@ from pathlib import Path
 
 from scrutare import __version__
 from scrutare.config import ConfigError, explain_config, parse_config
-from scrutare.engine.github import GitHubError, resolve_pr
+from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef, resolve_pr
 from scrutare.engine.preflight import PreflightError, not_started, run_preflight
 from scrutare.engine.review import (
     ReviewInterruptedError,
@@ -122,6 +122,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                               timeout_seconds=review_config.models.session_seconds)
         preflight_replies_only(review_config, args.replies_only)
         preflight_review(review_config, runtime)
+        if not review_config.github.review_drafts and not args.replies_only:
+            # Opt-in (#111). Before the route preflight and any capture: a draft spends
+            # nothing, claims no run directory and posts nothing.
+            held = _held_draft(resolve_pr(args.pr))
+            if held is not None:
+                print("scrutare: pull request is a draft and github.review_drafts is "
+                      "false; no review was started.", file=sys.stderr)
+                sys.stdout.write(json.dumps(held, sort_keys=True, indent=2,
+                                            allow_nan=False) + "\n")
+                return 5
         if not args.skip_preflight:
             # Opt-in. Before any GitHub access or capture, so a route that cannot answer
             # claims no run directory, charges no budget and posts nothing.
@@ -156,6 +166,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     # This exact document was installed before the manifest and before any success output.
     sys.stdout.buffer.write(result.to_bytes())
     return 0
+
+
+def _held_draft(ref: PullRequestRef) -> dict[str, object] | None:
+    """The held document for a draft pull request, or None when it is ready for review."""
+    metadata = GitHubClient().get_pr(ref)
+    if metadata.get("draft") is not True:
+        return None
+    return {"schema_version": 1, "scrutare_version": __version__, "status": "held",
+            "reason": "draft", "head_sha": metadata["head"]["sha"]}
 
 
 def _read_config(config: Path) -> bytes | None:
