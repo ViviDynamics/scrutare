@@ -472,7 +472,7 @@ class HoldClient:
 
     def __init__(self, config=b"", *, draft=False, head="a" * 40):
         self.config = HOLD_CONFIG + config
-        self.state = {"head": head, "draft": draft}
+        self.state = {"head": head, "draft": draft, "open": True}
         self.runs = {}  # (head, name) -> [check runs]
         self.check_reads = []
 
@@ -770,3 +770,18 @@ def test_docs_describe_every_hold_setting_reason_and_surface():
     assert "**Checks** read" in app and "**Check suite**" in app
     assert "| 5 | `github.review_drafts` is `false`" in (docs / "cli.md").read_text()
     assert "| `outputs.held` |" in (docs / "pipeline.md").read_text()
+
+
+def test_a_closed_pull_request_is_not_held_waiting_on_its_checks(tmp_path):
+    """A closed pull request takes the path it always took (the CLI refuses it), rather
+    than being read again every few minutes until the timeout."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  review_drafts: false\n  require_checks: [test]\n",
+                        draft=True)
+    client.state["open"] = False
+    client.check("a" * 40, "test", "in_progress")
+    cli = ReviewCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    assert store.get(job["id"])["status"] != "held"
+    assert client.check_reads == []

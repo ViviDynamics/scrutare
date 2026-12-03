@@ -903,12 +903,16 @@ def test_app_client_refuses_malformed_check_runs(tmp_path, answer):
 def test_app_client_reads_draft_state_with_the_head(tmp_path):
     def request(method, path, token, body):
         assert (method, path, token) == ("GET", "/repos/owner/repo/pulls/12", "scoped")
-        return {"number": 12, "head": {"sha": "b" * 40}, "draft": True}
+        return {"number": 12, "head": {"sha": "b" * 40}, "draft": True, "state": "open"}
     client = GitHubAppClient(settings(tmp_path), request=request)
-    assert client.pull("owner/repo", 12, "scoped") == {"head": "b" * 40, "draft": True}
-    for answer in ({"number": 12, "head": {"sha": "b" * 40}},
-                   {"number": 12, "head": {"sha": "b" * 40}, "draft": "false"},
-                   {"number": 13, "head": {"sha": "b" * 40}, "draft": False}):
+    assert client.pull("owner/repo", 12, "scoped") == {"head": "b" * 40, "draft": True,
+                                                        "open": True}
+    for answer in ({"number": 12, "head": {"sha": "b" * 40}, "state": "open"},
+                   {"number": 12, "head": {"sha": "b" * 40}, "draft": "false",
+                    "state": "open"},
+                   {"number": 12, "head": {"sha": "b" * 40}, "draft": False},
+                   {"number": 13, "head": {"sha": "b" * 40}, "draft": False,
+                    "state": "open"}):
         with pytest.raises(AppError):
             GitHubAppClient(settings(tmp_path), request=lambda *a, answer=answer: answer).pull(
                 "owner/repo", 12, "scoped")

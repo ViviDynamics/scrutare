@@ -129,15 +129,16 @@ class GitHubAppClient:
         return sha
 
     def pull(self, repository: str, number: int, token: str) -> dict[str, Any]:
-        """The pull request's current head and whether it is a draft (#111)."""
+        """The pull request's current head, whether it is a draft and whether open (#111)."""
         result = self.request("GET", f"/repos/{repository}/pulls/{number}", token, None)
         head = result.get("head")
         sha = head.get("sha") if isinstance(head, dict) else None
         if (result.get("number") != number or not isinstance(sha, str)
                 or re.fullmatch(r"[0-9a-f]{40}", sha) is None
-                or type(result.get("draft")) is not bool):
+                or type(result.get("draft")) is not bool
+                or result.get("state") not in ("open", "closed")):
             raise AppError("GitHub App returned invalid pull request identity")
-        return {"head": sha, "draft": result["draft"]}
+        return {"head": sha, "draft": result["draft"], "open": result["state"] == "open"}
 
     def check_runs(self, repository: str, installation: int, head: str,
                    names: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
@@ -329,6 +330,9 @@ def hold_head(store: JobStore, job: dict[str, Any], config: ReviewConfig, api: A
     limit. Returns whether the job was held; nothing was started or spent either way.
     """
     state = api.pull(job["repository"], job["number"], token)
+    if not state["open"]:
+        # A closed pull request is never held: the CLI refuses it, as it always has.
+        return False
     head = state["head"]
     if not config.github.review_drafts and state["draft"]:
         store.hold(job["id"], {"reason": "draft", "head": head})
