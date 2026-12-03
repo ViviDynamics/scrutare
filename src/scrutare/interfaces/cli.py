@@ -122,10 +122,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                               timeout_seconds=review_config.models.session_seconds)
         preflight_replies_only(review_config, args.replies_only)
         preflight_review(review_config, runtime)
+        ref: PullRequestRef | None = None
         if not review_config.github.review_drafts and not args.replies_only:
             # Opt-in (#111). Before the route preflight and any capture: a draft spends
             # nothing, claims no run directory and posts nothing.
-            held = _held_draft(resolve_pr(args.pr))
+            ref = resolve_pr(args.pr)
+            held = _held_draft(ref)
             if held is not None:
                 print("scrutare: pull request is a draft and github.review_drafts is "
                       "false; no review was started.", file=sys.stderr)
@@ -136,7 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             # Opt-in. Before any GitHub access or capture, so a route that cannot answer
             # claims no run directory, charges no budget and posts nothing.
             asyncio.run(run_preflight(review_config, runtime))
-        ref = resolve_pr(args.pr)
+        if ref is None:
+            ref = resolve_pr(args.pr)
         result = asyncio.run(review_pr(
             ref, review_config, config_bytes=config_bytes,
             runs_root=Path(".scrutare/runs"), runtime=runtime,

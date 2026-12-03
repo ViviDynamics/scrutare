@@ -651,3 +651,15 @@ def test_without_review_drafts_a_draft_is_reviewed_as_before(
     (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
     assert cli_main(["review", "--pr", "https://github.com/owner/repo/pull/12"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "posted"
+
+
+def test_draft_check_resolves_a_numbered_pull_request_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    draft_pull_request(monkeypatch, False)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG + b"github:\n  review_drafts: false\n")
+    assert cli_main(["review", "--pr", "12"]) == 0
+    assert [call for call in gh if call[:2] == ["gh", "repo"]] == [
+        ["gh", "repo", "view", "--json", "nameWithOwner"]]

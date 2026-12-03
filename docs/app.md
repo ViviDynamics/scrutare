@@ -220,7 +220,9 @@ A held job does not count against `SCRUTARE_APP_MAX_PENDING`, and a new push
 supersedes it as it supersedes a queued job, so each pull request keeps at most
 one waiting head. A `check_suite` event never creates a job: it admits again
 only a head already held for its checks, at each pull request the suite lists
-whose base is this repository. Missed suite deliveries are requested again like
+whose base is this repository. GitHub leaves pull requests from forks out of
+that list, so a fork's head held as pending or missing reaches its decision
+through the five-minute reads, and one held as failed waits for a new push. Missed suite deliveries are requested again like
 pushes. A pull request made a draft after the worker's read is held by the CLI
 itself (exit 5), and the job is recorded `held` the same way.
 
