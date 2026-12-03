@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-03T23:54:24.229Z",
+  "runId": "pr-160",
+  "startedAt": "2026-12-03T23:51:26.099Z",
+  "finishedAt": "2026-12-03T23:53:05.342Z",
+  "wallMs": 99243,
+  "verdict": "passed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-d6a4eadda0ff51f4",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-7cf39715241f471e",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1f2c618d642257ef",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1cd4b9853f48edd4",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-f7ba702c18497b60",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-fd0e7a79aebf4a42",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-fe369e791b7e4b25",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-b9dd87c464c80151",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c0f2a77fae72cd8d",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-61013b9f13ec292b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-82f10a3900b0c370",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 11
+    }
+  },
+  "model": {
+    "plan": {
+      "inputTokens": 299936,
+      "outputTokens": 1730
+    },
+    "judge": {
+      "inputTokens": 297393,
+      "outputTokens": 1394
+    }
+  },
+  "context": {
+    "pr": 160
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-03T23:49:30Z",
+      "completedAt": "2026-12-03T23:49:48Z",
+      "wallMs": 18000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-03T23:49:50Z",
+      "completedAt": "2026-12-03T23:51:11Z",
+      "wallMs": 81000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-03T23:51:13Z",
+      "completedAt": "2026-12-03T23:53:10Z",
+      "wallMs": 117000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-03T23:53:12Z",
+      "completedAt": "2026-12-03T23:54:27Z",
+      "wallMs": 75000
+    }
+  ]
+}
