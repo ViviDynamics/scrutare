@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-04T02:14:25.043Z",
+  "runId": "pr-163",
+  "startedAt": "2026-12-04T02:11:10.313Z",
+  "finishedAt": "2026-12-04T02:13:06.722Z",
+  "wallMs": 116409,
+  "verdict": "passed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-d0c3e592636aba65",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-4bce546d349b433e",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-f1f5397723989e61",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-f39eb714436c9038",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c9bdd4d1b100f1ce",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c80d37a0a108ac8b",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-b889aa80da6a25e2",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-a54f6849acc5045d",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-300f69ab2fe9667a",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-82f10a3900b0c370",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 10
+    }
+  },
+  "model": {
+    "plan": {
+      "inputTokens": 123844,
+      "outputTokens": 1492
+    },
+    "judge": {
+      "inputTokens": 106476,
+      "outputTokens": 1224
+    }
+  },
+  "context": {
+    "pr": 163
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-04T02:09:22Z",
+      "completedAt": "2026-12-04T02:09:43Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-04T02:09:47Z",
+      "completedAt": "2026-12-04T02:10:42Z",
+      "wallMs": 55000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-04T02:10:45Z",
+      "completedAt": "2026-12-04T02:13:13Z",
+      "wallMs": 148000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-04T02:13:15Z",
+      "completedAt": "2026-12-04T02:14:29Z",
+      "wallMs": 74000
+    }
+  ]
+}
