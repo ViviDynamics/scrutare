@@ -695,8 +695,6 @@ def test_a_stop_that_lands_while_posting_stays_an_interruption(
         tmp_path, monkeypatch, capsys, gh):
     """Once posting began, an uncertain POST is reported as an interruption, never as a
     superseded review, so the caller reads the journal before anything else (#112)."""
-    import signal
-
     from scrutare.poster import posting
     monkeypatch.chdir(tmp_path)
     (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
@@ -706,8 +704,9 @@ def test_a_stop_that_lands_while_posting_stays_an_interruption(
 
     class InterruptedPoster(FakePoster):
         def create_review(self, ref, payload):
-            signal.raise_signal(signal.SIGINT)
-            return super().create_review(ref, payload)
+            # Interrupted inside the POST, before any answer. Raised directly: from Python
+            # 3.11 a SIGINT here would only cancel the task once the POST had returned.
+            raise KeyboardInterrupt
     monkeypatch.setattr(posting, "ReviewClient", lambda **kwargs: InterruptedPoster())
     assert cli_main(["review", "--pr", "12"]) == 130
     run = next((tmp_path / ".scrutare/runs").iterdir())
