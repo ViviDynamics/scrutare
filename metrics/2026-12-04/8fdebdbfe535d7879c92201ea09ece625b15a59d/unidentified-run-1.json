@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-04T00:40:18.245Z",
+  "runId": "pr-161",
+  "startedAt": "2026-12-04T00:35:39.755Z",
+  "finishedAt": "2026-12-04T00:37:36.808Z",
+  "wallMs": 117053,
+  "verdict": "passed",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-70d85fc2978dadcf",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-0108a3a7d57616cc",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-f72aecd26dc7f6ce",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-845bf7454fbc3647",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6973c4b23c5aad98",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-88fc5ec44730826c",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-d864e277d1194804",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-33f784c93d0bfbef",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-c9de289f0f0784a6",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-df9eb5ee4ccbc4b9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-82f10a3900b0c370",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 11
+    }
+  },
+  "model": {
+    "plan": {
+      "inputTokens": 207281,
+      "outputTokens": 1769
+    },
+    "judge": {
+      "inputTokens": 191934,
+      "outputTokens": 1386
+    }
+  },
+  "context": {
+    "pr": 161
+  }
+}
