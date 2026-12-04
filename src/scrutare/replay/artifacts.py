@@ -211,7 +211,15 @@ def parse_policy(data: object) -> CapturedPolicy:
         rounds = _mapping(document["rounds"], "config.rounds")
         if "max" in rounds:
             round_limit = _positive(rounds["max"], "config.rounds.max")
-    return CapturedPolicy(settings, strategy, round_limit, document)
+    default = None
+    if "operator_defaults" in document:
+        # Recorded only when the App operator's default filled the strategy (#110).
+        recorded = document["operator_defaults"]
+        if (not isinstance(recorded, dict) or set(recorded) != {"strategy"}
+                or recorded["strategy"] != strategy):
+            raise ReplayError("config.operator_defaults: expected the strategy the run applied")
+        default = strategy
+    return CapturedPolicy(settings, strategy, round_limit, document, default)
 
 
 def _exhaustion(data: object) -> Exhaustion:

@@ -25,6 +25,7 @@ Errors identify a field path or YAML location without echoing field values.
 | --- | --- | --- |
 | `profile` | `self-hosted@1` (requires `provider: openai` on every rail) | none |
 | `strategy` | `panel`, `iterative`, `debate` | `panel` |
+| `operator_defaults.strategy` | Written by the App, never by a repository: the strategy its operator's default filled because the file named none; must equal `strategy` ([App default strategy](app.md#default-strategy)) | none |
 | `rounds.max` | Positive integer | `3` |
 | `personas` | Nonempty list of built-in names or inline definitions; unique names | `senior-dev`, `junior-dev`, `security`, `devops` |
 | `budgets.per_persona_tokens` | Positive integer | `100000` |

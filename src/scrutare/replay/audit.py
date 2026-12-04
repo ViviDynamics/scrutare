@@ -65,6 +65,14 @@ def _yaml_issues(run_dir: Path, policy: CapturedPolicy) -> tuple[AuditIssue, ...
             if not isinstance(strategy, str) or strategy not in ("panel", "iterative", "debate"):
                 raise ValueError
             compare("strategy", strategy, policy.strategy)
+        if "operator_defaults" in data:
+            recorded = data["operator_defaults"]
+            if not isinstance(recorded, dict) or set(recorded) != {"strategy"}:
+                raise ValueError
+            default = recorded["strategy"]
+            if not isinstance(default, str) or default not in ("panel", "iterative", "debate"):
+                raise ValueError
+            compare("operator_defaults.strategy", default, policy.default_strategy)
         if "rounds" in data:
             rounds = data["rounds"]
             if not isinstance(rounds, dict):
@@ -1648,14 +1656,14 @@ def replay_run(run_dir: Path) -> ReplayResult:
                             posted_sha256, posting, (), issues + (
                                 AuditIssue("saved_verdict_unavailable", "verdict.json",
                                            "incomplete"),
-                            ))
+                            ), policy.default_strategy)
     saved_sha256 = sha256(saved.raw).hexdigest()
     try:
         exhaustion = validate_exhaustion(saved, policy)
     except ReplayError:
         return ReplayResult(None, None, None, saved_sha256, posted_sha256, posting, (), issues + (
             AuditIssue("exhaustion_config_disagrees", "verdict.exhaustion", "incomplete"),
-        ))
+        ), policy.default_strategy)
     unresolved: tuple[str, ...] = ()
     degradation = None
     if isinstance(config_data, dict) and "findings" in config_data:
@@ -1728,4 +1736,4 @@ def replay_run(run_dir: Path) -> ReplayResult:
         sha256(candidate_bytes).hexdigest() == posted_sha256 if posted_sha256 is not None else None
     )
     return ReplayResult(verdict, identical, posted_identical, saved_sha256, posted_sha256,
-                        posting, differences, issues)
+                        posting, differences, issues, policy.default_strategy)

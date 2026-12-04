@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scrutare.config import STRATEGIES, Strategy
 from scrutare.engine.github import GitHubError, resolve_pr
 
 MAX_BODY = 1024 * 1024
@@ -61,6 +62,9 @@ class AppSettings:
     # from this many seconds, until it has run the preflight this many times.
     preflight_attempts: int = 4
     preflight_backoff: int = 60
+    # The strategy for a repository whose scrutare.yaml names none (#110). None keeps the
+    # configuration's own default, so every repository reads exactly as before.
+    default_strategy: Strategy | None = None
 
     def __post_init__(self) -> None:
         if (type(self.app_id) is not int or self.app_id <= 0
@@ -72,6 +76,8 @@ class AppSettings:
                 or not 1 <= self.preflight_attempts <= 10
                 or type(self.preflight_backoff) is not int
                 or not 1 <= self.preflight_backoff <= 3600
+                or (self.default_strategy is not None
+                    and self.default_strategy not in STRATEGIES)
                 or not self.installations
                 or not isinstance(self.model_origins, tuple) or not self.model_origins
                 or any(not isinstance(origin, str) or _ORIGIN.fullmatch(origin) is None

@@ -42,6 +42,7 @@ no credentials are accepted through review request bodies.
 | `SCRUTARE_APP_NARE_EXECUTABLE` | Installed nare executable, default `nare` |
 | `SCRUTARE_APP_PREFLIGHT_ATTEMPTS` | Most route preflights one job runs before it ends `not_started`, 1 to 10, default 4 |
 | `SCRUTARE_APP_PREFLIGHT_BACKOFF_SECONDS` | Delay after a job's first failed preflight, doubling after each, at most 3600; 1 to 3600, default 60 |
+| `SCRUTARE_APP_DEFAULT_STRATEGY` | `panel`, `iterative` or `debate` for a repository whose `scrutare.yaml` names no `strategy`; unset by default ([default strategy](#default-strategy)) |
 | `SCRUTARE_APP_HOST`, `SCRUTARE_APP_PORT` | Default `127.0.0.1`, 8080 |
 | `SCRUTARE_APP_HEALTH_PORT` | Separate liveness listener on the same host, default 8081 |
 
@@ -254,6 +255,37 @@ A repository opts in with `github.quiet_seconds` and `github.stop_superseded`
   posting journal shows anything was sent, the job is `interrupted` with that
   `delivery`, as any interruption is. A restart during a stop ends the lease
   `interrupted`, like any other lease.
+
+## Default strategy
+
+`SCRUTARE_APP_DEFAULT_STRATEGY` names the strategy for a repository whose
+`scrutare.yaml` names none. It is unset by default, and unset (or empty) every
+repository's configuration is used exactly as it reads, with the configuration
+default `panel`. Set it to `iterative` to have later pushes reviewed only for
+new patch hunks and newly contested findings
+([iterative review](iterative-review.md)), without each repository opting in.
+The App keeps each repository's run history between pushes, which iterative
+review needs.
+
+- A repository that sets `strategy` is reviewed with it, whatever the default.
+- The worker hands the review a copy of the file with
+  `operator_defaults: {strategy: <default>}` added, which sets the strategy.
+  The run's resolved configuration (`config.json`) and its `config.yaml` record
+  it, so a [replay](replay.md) reports `operator_default_strategy` and an audit
+  can tell a default from a repository's choice. A repository's own file may
+  not contain `operator_defaults`; a job for one fails.
+- A default the repository's other settings refuse is not applied: for example
+  `findings.assessment.overrun` other than `void` requires `panel` or `debate`,
+  so such a repository keeps `panel` under an `iterative` default.
+- Iterative history refuses a configuration change, and the recorded
+  `operator_defaults` is part of the configuration. A pull request whose
+  iterative history began under the default is refused if its repository then
+  sets `strategy: iterative` itself, as for any other configuration change,
+  until that history is cleared ([iterative review](iterative-review.md)).
+  Unsetting the default and setting it again changes nothing for that history.
+
+The CLI and the Action do not read this variable; their configuration default
+stays `panel`.
 
 ## Performer API
 

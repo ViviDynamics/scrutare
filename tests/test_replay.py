@@ -201,6 +201,8 @@ def test_conflicting_exhaustion_and_captured_bound_suppresses_candidate(tmp_path
     ("verdict: {blocking_categories: [security, security]}\n",
      "config_snapshot_unsupported", 2),
     ("strategy: panel\nstrategy: debate\n", "config_snapshot_unreadable", 2),
+    ("operator_defaults: {strategy: debate}\n", "config_snapshots_disagree", 1),
+    ("operator_defaults: {strategy: [debate]}\n", "config_snapshot_unsupported", 2),
 ])
 def test_optional_yaml_checks_only_supplied_deciding_fields(
     tmp_path, yaml_text, code, exit_code,
@@ -243,7 +245,7 @@ def test_result_has_fresh_json_data_and_independent_saved_and_posted_comparisons
         "saved_verdict": {"byte_identical": True, "sha256": digest},
         "posted_verdict": {"byte_identical": None, "sha256": None, "status": "absent"},
         "exhaustion_basis": "none", "reviewer_request_status": "absent",
-        "differences": [], "issues": [],
+        "operator_default_strategy": None, "differences": [], "issues": [],
     }
     mutable = {"nested": ["before"]}
     result = replace(result, differences=(ReplayDifference("path", "changed", mutable, []),))
@@ -317,3 +319,38 @@ def test_replay_envelope_stamps_executing_version_without_changing_verdict(tmp_p
     assert result.to_dict()["scrutare_version"] == __version__
     assert result.verdict.to_bytes() == original.to_bytes()
     assert "scrutare_version" not in result.verdict.to_dict()
+
+
+def test_replay_sees_the_operator_default_a_run_applied(tmp_path):
+    """A run the App reviewed under its operator's default strategy (#110) records it in
+    config.json; replay reports it, and checks the run's config.yaml against it."""
+    from scrutare.replay import replay_run
+
+    bundle(tmp_path)
+    assert replay_run(tmp_path).to_dict()["operator_default_strategy"] is None
+    config = json.loads((tmp_path / "config.json").read_bytes())
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"operator_defaults": {"strategy": "debate"}, **config}))
+    (tmp_path / "config.yaml").write_text("operator_defaults: {strategy: debate}\n")
+    result = replay_run(tmp_path)
+    assert (result.exit_code, result.issues) == (0, ())
+    assert result.to_dict()["operator_default_strategy"] == "debate"
+    (tmp_path / "config.yaml").write_text("operator_defaults: {strategy: panel}\n")
+    result = replay_run(tmp_path)
+    assert result.exit_code == 1
+    assert result.issues == (AuditIssue("config_snapshots_disagree",
+                                        "config.yaml.operator_defaults.strategy",
+                                        "difference"),)
+
+
+@pytest.mark.parametrize("recorded", [
+    {"strategy": "panel"}, {"strategy": "fast"}, {"rounds": 2}, "debate", None])
+def test_an_operator_default_the_run_did_not_apply_is_refused(tmp_path, recorded):
+    from scrutare.replay import ReplayError, replay_run
+
+    bundle(tmp_path)
+    config = json.loads((tmp_path / "config.json").read_bytes())
+    (tmp_path / "config.json").write_text(json.dumps({"operator_defaults": recorded,
+                                                      **config}))
+    with pytest.raises(ReplayError, match="config.operator_defaults"):
+        replay_run(tmp_path)

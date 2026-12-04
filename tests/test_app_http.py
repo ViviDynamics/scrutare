@@ -79,6 +79,7 @@ def environment(tmp_path):
     {"SCRUTARE_APP_MODEL_ORIGINS": '{"https://models.example": 1}'},
     {"SCRUTARE_APP_MODEL_ORIGINS": '["http://models.example"]'},
     {"SCRUTARE_APP_JOB_TIMEOUT": "0"}, {"SCRUTARE_APP_MAX_PENDING": "many"},
+    {"SCRUTARE_APP_DEFAULT_STRATEGY": "fast"},
 ])
 def test_startup_requires_identity_secrets_allowlist_and_https_origins(
         tmp_path, monkeypatch, change):
@@ -95,6 +96,21 @@ def test_startup_requires_identity_secrets_allowlist_and_https_origins(
         with pytest.raises(AppError):
             load_settings()
 
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (None, None), ("", None), ("iterative", "iterative"), ("panel", "panel")])
+def test_operator_default_strategy_is_read_from_the_environment(
+        tmp_path, monkeypatch, value, expected):
+    """Unset or empty keeps every repository's own default (#110)."""
+    from scrutare.interfaces.app_server import load_settings
+    for key in [name for name in os.environ if name.startswith("SCRUTARE_APP_")]:
+        monkeypatch.delenv(key)
+    for key, setting in environment(tmp_path).items():
+        monkeypatch.setenv(key, setting)
+    if value is not None:
+        monkeypatch.setenv("SCRUTARE_APP_DEFAULT_STRATEGY", value)
+    assert load_settings().default_strategy == expected
 
 @contextlib.contextmanager
 def serving(server):
