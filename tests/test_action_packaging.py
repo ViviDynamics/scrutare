@@ -27,7 +27,10 @@ def test_action_has_only_config_input_and_validated_success_outputs():
     action = metadata()
     assert set(action["inputs"]) == {"config"}
     assert action["inputs"]["config"]["default"] == "scrutare.yaml"
-    assert set(action["outputs"]) == {"verdict", "head-sha", "run-dir"}
+    # `held` reports a draft the configuration holds, with no verdict (#111).
+    assert set(action["outputs"]) == {"verdict", "head-sha", "run-dir", "held"}
+    assert all(output["value"] == f"${{{{ steps.review.outputs.{name} }}}}"
+               for name, output in action["outputs"].items())
     assert action["runs"]["using"] == "composite"
     steps = action["runs"]["steps"]
     assert [step.get("id") for step in steps] == ["prepare", "checkout", "review", "upload"]

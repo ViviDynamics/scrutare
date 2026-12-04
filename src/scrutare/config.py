@@ -340,6 +340,12 @@ class PathSettings:
             raise ConfigError("github.paths.exclude_generated: expected a boolean")
 
 
+DEFAULT_CHECKS_TIMEOUT = 3600
+MAX_CHECKS_TIMEOUT = 86400
+MAX_REQUIRED_CHECKS = 20
+MAX_CHECK_NAME = 200
+
+
 @dataclass(frozen=True)
 class GitHubSettings:
     post_mode: PostMode = "review"
@@ -347,6 +353,28 @@ class GitHubSettings:
     paths: PathSettings = PathSettings()
     # The posted summary's review time and token line. Recorded only when turned off.
     timing_footer: bool = True
+    # Holds (#111), all off by default and recorded only when set. `False` gives a draft
+    # pull request no review until it is marked ready.
+    review_drafts: bool = True
+    # Check run names that must all pass before the App reviews a head. A head whose named
+    # check failed is never reviewed; one still pending or missing is held for at most
+    # `checks_timeout_seconds`. Read by the App only.
+    require_checks: tuple[str, ...] = ()
+    checks_timeout_seconds: int = DEFAULT_CHECKS_TIMEOUT
+
+    def __post_init__(self) -> None:
+        if type(self.review_drafts) is not bool:
+            raise ConfigError("github.review_drafts: expected a boolean")
+        names = self.require_checks
+        if (len(names) > MAX_REQUIRED_CHECKS or len(set(names)) != len(names)
+                or any(len(name) > MAX_CHECK_NAME for name in names)):
+            raise ConfigError(
+                f"github.require_checks: expected at most {MAX_REQUIRED_CHECKS} distinct "
+                f"check run names of at most {MAX_CHECK_NAME} characters")
+        seconds = self.checks_timeout_seconds
+        if type(seconds) is not int or not 0 < seconds <= MAX_CHECKS_TIMEOUT:
+            raise ConfigError("github.checks_timeout_seconds: expected an integer from 1 to "
+                              f"{MAX_CHECKS_TIMEOUT}")
 
 
 @dataclass(frozen=True)
@@ -623,6 +651,12 @@ class ReviewConfig:
             result["github"]["timing_footer"] = False
         if not self.github.paths.exclude_generated:
             result["github"]["paths"]["exclude_generated"] = False
+        if not self.github.review_drafts:
+            result["github"]["review_drafts"] = False
+        if self.github.require_checks:
+            result["github"]["require_checks"] = list(self.github.require_checks)
+        if self.github.checks_timeout_seconds != DEFAULT_CHECKS_TIMEOUT:
+            result["github"]["checks_timeout_seconds"] = self.github.checks_timeout_seconds
         if self.context != ContextSettings():
             result["context"] = self.context.record()
             for field in ("include", "exclude", "related_paths"):
@@ -997,7 +1031,8 @@ def _verdict(value: object) -> VerdictSettings:
 
 def _github(value: object) -> GitHubSettings:
     fields = _mapping(value, "github", ("post_mode", "human_reviewers", "paths",
-                                        "timing_footer"))
+                                        "timing_footer", "review_drafts", "require_checks",
+                                        "checks_timeout_seconds"))
     paths = _mapping(fields.get("paths", {}), "github.paths",
                      ("include", "exclude", "exclude_generated"))
     footer = fields.get("timing_footer", True)
@@ -1015,6 +1050,9 @@ def _github(value: object) -> GitHubSettings:
             paths.get("exclude_generated", True),
         ),
         footer,
+        fields.get("review_drafts", True),
+        _strings(fields.get("require_checks", []), "github.require_checks"),
+        fields.get("checks_timeout_seconds", DEFAULT_CHECKS_TIMEOUT),
     )
 
 

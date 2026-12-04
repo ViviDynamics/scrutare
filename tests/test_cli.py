@@ -591,3 +591,75 @@ def test_replies_only_flag_reaches_the_review_service(tmp_path, monkeypatch, cap
     captured = capsys.readouterr()
     assert "replies.enabled" in captured.err and captured.out == ""
     assert gh == [] and not (tmp_path / ".scrutare").exists()
+
+
+def draft_pull_request(monkeypatch: pytest.MonkeyPatch, draft: bool) -> None:
+    """Mark the gh fixture's pull request as a draft, or as ready, in its metadata read."""
+    inner = github.subprocess.run
+
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        result = inner(args, **kwargs)
+        if args[:2] == ["gh", "api"] and args[2].endswith("/pulls/12") and len(args) == 3:
+            document = json.loads(result.stdout) | {"draft": draft}
+            return subprocess.CompletedProcess(args, 0, json.dumps(document).encode(), b"")
+        return result
+
+    monkeypatch.setattr(github.subprocess, "run", run)
+
+
+def test_review_holds_a_draft_when_review_drafts_is_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    """A draft gets no review: exit 5, a held document, no run and no session (#111)."""
+    monkeypatch.chdir(tmp_path)
+    draft_pull_request(monkeypatch, True)
+    config = tmp_path / "scrutare.yaml"
+    config.write_bytes(VALID_CONFIG + b"github:\n  review_drafts: false\n")
+    started: list[object] = []
+    from scrutare.engine import fanout
+    monkeypatch.setattr(fanout, "run_persona_session", lambda *a, **k: started.append(a))
+    assert cli_main(["review", "--pr", "https://github.com/owner/repo/pull/12"]) == 5
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "schema_version": 1, "scrutare_version": "2026.10.2", "status": "held",
+        "reason": "draft", "head_sha": SHA}
+    assert "draft" in captured.err
+    assert not (tmp_path / ".scrutare").exists()
+    assert started == []
+    # One read of the pull request, nothing else: no diff, files or discussion.
+    assert gh == [["gh", "api", "repos/owner/repo/pulls/12"]]
+
+
+def test_review_of_a_ready_pull_request_with_review_drafts_false_runs_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    draft_pull_request(monkeypatch, False)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG + b"github:\n  review_drafts: false\n")
+    assert cli_main(["review", "--pr", "https://github.com/owner/repo/pull/12"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "posted"
+
+
+def test_without_review_drafts_a_draft_is_reviewed_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    draft_pull_request(monkeypatch, True)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    assert cli_main(["review", "--pr", "https://github.com/owner/repo/pull/12"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "posted"
+
+
+def test_draft_check_resolves_a_numbered_pull_request_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    draft_pull_request(monkeypatch, False)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG + b"github:\n  review_drafts: false\n")
+    assert cli_main(["review", "--pr", "12"]) == 0
+    assert [call for call in gh if call[:2] == ["gh", "repo"]] == [
+        ["gh", "repo", "view", "--json", "nameWithOwner"]]

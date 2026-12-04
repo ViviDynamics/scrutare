@@ -375,3 +375,413 @@ def test_push_event_from_an_unlisted_repository_is_refused_before_its_body_is_re
         admit_webhook(settings(tmp_path), JobStore(tmp_path / "jobs.sqlite"), "pull_request",
                       "delivery", signature, body)
     assert refused.value.status == 403
+
+
+def test_held_job_records_its_reason_and_a_later_event_for_its_head_admits_it_again(tmp_path):
+    """A held head is recorded `held` with its reason, and is not reviewed twice (#111)."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "draft", "head": "a" * 40})
+    held = store.get(job["id"])
+    assert (held["status"], held["result"]) == ("held", {"reason": "draft", "head": "a" * 40})
+    assert held["not_before"] is None and held["held_since"] is None
+    # Held is not pending work: it never blocks admission and is never claimed by itself.
+    assert store.claim() is None
+    with pytest.raises(AppError, match="running lease"):
+        store.hold(job["id"], {"reason": "draft"})
+    # `ready_for_review` (or any event) announcing the same head admits the same job again.
+    again = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    assert (again["id"], again["status"], again["result"]) == (job["id"], "queued", None)
+    store.claim()
+    store.finish(job["id"], "posted", {"head_sha": "a" * 40}, reviewed="a" * 40)
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)["status"] == "posted"
+
+
+def test_held_jobs_do_not_count_against_the_admission_cap(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite", max_pending=1)
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "draft"})
+    assert store.enqueue("webhook:other", "owner/repo", 13, 456, "c" * 40)["status"] == "queued"
+
+
+def test_a_held_head_waiting_on_checks_is_checked_again_when_due(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim(now=1000.0)
+    store.hold(job["id"], {"reason": "checks_pending"}, recheck_at=1300.0, since=1000.0)
+    held = store.get(job["id"])
+    assert (held["status"], held["not_before"], held["held_since"]) == ("held", 1300.0, 1000.0)
+    assert store.claim(now=1299.0) is None
+    rechecked = store.claim(now=1300.0)
+    assert (rechecked["id"], rechecked["status"]) == (job["id"], "running")
+    # The hold's start is kept across rechecks and revivals, so its timeout cannot slide.
+    store.hold(job["id"], {"reason": "checks_pending"}, recheck_at=1600.0, since=1300.0)
+    assert store.get(job["id"])["held_since"] == 1000.0
+    store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    assert store.get(job["id"])["held_since"] == 1000.0
+    # A hold for another reason (a draft) starts no clock.
+    store.claim(now=2000.0)
+    store.hold(job["id"], {"reason": "draft"})
+    assert store.get(job["id"])["held_since"] is None
+
+
+def test_a_new_push_supersedes_a_held_head(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    held = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(held["id"], {"reason": "checks_failed"})
+    pushed = store.enqueue("webhook:h2", "owner/repo", 12, 456, "b" * 40)
+    assert store.get(held["id"])["status"] == "superseded"
+    assert store.get(held["id"])["result"] == {"superseded_by": pushed["id"]}
+    assert store.get(pushed["id"])["status"] == "queued"
+
+
+def test_check_suite_revival_admits_only_a_head_held_for_its_checks(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    # Nothing admitted for the head: a completed check suite creates no job.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    assert store.claim() is None
+    job = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    # A queued or running head is left alone.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    store.claim()
+    store.hold(job["id"], {"reason": "draft"})
+    # A draft is admitted again by `ready_for_review`, never by its checks.
+    assert store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40,
+                         held_only=True) == {"status": "ignored"}
+    store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    store.hold(job["id"], {"reason": "checks_failed"})
+    revived = store.enqueue("webhook:h1", "owner/repo", 12, 456, "a" * 40, held_only=True)
+    assert (revived["id"], revived["status"]) == (job["id"], "queued")
+
+
+# Holds (#111): drafts and required checks, end to end through signed admission and the
+# worker, with GitHub and the review CLI replaced at their boundaries.
+
+HOLD_CONFIG = (b"models:\n  default:\n    provider: openai\n"
+               b"    base_url: https://models.example/v1\n    model: example\n")
+
+
+class HoldClient:
+    """GitHub as the worker sees it: one pull request, its draft state and check runs."""
+
+    def __init__(self, config=b"", *, draft=False, head="a" * 40):
+        self.config = HOLD_CONFIG + config
+        self.state = {"head": head, "draft": draft, "open": True}
+        self.runs = {}  # (head, name) -> [check runs]
+        self.check_reads = []
+
+    def installation_token(self, repository, installation):
+        return "scoped-token"
+
+    def head(self, repository, number, token):
+        return self.state["head"]
+
+    def pull(self, repository, number, token):
+        return dict(self.state)
+
+    def configuration(self, repository, token):
+        return self.config
+
+    def check_runs(self, repository, installation, head, names):
+        self.check_reads.append((head, tuple(names)))
+        return {name: list(self.runs.get((head, name), [])) for name in names}
+
+    def check(self, head, name, status, conclusion=None):
+        self.runs[(head, name)] = [{"name": name, "status": status, "conclusion": conclusion}]
+
+
+class ReviewCLI:
+    """The review CLI: each call reviews and posts the head current at capture."""
+
+    def __init__(self, client):
+        self.client, self.reviewed = client, []
+
+    def __call__(self, argv, **kwargs):
+        import subprocess
+        head = self.client.state["head"]
+        run = kwargs["cwd"] / ".scrutare" / "runs" / f"run-{len(self.reviewed)}"
+        run.mkdir(parents=True)
+        document = {"schema_version": 1, "scrutare_version": "2026.10.2",
+                    "status": "posted", "run_dir": str(run), "head_sha": head,
+                    "verdict": "approve", "rule": "no_blocking_findings",
+                    "panel_status": "complete", "usage": {}, "accounting_complete": True,
+                    "review": {"id": 1}}
+        raw = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode()
+        (run / "result.json").write_bytes(raw)
+        self.reviewed.append(head)
+        return subprocess.CompletedProcess(argv, 0, raw, b"")
+
+
+def deliver(tmp_path, store, document, event="pull_request"):
+    body, signature = signed(document)
+    return admit_webhook(settings(tmp_path), store, event, "delivery", signature, body)
+
+
+def work(tmp_path, store, client, cli):
+    from scrutare.interfaces.app_worker import work_once
+    return work_once(settings(tmp_path), store, client=client, runner=cli)
+
+
+def push(tmp_path, store, client, head, action="synchronize"):
+    client.state["head"] = head
+    return deliver(tmp_path, store, payload(action, head))
+
+
+def check_suite(head, *, number=12, repository_id=7, action="completed"):
+    return {"action": action, "installation": {"id": 456},
+            "repository": {"full_name": "owner/repo", "id": 7},
+            "check_suite": {"head_sha": head, "pull_requests": [
+                {"number": number, "head": {"sha": head},
+                 "base": {"repo": {"id": repository_id}}}]}}
+
+
+def test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head(tmp_path):
+    """A draft with three pushes and then `ready_for_review` produces exactly one review,
+    of the final head."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  review_drafts: false\n", draft=True)
+    cli = ReviewCLI(client)
+    jobs = []
+    for action, head in (("opened", "a" * 40), ("synchronize", "b" * 40),
+                         ("synchronize", "c" * 40)):
+        jobs.append(push(tmp_path, store, client, head, action))
+        assert work(tmp_path, store, client, cli)
+        held = store.get(jobs[-1]["id"])
+        assert (held["status"], held["result"]) == ("held", {"reason": "draft", "head": head})
+    assert cli.reviewed == []
+    # Each push replaced the held head before it, so the job table holds one waiting head.
+    assert [store.get(job["id"])["status"] for job in jobs] == ["superseded", "superseded",
+                                                                "held"]
+    client.state["draft"] = False
+    ready = deliver(tmp_path, store, payload("ready_for_review", "c" * 40))
+    assert (ready["id"], ready["status"]) == (jobs[-1]["id"], "queued")
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["c" * 40]
+    assert store.get(jobs[-1]["id"])["status"] == "posted"
+    assert store.reviewed("owner/repo", 12, "c" * 40) == jobs[-1]["id"]
+    # A late or repeated event for the reviewed head reviews nothing again.
+    deliver(tmp_path, store, payload("ready_for_review", "c" * 40))
+    assert not work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["c" * 40]
+
+
+def test_required_checks_hold_a_red_head_and_review_the_next_green_head(tmp_path):
+    """With `require_checks`, a red head produces no review and the next green head is
+    reviewed."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  require_checks: [test, lint]\n")
+    cli = ReviewCLI(client)
+    client.check("a" * 40, "test", "completed", "failure")
+    client.check("a" * 40, "lint", "completed", "success")
+    red = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    held = store.get(red["id"])
+    assert held["status"] == "held"
+    assert held["result"] == {"reason": "checks_failed", "head": "a" * 40,
+                              "checks": {"test": "failed", "lint": "passed"}}
+    assert held["not_before"] is None
+    # A failed head is never reviewed: another suite completing admits it, and it is held again.
+    assert deliver(tmp_path, store, check_suite("a" * 40), "check_suite")["status"] == "queued"
+    assert work(tmp_path, store, client, cli)
+    assert store.get(red["id"])["result"]["reason"] == "checks_failed"
+    assert cli.reviewed == []
+    client.check("b" * 40, "test", "completed", "success")
+    client.check("b" * 40, "lint", "completed", "skipped")
+    green = push(tmp_path, store, client, "b" * 40)
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["b" * 40]
+    assert store.get(green["id"])["status"] == "posted"
+    assert store.get(red["id"])["status"] == "superseded"
+    assert client.check_reads == [("a" * 40, ("test", "lint"))] * 2 + [
+        ("b" * 40, ("test", "lint"))]
+
+
+def test_check_suite_completion_admits_a_head_held_for_pending_checks(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  require_checks: [test]\n")
+    cli = ReviewCLI(client)
+    client.check("a" * 40, "test", "in_progress")
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    held = store.get(job["id"])
+    assert held["status"] == "held"
+    assert held["result"]["reason"] == "checks_pending"
+    assert held["result"]["checks"] == {"test": "pending"}
+    assert held["not_before"] == held["result"]["recheck_at"]
+    assert cli.reviewed == []
+    client.check("a" * 40, "test", "completed", "success")
+    assert deliver(tmp_path, store, check_suite("a" * 40), "check_suite") == {
+        **store.get(job["id"]), "status": "queued"}
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+    assert store.get(job["id"])["status"] == "posted"
+
+
+def test_missing_or_pending_checks_time_out_instead_of_waiting_forever(tmp_path, monkeypatch):
+    """Timeouts and missing checks are handled explicitly, never by waiting forever."""
+    import time
+    clock = [10_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  require_checks: [test]\n  checks_timeout_seconds: 600\n")
+    cli = ReviewCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    held = store.get(job["id"])
+    # No run of the named check exists yet: held as missing, checked again in 300 seconds.
+    assert (held["status"], held["result"]["reason"]) == ("held", "checks_missing")
+    assert held["result"]["checks"] == {"test": "missing"}
+    assert held["not_before"] == 10_300.0 and held["held_since"] == 10_000.0
+    clock[0] = 10_299.0
+    assert not work(tmp_path, store, client, cli)
+    clock[0] = 10_300.0
+    client.check("a" * 40, "test", "queued")
+    assert work(tmp_path, store, client, cli)
+    held = store.get(job["id"])
+    assert held["result"]["reason"] == "checks_pending"
+    assert held["not_before"] == 10_600.0  # Never past the timeout.
+    clock[0] = 10_600.0
+    assert work(tmp_path, store, client, cli)
+    held = store.get(job["id"])
+    assert (held["status"], held["not_before"]) == ("held", None)
+    assert held["result"] == {"reason": "checks_timed_out", "head": "a" * 40,
+                              "checks": {"test": "pending"}, "waited_seconds": 600}
+    clock[0] = 50_000.0
+    assert not work(tmp_path, store, client, cli)
+    # A timed-out head is admitted again when a suite completes, and its clock is kept.
+    deliver(tmp_path, store, check_suite("a" * 40), "check_suite")
+    assert work(tmp_path, store, client, cli)
+    assert store.get(job["id"])["result"]["reason"] == "checks_timed_out"
+    client.check("a" * 40, "test", "completed", "success")
+    deliver(tmp_path, store, check_suite("a" * 40), "check_suite")
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+
+
+def test_unreadable_checks_hold_the_head_with_the_reason(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  require_checks: [test]\n")
+    def refused(*args):
+        raise AppError("GitHub App request failed; check installation permissions")
+    client.check_runs = refused
+    cli = ReviewCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    held = store.get(job["id"])
+    assert held["status"] == "held" and held["not_before"] is None
+    assert held["result"] == {"reason": "checks_unreadable", "head": "a" * 40,
+                              "error": "GitHub App request failed; check installation "
+                                       "permissions"}
+    assert cli.reviewed == []
+
+
+def test_without_the_hold_settings_drafts_and_red_heads_are_reviewed_as_before(tmp_path):
+    """Both settings default off: existing installations see no change until they opt in."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(draft=True)
+    client.check("a" * 40, "test", "completed", "failure")
+    def unexpected(*args):
+        raise AssertionError("no hold setting is on, so nothing is read for one")
+    client.pull = client.check_runs = unexpected
+    cli = ReviewCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+    assert store.get(job["id"])["status"] == "posted"
+
+
+def test_performer_requests_are_never_held(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  review_drafts: false\n  require_checks: [test]\n",
+                        draft=True)
+    cli = ReviewCLI(client)
+    job = store.enqueue("api:task", "owner/repo", 12, 456)
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+    assert store.get(job["id"])["status"] == "posted"
+
+
+def test_a_draft_the_cli_holds_is_recorded_held(tmp_path):
+    """A pull request made a draft after the worker's own read is held by the CLI (exit 5)."""
+    import subprocess
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  review_drafts: false\n")
+    held = {"schema_version": 1, "scrutare_version": "2026.10.2", "status": "held",
+            "reason": "draft", "head_sha": "a" * 40}
+    def cli(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 5, json.dumps(held).encode(), b"")
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    record = store.get(job["id"])
+    assert record["status"] == "held"
+    assert (record["result"]["reason"], record["result"]["head"]) == ("draft", "a" * 40)
+    assert store.reviewed("owner/repo", 12, "a" * 40) is None
+
+
+@pytest.mark.parametrize("document", [
+    check_suite("a" * 40, action="requested"),
+    check_suite("a" * 40, action="rerequested"),
+    # A pull request whose base is another repository (a fork's own suite).
+    check_suite("a" * 40, repository_id=8),
+    {**check_suite("a" * 40), "check_suite": {"head_sha": "a" * 40, "pull_requests": []}},
+])
+def test_check_suites_that_admit_nothing_are_ignored(tmp_path, document):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    assert deliver(tmp_path, store, document, "check_suite") == {"status": "ignored"}
+    assert store.claim() is None
+
+
+def test_check_suite_events_are_authenticated_and_authorized(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    body = json.dumps(check_suite("a" * 40)).encode()
+    with pytest.raises(AppError, match="signature"):
+        admit_webhook(settings(tmp_path), store, "check_suite", "d", "sha256=" + "0" * 64, body)
+    other = {**check_suite("a" * 40), "repository": {"full_name": "other/repo", "id": 7}}
+    with pytest.raises(AppError) as refused:
+        deliver(tmp_path, store, other, "check_suite")
+    assert refused.value.status == 403
+    with pytest.raises(AppError, match="invalid check suite event"):
+        deliver(tmp_path, store, {**check_suite("a" * 40), "check_suite": {
+            "head_sha": "not-a-sha", "pull_requests": []}}, "check_suite")
+
+
+def test_docs_describe_every_hold_setting_reason_and_surface():
+    """The configuration, App, CLI and Action docs cover what the holds record (#111)."""
+    from pathlib import Path
+
+    from scrutare.interfaces.app_worker import HOLD_REASONS
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    config = (docs / "config.md").read_text()
+    for field in ("github.review_drafts", "github.require_checks",
+                  "github.checks_timeout_seconds"):
+        assert f"| `{field}` |" in config
+    assert "## Holds for drafts and required checks (opt-in)" in config
+    app = (docs / "app.md").read_text()
+    assert "| `held` |" in app and "## Holds" in app
+    section = app.split("\n## Holds\n", 1)[1].split("\n## ", 1)[0]
+    documented = {line.split("`")[1] for line in section.splitlines() if line.startswith("| `")}
+    assert documented == set(HOLD_REASONS)
+    assert "**Checks** read" in app and "**Check suite**" in app
+    assert "| 5 | `github.review_drafts` is `false`" in (docs / "cli.md").read_text()
+    assert "| `outputs.held` |" in (docs / "pipeline.md").read_text()
+
+
+def test_a_closed_pull_request_is_not_held_waiting_on_its_checks(tmp_path):
+    """A closed pull request takes the path it always took (the CLI refuses it), rather
+    than being read again every few minutes until the timeout."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  review_drafts: false\n  require_checks: [test]\n",
+                        draft=True)
+    client.state["open"] = False
+    client.check("a" * 40, "test", "in_progress")
+    cli = ReviewCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    assert store.get(job["id"])["status"] != "held"
+    assert client.check_reads == []
