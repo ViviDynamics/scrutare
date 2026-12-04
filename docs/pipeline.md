@@ -30,7 +30,7 @@ This caller is exactly ten lines and requires no caller checkout:
 
 ```yaml
 name: Scrutare
-on: {pull_request_target: {types: [opened, reopened, synchronize, ready_for_review]}}
+on: {pull_request: {types: [opened, reopened, synchronize, ready_for_review]}}
 permissions: {contents: read, pull-requests: write}
 jobs:
   review:
@@ -48,12 +48,17 @@ New releases select the immutable image matching the Action's canonical
 `YYYY.M.N` tag. Pin the desired release tag in `uses`; branch names and commit
 SHAs cannot select an image and are refused by the new adapter. The historical
 `2026.10.2` caller above retains its original fixed image.
-`pull_request_target` runs the trusted base workflow for forks and can expose
-secrets to model-driven reviews of untrusted diffs. Restrict admission to your
-approved contributors or an explicit maintainer-controlled gate. Never add a
-checkout or execution of PR head code. Same-repository `pull_request` events are
-also supported; fork `pull_request` events are refused. Accepted event actions
-are `opened`, `reopened`, `synchronize`, and `ready_for_review`.
+The example triggers on `pull_request`, which reviews pull requests from
+branches of the same repository. Fork `pull_request` runs get no repository
+secrets, and the Action refuses them. GitHub restricts `pull_request_target` on
+public repositories by default, so a public repository whose caller uses it gets
+a `startup_failure` run on each push instead of a review. Where a repository's
+policy allows it, `pull_request_target` can review forks: it runs the trusted
+base workflow and can expose secrets to model-driven reviews of untrusted diffs.
+Restrict admission to your approved contributors or an explicit
+maintainer-controlled gate. Never add a checkout or execution of PR head code.
+Accepted event actions are `opened`, `reopened`, `synchronize`, and
+`ready_for_review`.
 
 The Action uses `GITHUB_TOKEN` through `GH_TOKEN` and posts as `github-actions[bot]`;
 a custom token changes the identity. Set `contents: read` and
@@ -139,40 +144,8 @@ Action; a failed job alone does not prove no remote review exists. See
 ## Hosted release acceptance
 
 The [recorded release acceptance](action-acceptance.md) includes both audited
-hosted outcomes. For a fresh authorized acceptance run, use the procedure below.
-
-[The acceptance workflow](../.github/workflows/action-acceptance.yml) remains
-inactive until a maintainer intentionally pushes to a same-repository PR from
-`14-action-acceptance` with exactly one acceptance label. With publication,
-trusted base configuration and credentials verified, create a draft temporary
-PR named
-**Scrutare 2026.10.2 Action acceptance** from current main. Add
-`scrutare-action-acceptance-success`, then push a tiny harmless change only to
-`tests/fixtures/action-acceptance/target.py`. Only a `synchronize` event admits
-this focused identity/delivery run. The trusted success fixture uses
-`github.post_mode: comment` and senior-dev,
-OpenAI `onprem/glm-5.3-flash` at `https://llm.vividynamics.com/v1`, and 10000 tokens for
-both persona and review after-turn allowances. It reviews only that fixture
-path, not the whole PR. Any valid delivered verdict demonstrates execution;
-the posted review is COMMENT and does not prove permission to APPROVE. Native
-container cases separately verify default review approval and blocking semantics.
-
-Before running acceptance, authorize and install the repository secret
-`OPENAI_API_KEY` for that rail. Hosted comment-mode acceptance does not require
-changing organization approval policy. Do not add the label until publication
-and credential setup are verified.
-Save the caller PR URL, workflow run URL/head, captured CLI SHA, actual remote
-bot review ID/login/receipt, downloaded artifact SHA-256 and every extracted
-file digest, using the [evidence collection commands](../tests/fixtures/action-acceptance/README.md).
-A local factory test or direct script invocation cannot supply
-literal hosted identity or delivery evidence.
-
-After success is recorded, remove the success label, add
-`scrutare-action-acceptance-failure`, then push another tiny fixture-only diff.
-The invalid trusted config fails before any model call and forwards no provider
-secret. Confirm the composite review step and parent job fail, the internal
-uploader succeeds, diagnostics download intact, and success outputs are absent.
-Do not convert this expected failed job to an allowed failure. Remove acceptance
-labels afterwards. Never retry a run with uncertain posting. Record both actual
-hosted outcomes and both public assets before declaring release acceptance;
-issue and milestone closure require the coordinator's remaining checks.
+hosted outcomes. The workflow that ran them triggered on `pull_request_target`
+and was removed in #164, after GitHub began restricting that event on public
+repositories by default. A fresh hosted acceptance needs a new caller; the
+[fixture procedure](../tests/fixtures/action-acceptance/README.md) still lists
+the evidence to collect.
