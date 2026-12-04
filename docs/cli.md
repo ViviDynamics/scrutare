@@ -91,6 +91,7 @@ GitHub access. See
 | 0 | Review delivery confirmed, result and manifest persisted. Applies to approval and changes requested. |
 | 1 | Configuration, runtime, capture, execution, posting or required persistence failed. |
 | 2 | Command-line usage error. |
+| 3 | Superseded: the pull request head moved under `--whole-review-retry`, or the App stopped the review for a newer push (`SCRUTARE_STOP_FILE`, [push bursts](config.md#push-bursts-opt-in)) before it posted. Stdout is empty and the run is retained like an interrupted one. |
 | 4 | The opt-in route preflight failed; nothing was started. Stdout is a `status: not_started` document with the `reason`. See [the configuration reference](config.md#route-preflight-opt-in). |
 | 5 | `github.review_drafts` is `false` and the pull request is a draft; nothing was started, captured or posted. Stdout is a `status: held` document with `reason: draft` and the `head_sha` read. See [holds](config.md#holds-for-drafts-and-required-checks-opt-in). |
 | 130 | Interrupted; owned session processes are cleaned up. |

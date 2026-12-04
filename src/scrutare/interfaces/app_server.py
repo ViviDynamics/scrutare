@@ -302,6 +302,17 @@ class WorkerProcess:
         for pid in descendants:
             self._signal(pid, signal.SIGKILL)
 
+    def interrupt(self) -> None:
+        """Interrupt the running CLI's group, as at its deadline, and keep the worker (#112).
+
+        The CLI stops its sessions and exits; the job deadline still bounds a CLI that
+        does not. Nothing running, nothing happens.
+        """
+        with self.lock:
+            process = self.process
+            if process is not None and process.poll() is None:
+                self._signal(process.pid, signal.SIGINT, group=True)
+
     def stop(self) -> None:
         with self.lock:
             self.stopping = True

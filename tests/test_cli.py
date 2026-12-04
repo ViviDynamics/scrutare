@@ -663,3 +663,87 @@ def test_draft_check_resolves_a_numbered_pull_request_once(
     assert cli_main(["review", "--pr", "12"]) == 0
     assert [call for call in gh if call[:2] == ["gh", "repo"]] == [
         ["gh", "repo", "view", "--json", "nameWithOwner"]]
+
+
+def test_a_review_stopped_for_a_newer_push_exits_superseded_and_keeps_its_run(
+        tmp_path, monkeypatch, capsys, gh):
+    """The App stops a superseded review by writing its stop file and interrupting the CLI,
+    which then exits 3 (superseded) with its run retained like an interrupted one (#112)."""
+    import asyncio
+
+    from scrutare.engine import fanout
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    stop = tmp_path / "stop"
+    stop.write_text('{"superseded_by": "newer"}')
+    monkeypatch.setenv("SCRUTARE_STOP_FILE", str(stop))
+
+    async def stopped(*args, **kwargs):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(fanout, "run_persona_session", stopped)
+    assert cli_main(["review", "--pr", "12", "--nare-executable", sys.executable]) == 3
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "newer push" in output.err
+    run = next((tmp_path / ".scrutare/runs").iterdir())
+    assert str(run.relative_to(tmp_path)) in output.err
+    assert (run / "artifacts.json").is_file()
+    assert not (run / "posting.json").exists()
+
+
+def test_a_stop_that_lands_while_posting_stays_an_interruption(
+        tmp_path, monkeypatch, capsys, gh):
+    """Once posting began, an uncertain POST is reported as an interruption, never as a
+    superseded review, so the caller reads the journal before anything else (#112)."""
+    from scrutare.poster import posting
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    stop = tmp_path / "stop"
+    stop.write_text("{}")
+    monkeypatch.setenv("SCRUTARE_STOP_FILE", str(stop))
+
+    class InterruptedPoster(FakePoster):
+        def create_review(self, ref, payload):
+            # Interrupted inside the POST, before any answer. Raised directly: from Python
+            # 3.11 a SIGINT here would only cancel the task once the POST had returned.
+            raise KeyboardInterrupt
+    monkeypatch.setattr(posting, "ReviewClient", lambda **kwargs: InterruptedPoster())
+    assert cli_main(["review", "--pr", "12"]) == 130
+    run = next((tmp_path / ".scrutare/runs").iterdir())
+    assert json.loads((run / "posting.json").read_bytes())["status"] == "sending"
+    assert "superseded" not in capsys.readouterr().err
+
+
+def test_replay_handles_a_stopped_review_as_it_handles_an_interrupted_one(
+        tmp_path, monkeypatch, capsys, gh):
+    """A stopped run holds the same evidence as an interrupted one, and replay answers both
+    the same way (#112)."""
+    import asyncio
+
+    from scrutare.engine import fanout
+    from scrutare.replay import ReplayError, replay_run
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(fanout, "run_persona_session", cancelled)
+    outcomes = []
+    for name, stop in (("stopped", True), ("interrupted", False)):
+        root = tmp_path / name
+        root.mkdir()
+        monkeypatch.chdir(root)
+        (root / "scrutare.yaml").write_bytes(VALID_CONFIG)
+        if stop:
+            (root / "stop").write_text("{}")
+            monkeypatch.setenv("SCRUTARE_STOP_FILE", str(root / "stop"))
+        else:
+            monkeypatch.delenv("SCRUTARE_STOP_FILE")
+        assert cli_main(["review", "--pr", "12", "--nare-executable", sys.executable]) == (
+            3 if stop else 130)
+        run = next((root / ".scrutare/runs").iterdir())
+        try:
+            outcomes.append(("result", replay_run(run).to_dict()))
+        except ReplayError as error:
+            outcomes.append(("error", str(error)))
+        outcomes[-1] = (*outcomes[-1], sorted(p.name for p in run.iterdir()))
+    capsys.readouterr()
+    assert outcomes[0] == outcomes[1]

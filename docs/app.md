@@ -143,7 +143,7 @@ describes.
 | `unchanged` | A job that posted no review because none was needed: replies are not enabled for the repository, or the pull request already shows the current head and verdict. Threaded responses may still have been delivered; see `result.replies`. |
 | `failed` | Configuration, model origin, token, capture, execution or posting was refused or failed, and the posting journal shows the review was either never sent or was confirmed. |
 | `interrupted` | The CLI was interrupted (exit 130 or a signal), reached the job deadline, was running when the service restarted, or ended with a review POST whose outcome is unknown. |
-| `superseded` | A webhook job that needed no review of its own. Its `result` names the job that covers it. |
+| `superseded` | A webhook job that needed no review of its own, or a review stopped for a newer push ([push bursts](#push-bursts)). Its `result` names the job that covers it in `superseded_by`. |
 | `not_started` | The repository's opt-in route preflight failed on every attempt. No review was started and nothing was posted: `delivery` is `not_sent`, `reason` is the last failure's and `preflight` lists every attempt. |
 | `held` | The repository's opt-in [holds](#holds) kept this head from a review: `result.reason` says why and `result.head` names the head. Nothing was started, spent or posted. A later event for the head admits the job again. |
 
@@ -234,6 +234,26 @@ installations that do not use it need no change. Without the permission every
 such head is held as `checks_unreadable`; without the subscription a head held
 as pending still reaches a decision through its five-minute reads and the
 timeout, but a failed or timed-out head waits for a new push.
+
+## Push bursts
+
+A repository opts in with `github.quiet_seconds` and `github.stop_superseded`
+([configuration](config.md#push-bursts-opt-in)).
+
+- **Quiet period.** A push job claimed before `quiet_seconds` have passed since
+  its admission returns to the queue, not to be claimed until then. A newer
+  push supersedes it, so the wait restarts with each push.
+- **Stopping a superseded review.** The worker runs the CLI with
+  `SCRUTARE_STOP_FILE` naming `stop` in the job's working directory, and checks
+  every two seconds for a newer queued push of the same pull request (replies
+  and performer requests never count). When it finds one and no run of this job
+  has a `posting.json` or `reply-posting.json`, it writes the stop file, naming
+  the newer job, and sends the CLI's process group SIGINT. A stopped job ends
+  `superseded` with `superseded_by`, a `reason`, `delivery: not_sent`,
+  `exit_code`, `job_seconds`, `token_refreshes` and the run's `timing`. If the
+  posting journal shows anything was sent, the job is `interrupted` with that
+  `delivery`, as any interruption is. A restart during a stop ends the lease
+  `interrupted`, like any other lease.
 
 ## Performer API
 

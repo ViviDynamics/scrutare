@@ -153,7 +153,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     indent=2, allow_nan=False) + "\n")
         return 4
     except ReviewSupersededError as exc:
-        print(f"scrutare: {exc}", file=sys.stderr)
+        location = f" Run: {exc.run_dir}" if exc.run_dir is not None else ""
+        print(f"scrutare: {exc}{location}", file=sys.stderr)
         return 3
     except ReviewRunError as exc:
         location = f" Run: {exc.run_dir}" if exc.run_dir is not None else ""

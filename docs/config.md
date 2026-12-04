@@ -55,6 +55,8 @@ Errors identify a field path or YAML location without echoing field values.
 | `github.review_drafts` | Boolean; `false` gives a draft pull request no review until it is marked ready ([holds](#holds-for-drafts-and-required-checks-opt-in)) | `true` |
 | `github.require_checks` | Up to 20 distinct check run names, each at most 200 characters, that must all pass before the App reviews a head ([holds](#holds-for-drafts-and-required-checks-opt-in)) | `[]` (off) |
 | `github.checks_timeout_seconds` | Integer from 1 to 86400: how long the App waits on a required check that is pending or missing | `3600` |
+| `github.quiet_seconds` | Integer from 0 to 3600: the App starts a push's review only after the pull request has had no newer push for this long ([push bursts](#push-bursts-opt-in)) | `0` (off) |
+| `github.stop_superseded` | Boolean; `true` lets the App stop a running review when a newer push arrives, before it posts ([push bursts](#push-bursts-opt-in)) | `false` |
 | `findings.protocol_correction` | Boolean; `true` requires v2 evidence and OpenAI rails; takes precedence over citation correction | `false` (off) |
 | `findings.citation_correction` | Boolean; `true` requires `findings.evidence: v2` and `provider: openai` on every rail | `false` (off) |
 | `findings.citation_check` | `post_session`, or `session` (requires `findings.evidence: v2` and a nare release that advertises `check_command`; excludes both correction turns) | `post_session` |
@@ -1228,6 +1230,54 @@ permissions for this; see [App holds](app.md#holds).
 The CLI and the Action ignore `require_checks` and `checks_timeout_seconds`: the
 CLI has no queue to hold a head in, and a workflow orders its own jobs with
 `needs:`.
+
+## Push bursts (opt-in)
+
+Agents often push several commits within a minute or two. The App already
+keeps one queued push per pull request; two settings, read by the App only,
+keep a burst from costing more than one review. Both are off by default and the
+canonical configuration records them only when set.
+
+```yaml
+github:
+  quiet_seconds: 90        # start a review only after 90 seconds without a newer push
+  stop_superseded: true    # stop a running review when a newer push arrives
+```
+
+**`quiet_seconds`.** The worker starts a push's review only once that many
+seconds have passed since the push was admitted. A push during the wait
+supersedes the waiting job, and the new job waits its own full period, so a
+burst of pushes inside the period produces one review, of the last head. A
+performer API request and a reply are never delayed.
+
+**`stop_superseded`.** While a push's review runs, the worker checks every two
+seconds for a newer push of the same pull request. When one is queued and the
+review has not begun posting, the worker stops it: it writes the job's stop
+file, which the CLI is given in `SCRUTARE_STOP_FILE`, and interrupts the CLI as
+it would at the job deadline. The CLI stops its sessions, keeps its run as an
+interrupted run, posts nothing and exits 3 (superseded); on Python 3.10 the
+interruption can reach the CLI outside the review and exit 130 instead, which
+the worker treats the same when nothing was sent. The job is recorded
+`superseded`, naming the newer job, with `delivery: not_sent` and the run's
+[`timing`](#review-timing), which carries the tokens the stopped sessions
+spent; each session's own record keeps its usage, as an interrupted session's
+does. The newer head is then reviewed. A review that began posting is never
+stopped: it finishes, and the newer head is reviewed after it. If an
+interruption lands just as a POST starts, the CLI reports an interruption
+(130) and the job is `interrupted`, with `delivery` read from the journal as
+always. A stop never counts against `rounds.max`: under `strategy: iterative`
+the round it reserved is given back and its findings pool, which is saved only
+at the end of a review, is untouched. Any other interruption still keeps its
+round. Recovery and [replay](replay.md) handle a stopped run as they handle an
+interrupted one.
+
+A pull request pushed to faster than its reviews finish can be stopped again
+and again, each stopped review spending what it spent before the stop. Use
+`quiet_seconds` with `stop_superseded`, so a burst is waited out rather than
+started and stopped.
+
+The CLI and the Action ignore both settings: a CLI call reviews when it is
+run, and a workflow can queue or cancel its own runs with `concurrency`.
 
 ## Protocol correction turn (opt-in)
 

@@ -1,6 +1,7 @@
 """Bounded cross-push review with private, durable repository/PR findings history."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import fcntl
 import json
@@ -24,6 +25,7 @@ from scrutare.engine.review_inputs import ReviewInputError, prepare_review_input
 from scrutare.engine.session_artifacts import write_owned_json
 from scrutare.engine.session_models import FanOutResult, NareRuntime, TokenUsage
 from scrutare.engine.static_analysis import analysis_dependencies, static_analysis_contents
+from scrutare.engine.stopping import stop_requested
 from scrutare.findings import (
     Anchor,
     Finding,
@@ -98,7 +100,17 @@ def _history(run: Path, config: ReviewConfig) -> Iterator[tuple[dict[str, Any], 
                 raise ReviewInputError("Iterative history: invalid finding disposition.")
             _finding(entry, evidence_version=version)
         record_history_input(run, state)
-        yield state, path
+        try:
+            yield state, path
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            reserved = _RESERVED.get(path)
+            if reserved is not None and stop_requested():
+                # Stopped for a newer push (#112): the round goes back, still under this
+                # pull request's lock. The pool was never saved past the reservation.
+                _save(path, reserved)
+            raise
+        finally:
+            _RESERVED.pop(path, None)
     except (OSError, KeyError, TypeError, ValueError) as error:
         if isinstance(error, ReviewInputError):
             raise
@@ -106,6 +118,11 @@ def _history(run: Path, config: ReviewConfig) -> Iterator[tuple[dict[str, Any], 
             "Iterative history: cannot read or persist validated state.") from None
     finally:
         os.close(descriptor)
+
+
+# The state each history held before its current review reserved a round, by state path.
+# Only a review stopped for a newer push restores it; any other cancellation keeps the round.
+_RESERVED: dict[Path, dict[str, Any]] = {}
 
 
 def _save(path: Path, state: dict[str, Any]) -> None:
@@ -269,9 +286,12 @@ async def run_iterative(run_dir: Path, config: ReviewConfig, *,
                     and state["rounds_completed"] < config.rounds.max)
         coverage_complete = False
         if reviewed:
-            # Commit reservation before any child starts; cancellation never restores a round.
+            # Commit reservation before any child starts. Cancellation never restores a
+            # round, except a stop for a newer push (#112), which restores this snapshot.
+            reserved = copy.deepcopy(state)
             state["rounds_completed"] += 1
             _save(path, state)
+            _RESERVED[path] = reserved
             def captured(entry: dict[str, Any]) -> Finding:
                 return _finding(entry, evidence_version=version)
 

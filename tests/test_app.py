@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -785,3 +786,197 @@ def test_a_closed_pull_request_is_not_held_waiting_on_its_checks(tmp_path):
     assert work(tmp_path, store, client, cli)
     assert store.get(job["id"])["status"] != "held"
     assert client.check_reads == []
+
+
+# Push bursts (#112): the quiet period and stopping superseded reviews.
+
+def test_a_burst_of_pushes_inside_the_quiet_period_produces_one_review_of_the_last_head(
+        tmp_path, monkeypatch):
+    import time
+    clock = [1_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  quiet_seconds: 60\n")
+    cli = ReviewCLI(client)
+    first = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, cli)
+    waiting = store.get(first["id"])
+    assert (waiting["status"], waiting["not_before"]) == ("queued", 1_060.0)
+    clock[0] = 1_030.0
+    second = push(tmp_path, store, client, "b" * 40)  # Restarts the wait.
+    assert work(tmp_path, store, client, cli)
+    assert store.get(second["id"])["not_before"] == 1_090.0
+    clock[0] = 1_080.0
+    third = push(tmp_path, store, client, "c" * 40)
+    clock[0] = 1_089.0
+    assert work(tmp_path, store, client, cli)
+    assert store.get(third["id"])["not_before"] == 1_140.0
+    clock[0] = 1_139.0
+    assert not work(tmp_path, store, client, cli)
+    assert cli.reviewed == []
+    clock[0] = 1_140.0
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["c" * 40]
+    assert [store.get(job["id"])["status"] for job in (first, second, third)] == [
+        "superseded", "superseded", "posted"]
+
+
+def test_the_quiet_period_applies_to_pushes_only(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  quiet_seconds: 600\n")
+    cli = ReviewCLI(client)
+    job = store.enqueue("api:task", "owner/repo", 12, 456)
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["a" * 40]
+    assert store.get(job["id"])["status"] == "posted"
+
+
+class StoppableCLI:
+    """A review that is still running when a newer push arrives, until it is interrupted.
+
+    It spends tokens first (its run records them, as an interrupted run does), then waits.
+    The newer push is admitted from this thread, as the HTTP intake would while it runs.
+    """
+
+    def __init__(self, tmp_path, store, client, *, newer="b" * 40, posting=False,
+                 newer_delivery=None, stopped_exit=3):
+        import threading
+        self.tmp_path, self.store, self.client = tmp_path, store, client
+        self.newer, self.posting, self.newer_delivery = newer, posting, newer_delivery
+        self.stopped_exit = stopped_exit
+        self.interrupted = threading.Event()
+        self.stop_file = None
+
+    def interrupt(self):
+        self.interrupted.set()
+
+    def __call__(self, argv, **kwargs):
+        import subprocess
+        run = kwargs["cwd"] / ".scrutare" / "runs" / "run-stopped"
+        run.mkdir(parents=True)
+        (run / "timing.json").write_text(json.dumps({"tokens": 1234, "output_tokens": 56}))
+        if self.posting:
+            (run / "posting.json").write_text(json.dumps({"status": "prepared"}))
+        self.stop_file = kwargs["env"].get("SCRUTARE_STOP_FILE")
+        if self.newer_delivery is not None:
+            self.store.enqueue(self.newer_delivery, "owner/repo", 12, 456,
+                               None if self.newer_delivery.startswith("api:") else self.newer)
+        else:
+            push(self.tmp_path, self.store, self.client, self.newer)
+        if not self.interrupted.wait(2):
+            document = {"schema_version": 1, "scrutare_version": "2026.10.2",
+                        "status": "posted", "run_dir": str(run), "head_sha": "a" * 40,
+                        "verdict": "approve", "rule": "no_blocking_findings",
+                        "panel_status": "complete", "usage": {}, "accounting_complete": True,
+                        "review": {"id": 1}}
+            raw = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode()
+            (run / "result.json").write_bytes(raw)
+            (run / "posting.json").write_text(json.dumps({"status": "posted",
+                                                          "head_sha": "a" * 40}))
+            return subprocess.CompletedProcess(argv, 0, raw, b"")
+        return subprocess.CompletedProcess(
+            argv, self.stopped_exit, b"", b"scrutare: a newer push superseded this review")
+
+
+@pytest.fixture
+def fast_watch(monkeypatch):
+    from scrutare.interfaces import app_worker
+    monkeypatch.setattr(app_worker, "STOP_POLL_SECONDS", 0.01)
+
+
+@pytest.mark.parametrize("stopped_exit", [3, 130])
+def test_a_newer_push_stops_the_running_review_which_records_its_usage_and_posts_nothing(
+        tmp_path, fast_watch, stopped_exit):
+    """A stopped review records the usage it actually spent and posts nothing, and the
+    newer head is queued and reviewed (#112). On Python 3.10 a stop can reach the CLI
+    outside the review and exit 130; with nothing sent it is the same stop."""
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  stop_superseded: true\n")
+    stoppable = StoppableCLI(tmp_path, store, client, stopped_exit=stopped_exit)
+    running = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, stoppable)
+    assert stoppable.interrupted.is_set()
+    stop = json.loads(Path(stoppable.stop_file).read_text())
+    stopped = store.get(running["id"])
+    newer = store.newer_push("owner/repo", 12, running["id"])
+    assert stopped["status"] == "superseded"
+    assert stop == {"superseded_by": newer}
+    assert stopped["result"]["superseded_by"] == newer
+    assert stopped["result"]["delivery"] == "not_sent"
+    assert stopped["result"]["exit_code"] == stopped_exit
+    assert stopped["result"]["timing"] == {"tokens": 1234, "output_tokens": 56}
+    assert store.reviewed("owner/repo", 12, "a" * 40) is None
+    cli = ReviewCLI(client)
+    assert work(tmp_path, store, client, cli)
+    assert cli.reviewed == ["b" * 40]
+    assert store.get(newer)["status"] == "posted"
+
+
+def test_a_review_that_began_posting_is_never_stopped(tmp_path, fast_watch):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(b"github:\n  stop_superseded: true\n")
+    stoppable = StoppableCLI(tmp_path, store, client, posting=True)
+    running = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, stoppable)
+    assert not stoppable.interrupted.is_set()
+    assert store.get(running["id"])["status"] == "posted"
+
+
+@pytest.mark.parametrize(("config", "newer_delivery"), [
+    (b"", None),  # Off by default: a newer push waits for the running review, as before.
+    (b"github:\n  stop_superseded: true\n", "api:task"),
+    (b"github:\n  stop_superseded: true\n", "webhook:reply:abc"),
+])
+def test_only_a_newer_push_stops_a_review_and_only_when_asked(tmp_path, fast_watch, config,
+                                                               newer_delivery):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    client = HoldClient(config)
+    stoppable = StoppableCLI(tmp_path, store, client, newer_delivery=newer_delivery)
+    running = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work(tmp_path, store, client, stoppable)
+    assert not stoppable.interrupted.is_set()
+    assert store.get(running["id"])["status"] == "posted"
+
+
+def test_newer_push_names_only_a_queued_push_of_the_same_pull_request(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    running = store.enqueue("webhook:a", "owner/repo", 12, 456, "a" * 40)
+    store.claim()
+    assert store.newer_push("owner/repo", 12, running["id"]) is None
+    store.enqueue("webhook:reply:r", "owner/repo", 12, 456, "a" * 40)
+    store.enqueue("api:task", "owner/repo", 12, 456)
+    store.enqueue("webhook:other", "owner/repo", 13, 456, "c" * 40)
+    assert store.newer_push("owner/repo", 12, running["id"]) is None
+    newer = store.enqueue("webhook:b", "owner/repo", 12, 456, "b" * 40)
+    assert store.newer_push("owner/repo", 12, running["id"]) == newer["id"]
+
+
+def test_recovery_ends_a_lease_left_mid_stop_as_it_ends_any_interrupted_one(tmp_path):
+    """Recovery handles a stopped review the same way as an interrupted one (#112)."""
+    from scrutare.interfaces.app_worker import recover_jobs
+    config = settings(tmp_path)
+    store = JobStore(tmp_path / "jobs.sqlite")
+    jobs = []
+    for name, number in (("stopping", 12), ("interrupted", 13)):
+        jobs.append(store.enqueue(f"webhook:{name}", "owner/repo", number, 456, "a" * 40))
+        store.claim()
+    work = config.data_dir / "work" / jobs[0]["id"]
+    work.mkdir(parents=True)
+    (work / "stop").write_text('{"superseded_by": "newer"}')
+    assert recover_jobs(config, store) == 2
+    results = [store.get(job["id"]) for job in jobs]
+    assert [job["status"] for job in results] == ["interrupted", "interrupted"]
+    assert [job["result"]["delivery"] for job in results] == ["not_sent", "not_sent"]
+
+
+def test_docs_describe_the_quiet_period_and_stopping_superseded_reviews():
+    """The configuration, App and CLI docs cover push bursts (#112)."""
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    config = (docs / "config.md").read_text()
+    for field in ("github.quiet_seconds", "github.stop_superseded"):
+        assert f"| `{field}` |" in config
+    assert "## Push bursts (opt-in)" in config
+    assert "default" in config.split("## Push bursts (opt-in)", 1)[1].split("\n## ", 1)[0]
+    app = (docs / "app.md").read_text()
+    assert "\n## Push bursts\n" in app and "SCRUTARE_STOP_FILE" in app
+    assert "| 3 | Superseded" in (docs / "cli.md").read_text()

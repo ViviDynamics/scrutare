@@ -806,3 +806,34 @@ def test_hold_settings_parse_record_and_round_trip():
 def test_invalid_hold_settings_name_their_field(text, field):
     with pytest.raises(ConfigError, match=field):
         parse_config(MINIMAL + text + "\n")
+
+
+def test_quiet_period_and_stopping_superseded_reviews_default_off():
+    """The quiet period defaults to zero and stopping is opt-in (#112)."""
+    config = parse_config(MINIMAL)
+    assert config.github.quiet_seconds == 0
+    assert config.github.stop_superseded is False
+    assert set(config.to_dict()["github"]) == {"post_mode", "human_reviewers", "paths"}
+
+
+def test_quiet_period_and_stopping_parse_record_and_round_trip():
+    import json
+
+    config = parse_config(MINIMAL + "github: {quiet_seconds: 90, stop_superseded: true}\n")
+    assert (config.github.quiet_seconds, config.github.stop_superseded) == (90, True)
+    recorded = config.to_dict()["github"]
+    assert (recorded["quiet_seconds"], recorded["stop_superseded"]) == (90, True)
+    assert parse_config(json.dumps(config.to_dict())) == config
+
+
+@pytest.mark.parametrize(("text", "field"), [
+    ("github: {quiet_seconds: -1}", "github.quiet_seconds"),
+    ("github: {quiet_seconds: 3601}", "github.quiet_seconds"),
+    ("github: {quiet_seconds: 1.5}", "github.quiet_seconds"),
+    ("github: {quiet_seconds: true}", "github.quiet_seconds"),
+    ("github: {stop_superseded: 'yes'}", "github.stop_superseded"),
+    ("github: {stop_superseded: null}", "github.stop_superseded"),
+])
+def test_invalid_debounce_settings_name_their_field(text, field):
+    with pytest.raises(ConfigError, match=field):
+        parse_config(MINIMAL + text + "\n")

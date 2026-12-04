@@ -297,6 +297,19 @@ class JobStore:
             if cursor.rowcount != 1:
                 raise AppError("job does not own a running lease", 409)
 
+    def newer_push(self, repository: str, number: int, identity: str) -> str | None:
+        """Name a push of this pull request queued behind the running job, if any (#112).
+
+        Replies and performer requests never count: neither announces a newer head.
+        """
+        with closing(self._connect()) as db, db:
+            row = db.execute(
+                "SELECT id FROM jobs WHERE status = 'queued' AND repository = ? "
+                "AND number = ? AND id != ? AND delivery LIKE 'webhook:%' "
+                "AND delivery NOT LIKE 'webhook:reply:%' ORDER BY created DESC, rowid DESC "
+                "LIMIT 1", (repository, number, identity)).fetchone()
+        return None if row is None else str(row["id"])
+
     def reviewed(self, repository: str, number: int, head: str) -> str | None:
         """Name a job that delivered, or may have delivered, a review of exactly this head."""
         with closing(self._connect()) as db, db:

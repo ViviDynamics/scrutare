@@ -334,3 +334,55 @@ def test_null_line_human_reply_contests_active_findings_on_path(capture, monkeyp
     install(monkeypatch, {"security": ()})
     assert run(second, config).verdict.verdict == "approve"
     assert json.loads((second / "iterative.json").read_bytes())["rounds_completed"] == 2
+
+
+def stopped_sessions(monkeypatch):
+    from scrutare.engine import fanout
+
+    async def stopped(*args, **kwargs):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(fanout, "run_persona_session", stopped)
+
+
+def test_a_review_stopped_for_a_newer_push_consumes_no_round_and_leaves_no_partial_pool(
+        capture, monkeypatch, tmp_path):
+    """Under iterative, a stopped review must not consume a round or leave a partial
+    findings pool (#112)."""
+    config = setup(capture, rounds=2)
+    install(monkeypatch, {"security": (finding(),)})
+    run(capture, config)
+    state = next((capture.parent / ".iterative").glob("*/state.json"))
+    before = json.loads(state.read_bytes())
+    assert before["rounds_completed"] == 1
+    changed = (capture / "diff.patch").read_bytes().replace(b"+new", b"+changed")
+    stop = tmp_path / "stop"
+    stop.write_text("{}")
+    monkeypatch.setenv("SCRUTARE_STOP_FILE", str(stop))
+    stopped_sessions(monkeypatch)
+    with pytest.raises(asyncio.CancelledError):
+        run(push(capture, "stopped", patch=changed), config)
+    after = json.loads(state.read_bytes())
+    assert after["rounds_completed"] == 1
+    assert after["pool"] == before["pool"]
+    # The round is there for the newer head.
+    monkeypatch.delenv("SCRUTARE_STOP_FILE")
+    install(monkeypatch, {"security": ()})
+    newer = push(capture, "newer", patch=changed)
+    assert run(newer, config).verdict.verdict == "approve"
+    assert json.loads((newer / "iterative.json").read_bytes())["rounds_completed"] == 2
+
+
+def test_an_interruption_that_is_not_a_stop_still_consumes_its_round(
+        capture, monkeypatch, tmp_path):
+    """Plain cancellation never restores a round, as before; neither does an unused setting."""
+    config = setup(capture, rounds=3)
+    install(monkeypatch, {"security": (finding(),)})
+    run(capture, config)
+    state = next((capture.parent / ".iterative").glob("*/state.json"))
+    changed = (capture / "diff.patch").read_bytes().replace(b"+new", b"+changed")
+    # The variable names a stop file that was never written: no stop was requested.
+    monkeypatch.setenv("SCRUTARE_STOP_FILE", str(tmp_path / "absent"))
+    stopped_sessions(monkeypatch)
+    with pytest.raises(asyncio.CancelledError):
+        run(push(capture, "interrupted", patch=changed), config)
+    assert json.loads(state.read_bytes())["rounds_completed"] == 2
