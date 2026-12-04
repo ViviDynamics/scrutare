@@ -24,7 +24,12 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import jwt
 
-from scrutare.config import ConfigError, ReviewConfig, parse_config
+from scrutare.config import (
+    ConfigError,
+    ReviewConfig,
+    apply_operator_defaults,
+    parse_config,
+)
 from scrutare.engine.github import TOKEN_FILE_VARIABLE
 from scrutare.engine.preflight import PreflightError, PreflightReport, run_preflight
 from scrutare.engine.session_models import NareRuntime
@@ -590,6 +595,13 @@ def recover_jobs(settings: AppSettings, store: JobStore) -> int:
     return len(orphans)
 
 
+def _configuration(api: Any, settings: AppSettings, repository: str, token: str) -> bytes:
+    """The repository's scrutare.yaml, with the operator's default strategy (#110) filled in
+    when it names none. The CLI copies these bytes into the run, which records the default."""
+    return apply_operator_defaults(api.configuration(repository, token),
+                                   settings.default_strategy)
+
+
 def work_once(settings: AppSettings, store: JobStore, *, client: Any = None,
               runner: Any = subprocess.run, preflight: PreflightFn = app_preflight) -> bool:
     """Recover orphaned leases, then run at most one queued job that is due."""
@@ -648,7 +660,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
                 # Replies may have been coalesced into this job. Where the repository
                 # answers them, it still runs, and posts only for a trusted contest.
                 try:
-                    raw = api.configuration(job["repository"], token)
+                    raw = _configuration(api, settings, job["repository"], token)
                     reply = parse_config(raw).replies.enabled
                 except (AppError, ConfigError):
                     reply = False
@@ -656,7 +668,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
                     store.finish(job["id"], "superseded", {"superseded_by": prior})
                     return
         if raw is None:
-            raw = api.configuration(job["repository"], token)
+            raw = _configuration(api, settings, job["repository"], token)
         config = parse_config(raw)
         if reply and not config.replies.enabled:
             # Opt-in: without the setting a reply starts no review and spends nothing.

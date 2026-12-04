@@ -42,6 +42,8 @@ class CapturedPolicy:
     strategy: Strategy | None
     round_limit: int | None
     document: Mapping[str, object]
+    # The strategy the App operator's default filled (#110), or None.
+    default_strategy: Strategy | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,7 @@ class ReplayResult:
     posting: PostingAudit
     differences: tuple[ReplayDifference, ...]
     issues: tuple[AuditIssue, ...]
+    operator_default_strategy: Strategy | None = None
 
     def _issues(self) -> tuple[AuditIssue, ...]:
         return tuple(dict.fromkeys(self.issues + self.posting.issues))
@@ -122,6 +125,7 @@ class ReplayResult:
                                "sha256": self.posted_sha256, "status": self.posting.status},
             "exhaustion_basis": basis,
             "reviewer_request_status": self.posting.reviewer_request_status,
+            "operator_default_strategy": self.operator_default_strategy,
             "differences": [asdict(difference) for difference in self.differences],
             "issues": [asdict(issue) for issue in self._issues()],
         }

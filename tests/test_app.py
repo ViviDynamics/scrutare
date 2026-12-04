@@ -980,3 +980,95 @@ def test_docs_describe_the_quiet_period_and_stopping_superseded_reviews():
     app = (docs / "app.md").read_text()
     assert "\n## Push bursts\n" in app and "SCRUTARE_STOP_FILE" in app
     assert "| 3 | Superseded" in (docs / "cli.md").read_text()
+
+
+# Operator default strategy (#110): `SCRUTARE_APP_DEFAULT_STRATEGY` fills the strategy of a
+# repository file that names none. Unset, every repository reads exactly as before.
+
+class ConfigCLI(ReviewCLI):
+    """The review CLI, keeping the configuration bytes the worker handed it."""
+
+    def __init__(self, client):
+        super().__init__(client)
+        self.configs = []
+
+    def __call__(self, argv, **kwargs):
+        self.configs.append(Path(argv[argv.index("--config") + 1]).read_bytes())
+        return super().__call__(argv, **kwargs)
+
+
+def defaulted(tmp_path, strategy):
+    from dataclasses import replace
+    return replace(settings(tmp_path), default_strategy=strategy)
+
+
+def review_with(tmp_path, client, app_settings):
+    from scrutare.interfaces.app_worker import work_once
+    store = JobStore(tmp_path / "jobs.sqlite")
+    cli = ConfigCLI(client)
+    job = push(tmp_path, store, client, "a" * 40, "opened")
+    assert work_once(app_settings, store, client=client, runner=cli)
+    return store.get(job["id"]), cli
+
+
+def test_without_an_operator_default_the_repository_configuration_is_used_unchanged(tmp_path):
+    client = HoldClient(b"rounds: {max: 2}  # kept as written\n")
+    job, cli = review_with(tmp_path, client, settings(tmp_path))
+    assert job["status"] == "posted"
+    assert cli.configs == [client.config]
+
+
+def test_an_operator_default_strategy_applies_when_the_repository_names_none(tmp_path):
+    from scrutare.config import parse_config
+    client = HoldClient()
+    job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
+    assert job["status"] == "posted"
+    config = parse_config(cli.configs[0])
+    assert (config.strategy, config.default_strategy) == ("iterative", "iterative")
+    # What the CLI records as the run's resolved configuration (config.json).
+    assert config.to_dict()["operator_defaults"] == {"strategy": "iterative"}
+
+
+@pytest.mark.parametrize("strategy", ["panel", "iterative", "debate"])
+def test_a_repository_that_sets_strategy_sees_no_change_from_the_operator_default(
+        tmp_path, strategy):
+    client = HoldClient(f"strategy: {strategy}\n".encode())
+    job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
+    assert job["status"] == "posted"
+    assert cli.configs == [client.config]
+
+
+def test_a_default_the_repository_settings_refuse_is_not_applied(tmp_path):
+    client = HoldClient(b"context: {enabled: true}\nfindings: {evidence: v2, assessment: "
+                        b"{enabled: true, tokens: 100, overrun: fallback}}\n")
+    job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
+    assert job["status"] == "posted"
+    assert cli.configs == [client.config]
+
+
+def test_a_repository_cannot_claim_an_operator_default(tmp_path):
+    client = HoldClient(b"operator_defaults: {strategy: iterative}\n")
+    job, cli = review_with(tmp_path, client, defaulted(tmp_path, None))
+    assert cli.configs == []
+    assert job["status"] == "failed"
+    assert "operator_defaults" in job["result"]["error"]
+
+
+@pytest.mark.parametrize("strategy", ["fast", "", 1])
+def test_operator_default_strategy_setting_is_validated(tmp_path, strategy):
+    with pytest.raises(AppError):
+        defaulted(tmp_path, strategy)
+
+
+def test_docs_describe_the_operator_default_strategy():
+    """The App, configuration and replay docs cover the operator default (#110)."""
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    app = (docs / "app.md").read_text()
+    assert "| `SCRUTARE_APP_DEFAULT_STRATEGY` |" in app
+    assert "\n## Default strategy\n" in app
+    section = app.split("\n## Default strategy\n", 1)[1].split("\n## ", 1)[0]
+    for phrase in ("operator_defaults", "unset", "iterative-review.md"):
+        assert phrase in section
+    config = (docs / "config.md").read_text()
+    assert "| `operator_defaults.strategy` |" in config
+    assert "operator_default_strategy" in (docs / "replay.md").read_text()

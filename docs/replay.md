@@ -58,7 +58,8 @@ these outcomes as described below. Saved verdict and rule fields remain the
 comparison baseline; they never decide the candidate outcome.
 
 `config.yaml` is optional. When present, explicitly supplied verdict categories,
-strategy and round bound are checked against `config.json`. Omitted YAML fields
+strategy, operator default strategy and round bound are checked against
+`config.json`. Omitted YAML fields
 do not introduce current defaults. Unrelated model rails and config fields are
 not executed or validated as a live review configuration. Replay does not apply
 path filters, reverify diff anchors, rerun re-anchoring, launch model sessions,
@@ -336,7 +337,13 @@ The approved conditional exhaustion rule is specified in
 The result object has `schema_version: 1`, a `status` string, candidate `verdict`
 and `rule` strings, `recomputed_sha256`, separate `saved_verdict` and
 `posted_verdict` comparison objects, `exhaustion_basis`,
-`reviewer_request_status`, `differences`, and `issues`. An unavailable candidate
+`reviewer_request_status`, `operator_default_strategy`, `differences`, and
+`issues`. `operator_default_strategy` is the strategy the App operator's default
+filled for a configuration that named none
+([App default strategy](app.md#default-strategy)), read from `config.json`'s
+`operator_defaults`, or null when the file chose its own. A recorded default
+that disagrees with the captured `strategy` is refused like any other malformed
+policy. An unavailable candidate
 or comparison uses null. Differences name their `path`, `kind`, `before`,
 `after` and, where applicable, the affected `finding`. Issues name their `code`,
 `path` and `severity`.

@@ -16,8 +16,9 @@ import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from scrutare.config import Strategy
 from scrutare.interfaces.app import (
     MAX_BODY,
     AppError,
@@ -52,6 +53,7 @@ def load_settings() -> AppSettings:
             retry == "true",
             int(os.environ.get("SCRUTARE_APP_PREFLIGHT_ATTEMPTS", "4")),
             int(os.environ.get("SCRUTARE_APP_PREFLIGHT_BACKOFF_SECONDS", "60")),
+            cast(Strategy | None, os.environ.get("SCRUTARE_APP_DEFAULT_STRATEGY") or None),
         )
         if not settings.private_key.is_file():
             raise AppError("App private key file is unavailable")
