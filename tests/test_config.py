@@ -837,3 +837,72 @@ def test_quiet_period_and_stopping_parse_record_and_round_trip():
 def test_invalid_debounce_settings_name_their_field(text, field):
     with pytest.raises(ConfigError, match=field):
         parse_config(MINIMAL + text + "\n")
+
+
+# Operator default strategy (#110): the App's operator may name a strategy for files that
+# name none. The run records which default applied, and an explicit strategy is untouched.
+
+REFUSES_ITERATIVE = (MINIMAL + "context: {enabled: true}\nfindings: {evidence: v2, "
+                     "assessment: {enabled: true, tokens: 100, overrun: fallback}}\n")
+
+
+def test_operator_default_strategy_is_recorded_and_parses_back():
+    import json
+
+    assert "operator_defaults" not in parse_config(MINIMAL).to_dict()
+    config = parse_config(MINIMAL + "operator_defaults: {strategy: iterative}\n")
+    assert (config.strategy, config.default_strategy) == ("iterative", "iterative")
+    recorded = config.to_dict()
+    assert recorded["operator_defaults"] == {"strategy": "iterative"}
+    assert recorded["strategy"] == "iterative"
+    assert parse_config(json.dumps(recorded)) == config
+
+
+@pytest.mark.parametrize(("text", "field"), [
+    ("strategy: panel\noperator_defaults: {strategy: iterative}", "operator_defaults.strategy"),
+    ("operator_defaults: {strategy: fast}", "operator_defaults.strategy"),
+    ("operator_defaults: {strategy: null}", "operator_defaults.strategy"),
+    ("operator_defaults: {rounds: 2}", "operator_defaults"),
+    ("operator_defaults: iterative", "operator_defaults"),
+])
+def test_invalid_operator_defaults_name_their_field(text, field):
+    with pytest.raises(ConfigError, match=field):
+        parse_config(MINIMAL + text + "\n")
+
+
+def test_operator_default_strategy_fills_only_a_file_that_names_none():
+    from dataclasses import replace
+
+    from scrutare.config import apply_operator_defaults
+
+    raw = MINIMAL.encode() + b"rounds: {max: 2}  # kept\n"
+    assert apply_operator_defaults(raw, None) == raw
+    explicit = b"strategy: panel\n" + raw
+    assert apply_operator_defaults(explicit, "iterative") == explicit
+    applied = parse_config(apply_operator_defaults(raw, "iterative"))
+    assert applied == replace(parse_config(raw), strategy="iterative",
+                              default_strategy="iterative")
+    assert applied.to_dict()["operator_defaults"] == {"strategy": "iterative"}
+    profiled = (b"profile: self-hosted@1\nmodels:\n  default:\n    provider: openai\n"
+                b"    model: test-model\n")
+    filled = parse_config(apply_operator_defaults(profiled, "iterative"))
+    assert (filled.profile, filled.strategy) == ("self-hosted@1", "iterative")
+
+
+def test_operator_default_the_file_settings_refuse_is_not_applied():
+    from scrutare.config import apply_operator_defaults
+
+    raw = REFUSES_ITERATIVE.encode()
+    assert parse_config(raw).strategy == "panel"
+    assert apply_operator_defaults(raw, "iterative") == raw
+    broken = b"strategy: [\n"
+    assert apply_operator_defaults(broken, "iterative") == broken
+
+
+def test_a_repository_file_cannot_claim_an_operator_default():
+    from scrutare.config import apply_operator_defaults
+
+    claimed = (MINIMAL + "operator_defaults: {strategy: iterative}\n").encode()
+    for default in (None, "iterative"):
+        with pytest.raises(ConfigError, match="operator_defaults"):
+            apply_operator_defaults(claimed, default)

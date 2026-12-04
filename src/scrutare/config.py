@@ -17,6 +17,7 @@ from scrutare.personas.names import DEFAULT_PERSONA_NAMES, SELECTABLE_PERSONA_NA
 from scrutare.profiles import PROFILES, RAIL_PREFIX, profile_values
 
 Strategy = Literal["panel", "iterative", "debate"]
+STRATEGIES: tuple[Strategy, ...] = ("panel", "iterative", "debate")
 Provider = Literal["anthropic", "openai"]
 StructuredOutput = Literal["json_schema", "json_object", "tool_call"]
 STRUCTURED_OUTPUT_MODES: tuple[StructuredOutput, ...] = ("json_schema", "json_object", "tool_call")
@@ -595,10 +596,16 @@ class ReviewConfig:
     # The ``NAME@VERSION`` profile whose values filled the fields the file left unset, or
     # None. Recorded with every field it covers, so the record parses back to these settings.
     profile: str | None = None
+    # The strategy the App operator's default filled because the file named none (#110), or
+    # None. Recorded beside ``strategy``, so a replay sees which default applied.
+    default_strategy: Strategy | None = None
 
     def __post_init__(self) -> None:
         if self.profile is not None:
             _profile_reference(self.profile)
+        if self.default_strategy is not None and self.default_strategy != self.strategy:
+            raise ConfigError("operator_defaults.strategy: applies only when the file sets "
+                              "no strategy")
         if self.replies.enabled and self.strategy != "iterative":
             # Only iterative keeps the finding pool and round bound a contest needs.
             raise ConfigError("replies.enabled: requires strategy iterative")
@@ -638,6 +645,9 @@ class ReviewConfig:
         result: dict[str, Any] = {
             # Absent without a profile, so every earlier configuration keeps its bytes.
             **({"profile": self.profile} if self.profile is not None else {}),
+            # Absent unless the App operator's default filled the strategy.
+            **({"operator_defaults": {"strategy": self.default_strategy}}
+               if self.default_strategy is not None else {}),
             "strategy": self.strategy,
             "rounds": asdict(self.rounds),
             "personas": [
@@ -1125,8 +1135,9 @@ def _load_yaml(data: bytes | str) -> object:
             loader.dispose()
 
 
-_SECTIONS = ("profile", "strategy", "rounds", "personas", "budgets", "models", "verdict",
-             "github", "inspection", "context", "findings", "analysis", "routing", "replies")
+_SECTIONS = ("profile", "operator_defaults", "strategy", "rounds", "personas", "budgets",
+             "models", "verdict", "github", "inspection", "context", "findings", "analysis",
+             "routing", "replies")
 _PROFILE_REFERENCE = re.compile(r"([a-z][a-z0-9]*(?:-[a-z0-9]+)*)@([1-9][0-9]*)")
 # Whether a profile value applies, judged on the file's own settings (scrutare.profiles).
 _PROFILE_CONDITIONS: dict[str, Callable[["ReviewConfig"], bool]] = {
@@ -1144,6 +1155,32 @@ def parse_config(data: bytes | str) -> ReviewConfig:
     if "profile" not in raw:
         return _parse(raw)
     return _resolve_profile(raw)[0]
+
+
+def apply_operator_defaults(data: bytes, strategy: Strategy | None) -> bytes:
+    """A repository file with the App operator's default strategy filled in (#110).
+
+    The file comes back unchanged when there is no default, when it names a strategy, or
+    when its other settings refuse the default (or it does not parse), so it reads exactly as
+    it did. Otherwise its settings are written again with ``operator_defaults.strategy``,
+    which sets the strategy and is recorded in the run's resolved configuration. A
+    repository may not write that record itself.
+    """
+    try:
+        raw = _mapping(_load_yaml(data), "", _SECTIONS)
+    except ConfigError:
+        return data  # Refused as before, by the review that reads it.
+    if "operator_defaults" in raw:
+        raise ConfigError("operator_defaults: set by the App operator, not the repository")
+    if strategy is None or "strategy" in raw:
+        return data
+    filled = {"operator_defaults": {"strategy": strategy}, **raw}
+    written = yaml.safe_dump(filled, sort_keys=False, allow_unicode=True).encode("utf-8")
+    try:
+        parse_config(written)
+    except ConfigError:
+        return data
+    return written
 
 
 def explain_config(data: bytes | str) -> dict[str, Any]:
@@ -1232,9 +1269,10 @@ def _resolve_profile(raw: dict[str, Any]) -> tuple["ReviewConfig", dict[str, str
 
 
 def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
+    default = _operator_defaults(raw.get("operator_defaults"))
     strategy = cast(
         Strategy,
-        _choice(raw.get("strategy", "panel"), "strategy", ("panel", "iterative", "debate")),
+        _choice(raw.get("strategy", default or "panel"), "strategy", STRATEGIES),
     )
     rounds = _mapping(raw.get("rounds", {}), "rounds", ("max",))
     budgets = _mapping(
@@ -1264,7 +1302,16 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
         _routing(raw.get("routing", {})),
         _replies(raw.get("replies", {})),
         profile,
+        default,
     )
+
+
+def _operator_defaults(value: object) -> Strategy | None:
+    if value is None:
+        return None
+    fields = _mapping(value, "operator_defaults", ("strategy",))
+    return cast(Strategy, _choice(fields.get("strategy"), "operator_defaults.strategy",
+                                  STRATEGIES))
 
 
 def _replies(value: object) -> ReplySettings:
