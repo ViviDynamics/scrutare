@@ -66,6 +66,7 @@ this streamed run, without proving that slow first bytes or silent gaps cannot
 fail. Token allowances remain soft thresholds, with no hard spending ceiling or
 complete provider billing claim. Reported tokens do not establish billed cost.
 
-For fresh authorized runs, retain the trusted base/configuration, admission,
-credentials, COMMENT mode and evidence checks in the [pipeline guide](pipeline.md)
-and [fixture procedure](../tests/fixtures/action-acceptance/README.md).
+The workflow behind both hosted runs was removed in #164. A fresh authorized
+run needs a new caller, and should retain the trusted base/configuration,
+admission, credentials, COMMENT mode and evidence checks in the
+[fixture procedure](../tests/fixtures/action-acceptance/README.md).

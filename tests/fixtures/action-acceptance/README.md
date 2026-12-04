@@ -10,13 +10,11 @@ identity and evidence limits. The immutable `2026.10.1` on-prem host attempt fai
 HTTP 524. This streamed success establishes this focused run, not a universal
 timeout fix, and does not announce issue 14 or M1 closure.
 
-For a fresh authorized acceptance run, use the procedure in
-[pipeline.md](../../../docs/pipeline.md) only after
-`2026.10.2` is published, the secret `OPENAI_API_KEY` is explicitly installed,
-and authorized GitHub review-write access is available. No normal PR or label event activates this
-workflow. A same-repository PR must use `14-action-acceptance`, exactly
-one acceptance label, and a new `synchronize` event. Name the temporary PR
-**Scrutare 2026.10.2 Action acceptance**. Change only `target.py` in that PR.
+The workflow that ran these fixtures triggered on `pull_request_target` and
+was removed in #164, after GitHub began restricting that event on public
+repositories by default. A fresh authorized acceptance run needs a new caller
+that uses these fixtures, the secret `OPENAI_API_KEY` explicitly installed, and
+authorized GitHub review-write access. Change only `target.py` in that PR.
 
 The success configuration reviews only `tests/fixtures/action-acceptance/target.py`
 with one senior-dev persona, the approved LiteLLM OpenAI rail, and 10000 tokens
@@ -74,13 +72,12 @@ Require the remote login `github-actions[bot]`, the captured commit ID and the
 recorded receipt/content to agree, with remote state COMMENTED. Save the remote URL, conclusion and archive
 hashes with that comparison. Local receipts alone do not prove remote delivery.
 
-For failure, remove the success label, add the failure label, then push another
-harmless fixture-only change. Record a failed composite review and parent job,
+For failure, run the caller with `failure.yaml` on another harmless
+fixture-only change. Record a failed composite review and parent job,
 successful internal `upload-artifact` execution from the actual logs, nonempty
 retained diagnostics, empty CLI success stdout, absent success outputs and no
 model session or posted review from this invalid-config invocation. This job
 must remain failed; do not enable `continue-on-error`. Download and hash this
-second archive by its own artifact ID. Remove the labels after evidence is
-saved. Verify both actual runs and both public release assets before declaring
-release acceptance; issue and milestone closure require the coordinator's
-remaining checks.
+second archive by its own artifact ID. Verify both actual runs and both public
+release assets before declaring release acceptance; issue and milestone closure
+require the coordinator's remaining checks.

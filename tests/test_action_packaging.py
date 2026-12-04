@@ -80,35 +80,25 @@ def test_pipeline_caller_is_exactly_ten_lines_and_fixed_release():
     blocks = path.read_text().split("```yaml\n")
     caller = blocks[1].split("```", 1)[0]
     assert len(caller.splitlines()) == 10
+    triggers = yaml.safe_load(caller)[True]
+    types = ["opened", "reopened", "synchronize", "ready_for_review"]
+    assert triggers == {"pull_request": {"types": types}}
+    assert "pull_request_target" not in caller
     assert "ViviDynamics/scrutare@2026.10.2" in caller
     assert "checkout" not in caller
     assert "runs-on: ubuntu-24.04" in caller
 
 
-def test_hosted_acceptance_is_explicitly_gated_and_uses_released_action():
-    path = ROOT / ".github/workflows/action-acceptance.yml"
-    assert path.is_file(), "literal hosted acceptance workflow is missing"
-    workflow = yaml.safe_load(path.read_text())
-    triggers = workflow.get("on", workflow.get(True))
-    assert triggers == {"pull_request_target": {"types": ["synchronize"]}}
-    assert workflow["permissions"] == {"contents": "read", "pull-requests": "write"}
-    assert workflow["concurrency"]["cancel-in-progress"] is False
-    jobs = workflow["jobs"]
-    assert set(jobs) == {"success", "failure"}
-    for name, job in jobs.items():
-        assert f"scrutare-action-acceptance-{name}" in job["if"]
-        assert "github.event.pull_request.head.repo.full_name == github.repository" in job["if"]
-        assert "github.event.pull_request.head.ref == '14-action-acceptance'" in job["if"]
-        assert job["runs-on"] == "ubuntu-24.04"
-        (action,) = job["steps"]
-        assert action["uses"] == "ViviDynamics/scrutare@2026.10.2"
-        assert not action.get("continue-on-error", False)
-        assert action["with"]["config"] == f"tests/fixtures/action-acceptance/{name}.yaml"
-        assert action["env"]["GH_TOKEN"] == "${{ github.token }}"
-        if name == "success":
-            assert action["env"]["OPENAI_API_KEY"] == "${{ secrets.OPENAI_API_KEY }}"
-        else:
-            assert set(action["env"]) == {"GH_TOKEN"}
+def test_no_workflow_triggers_on_pull_request_target():
+    # GitHub restricts pull_request_target on public repositories by default, so a
+    # workflow here that uses it ends in startup_failure on every push (#164).
+    workflows = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+    assert workflows, "workflow directory is missing"
+    for path in workflows:
+        workflow = yaml.safe_load(path.read_text())
+        triggers = workflow.get("on", workflow.get(True))
+        names = set(triggers) if isinstance(triggers, (dict, list)) else {triggers}
+        assert "pull_request_target" not in names, path.name
 
 
 def test_acceptance_config_focuses_approved_rail_and_invalid_case_stops_early():

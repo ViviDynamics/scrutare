@@ -1207,7 +1207,7 @@ runs:
   spends and posts nothing ([CLI exits](cli.md#output-and-exits)).
 - The Action succeeds with the `held` output set to `draft` and no verdict
   ([Action contract](pipeline.md#contract)). Its workflow must list
-  `ready_for_review` among the `pull_request_target` (or `pull_request`) types,
+  `ready_for_review` among the `pull_request` (or `pull_request_target`) types,
   which GitHub does not include by default, or a draft marked ready waits for
   its next push.
 - The App records the job as `held` with reason `draft`. The `ready_for_review`
