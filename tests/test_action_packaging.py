@@ -101,6 +101,24 @@ def test_no_workflow_triggers_on_pull_request_target():
         assert "pull_request_target" not in names, path.name
 
 
+def test_released_action_acceptance_workflow_and_its_references_are_gone():
+    # It ran only for a branch that no longer exists, and its event now fails at
+    # startup on public repositories (#164). Dated plans keep their history.
+    removed = "action-acceptance.yml"
+    assert not (ROOT / ".github/workflows" / removed).exists()
+    stale = ("workflows/" + removed, "14-" + "action-acceptance")
+    pages = [ROOT / "README.md", *(ROOT / "docs").glob("*.md"), *(ROOT / "tests").rglob("*.md")]
+    for page in pages:
+        text = page.read_text()
+        assert not any(name in text for name in stale), page.relative_to(ROOT)
+
+
+def test_pipeline_guide_explains_the_pull_request_target_restriction():
+    text = " ".join((ROOT / "docs/pipeline.md").read_text().split())
+    assert "GitHub restricts `pull_request_target` on public repositories by default" in text
+    assert "Fork `pull_request` runs get no repository secrets" in text
+
+
 def test_acceptance_config_focuses_approved_rail_and_invalid_case_stops_early():
     from scrutare.config import parse_config
 
