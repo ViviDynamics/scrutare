@@ -23,10 +23,10 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.6
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.7
     with:
-      # 2026.12.6 is a computed release, so its pipeline.yml defaults qare-ref to an older one.
-      qare-ref: '2026.12.6'
+      # 2026.12.7 is a computed release, so its pipeline.yml defaults qare-ref to an older one.
+      qare-ref: '2026.12.7'
       # The model scrutare's own reviews name (scrutare.yaml), through the public proxy: the
       # endpoint scrutare.yaml names resolves only on the internal network, which
       # GitHub-hosted runners are not on.
