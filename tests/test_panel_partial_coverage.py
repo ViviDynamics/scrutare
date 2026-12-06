@@ -57,6 +57,28 @@ def test_a_failed_persona_keeps_the_others_findings(capture, monkeypatch, failur
         saved["incomplete_coverage"])
 
 
+def test_a_partial_panel_merges_only_what_finished_and_replays_both_records(
+        capture, monkeypatch):
+    from scrutare.replay import replay_run
+
+    config = configure(capture, personas=["security", "senior-dev", "devops"])
+    strategy, _ = install(monkeypatch, {
+        "security": (*FINISHED, (finding(problem="Token is logged in plain text"),)),
+        "senior-dev": (*FINISHED, (finding("senior-dev", problem="Token logged in plain text"),)),
+        # A failed persona's leftover findings never count as agreement.
+        "devops": ("failed", "provider", False, False,
+                   (finding("devops", problem="Token logged in plain text"),))})
+    result = run(strategy, capture, config)
+    assert result.status == "partial"
+    group, = result.verdict.findings
+    assert group.personas == ("security", "senior-dev")
+    saved = json.loads((capture / "verdict.json").read_bytes())
+    assert saved["grouping"] == "concurring"
+    assert saved["incomplete_coverage"]["personas"][0]["persona"] == "devops"
+    replayed = replay_run(capture)
+    assert replayed.saved_identical is True
+
+
 def test_without_a_blocking_finding_a_missing_persona_escalates(capture, monkeypatch):
     config = configure(capture, personas=["security", "devops"])
     strategy, _ = install(monkeypatch, {
