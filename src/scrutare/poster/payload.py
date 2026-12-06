@@ -10,7 +10,15 @@ from typing import Any, Literal
 
 from scrutare.config import PostMode, Strategy
 from scrutare.engine.paths import ExcludedFile
-from scrutare.findings import Anchor, FindingError, MergedFinding, Verdict, parse_diff
+from scrutare.findings import (
+    Anchor,
+    FindingError,
+    MergedFinding,
+    Verdict,
+    parse_diff,
+    parse_diff_sections,
+)
+from scrutare.findings.anchors import diff_line_text
 from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
@@ -179,6 +187,38 @@ def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
     return fields
 
 
+def posted_anchor(finding: MergedFinding, lines: dict[Anchor, str],
+                  base_paths: dict[str, str] | None = None) -> Anchor:
+    """Where the inline comment goes: the finding's anchor, unless that line is blank.
+
+    A blank or whitespace-only anchor moves to the nearest nonblank diff line on the same
+    side inside a captured citation range that contains it, preferring the later line on a
+    tie (a blank line usually precedes the code it introduces). Without such a line the
+    anchor stays as it is. The verdict and findings artifacts keep the original anchor.
+    `base_paths` maps a renamed file's current path to its base path, since diff anchors
+    name the current path on both sides while a base citation names the old one.
+    """
+    anchor = finding.anchor
+    if lines.get(anchor, "x").strip():
+        return anchor
+    side = "head" if anchor.side == "RIGHT" else "base"
+    path = (base_paths or {}).get(anchor.file, anchor.file) if side == "base" else anchor.file
+    candidates: set[int] = set()
+    for source in finding.sources:
+        if source.evidence is None:
+            continue
+        for citation in source.evidence.citations:
+            if (citation.side == side and citation.path == path
+                    and citation.start_line <= anchor.line <= citation.end_line):
+                candidates.update(range(citation.start_line, citation.end_line + 1))
+    nonblank = [line for line in candidates
+                if lines.get(Anchor(anchor.file, line, anchor.side), "").strip()]
+    if not nonblank:
+        return anchor
+    best = min(nonblank, key=lambda line: (abs(line - anchor.line), line < anchor.line))
+    return Anchor(anchor.file, best, anchor.side)
+
+
 def _degraded(verdict: Verdict) -> str:
     """Code-derived lines naming a phase overrun fallback; empty for an ordinary verdict."""
     record = verdict.degradation
@@ -194,7 +234,7 @@ def _degraded(verdict: Verdict) -> str:
 def build_review_payload(
     verdict: Verdict, diff: bytes | str, *, head_sha: str, strategy: Strategy,
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
-    existing_threads: frozenset[tuple[Anchor, str]] = frozenset(),
+    existing_threads: frozenset[tuple[Anchor, str]] = frozenset(), relocate_blank: bool = True,
     footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
     reviewed_nothing: bool = False,
 ) -> ReviewPayload:
@@ -208,6 +248,10 @@ def build_review_payload(
     `existing_threads` names inline comments Scrutare already posted at this head, by
     anchor and body SHA-256. A finding whose comment would be byte-identical is counted
     in the summary but not posted as a second thread.
+
+    `relocate_blank` moves a comment whose anchor is a blank diff line to the nearest
+    nonblank cited line (see posted_anchor). The poster turns it off when replies are on,
+    since reply handling ties a thread to its finding by the original anchor.
 
     `footer` is one code-rendered line (the review time and tokens) placed just above the
     run marker. Without it the body is byte for byte what it always was.
@@ -230,6 +274,11 @@ def build_review_payload(
         raise PostingError("diff: expected a valid captured Git patch") from None
     if any(finding.anchor not in anchors for finding in verdict.findings):
         raise PostingError("anchor: verdict findings must all belong to the captured diff")
+    if relocate_blank is not True and relocate_blank is not False:
+        raise PostingError("relocate_blank: expected a boolean")
+    lines = diff_line_text(diff)
+    base_paths = {section.file: section.old_path for section in parse_diff_sections(diff)
+                  if section.old_path is not None and section.old_path != section.file}
     degraded = _degraded(verdict)
     body = (
         f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {verdict.verdict}\n"
@@ -254,12 +303,13 @@ def build_review_payload(
     for finding in verdict.findings:
         fields = _evidence_fields(finding, escalated=escalated)
         text = "\n\n".join(fields)
-        if (finding.anchor, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
-            comments.append(ReviewComment(finding.anchor, text))
+        target = posted_anchor(finding, lines, base_paths) if relocate_blank else finding.anchor
+        if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
+            comments.append(ReviewComment(target, text))
         if escalated:
             anchor = (
-                _field("File", finding.anchor.file, neutralize_mentions=True)
-                + f"\n\nLine: {finding.anchor.line}\nSide: {finding.anchor.side}"
+                _field("File", target.file, neutralize_mentions=True)
+                + f"\n\nLine: {target.line}\nSide: {target.side}"
             )
             unresolved.append("\n\n".join([anchor, *fields]))
     if verdict.exhaustion is not None:

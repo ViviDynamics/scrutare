@@ -370,3 +370,30 @@ def parse_diff_sections(diff: bytes | str) -> tuple[DiffSection, ...]:
 def parse_diff(diff: bytes | str) -> frozenset[Anchor]:
     """Index LEFT deletions/context and RIGHT additions/context from a Git patch."""
     return frozenset(anchor for section in parse_diff_sections(diff) for anchor in section.anchors)
+
+
+def diff_line_text(diff: bytes | str) -> dict[Anchor, str]:
+    """Map every anchorable line of a valid Git patch to its text, without the +/-/space prefix.
+
+    The patch is validated by parse_diff_sections first, so the walk only has to follow
+    hunk headers: inside a hunk every payload line starts with a prefix, never with "@@".
+    """
+    text: dict[Anchor, str] = {}
+    for section in parse_diff_sections(diff):
+        left = right = 0
+        in_hunk = False
+        for raw in section.data.decode("utf-8").split("\n"):
+            line = raw.removesuffix("\r")
+            header = re.match(r"@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", line)
+            if header is not None:
+                left, right, in_hunk = int(header[1]), int(header[2]), True
+                continue
+            if not in_hunk or not line or line[0] not in " +-":
+                continue
+            if line[0] in " -":
+                text[Anchor(section.file, left, "LEFT")] = line[1:]
+                left += 1
+            if line[0] in " +":
+                text[Anchor(section.file, right, "RIGHT")] = line[1:]
+                right += 1
+    return text

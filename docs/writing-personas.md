@@ -108,7 +108,8 @@ still returns the packaged built-in, and other configurations keep it.
 
 - Ground findings in concrete evidence from the supplied diff and relevant
   repository context. Give a valid file and line anchor present in the diff,
-  the trigger, and the impact. Explain a specific failure or reader mistake;
+  on the line where the defect is (not the first cited line, and never a blank
+  line), the trigger, and the impact. Explain a specific failure or reader mistake;
   distinguish observed behavior from uncertainty. Do not invent anchors or
   unsupported findings.
 - Use only `correctness`, `security`, `regression`, `style`, `consistency`, and

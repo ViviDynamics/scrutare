@@ -142,6 +142,30 @@ def _existing_threads(run_dir: Path, config: ReviewConfig,
         raise PostingError("Reply evidence is invalid; inspect the saved run.") from None
 
 
+def _relocates(run_dir: Path, config: ReviewConfig, verdict: Verdict) -> bool:
+    """Whether blank anchors move to a nearby cited line for this run's comments.
+
+    Never with replies on, since reply handling ties a thread to its finding by the
+    finding's anchor. A journal saved before relocation existed placed every comment on
+    its finding's anchor, so a resumed run keeps doing that and renders the bytes it bound.
+    Without replies no comment is skipped as already posted, so comments are saved one per
+    finding in finding order, and the run already relocated exactly when some comment is
+    off its own finding's anchor. Comparing in order keeps a comment that moved onto
+    another finding's anchor from looking unrelocated.
+    """
+    if config.replies.enabled:
+        return False
+    path = run_dir / "review-payload.json"
+    if not (run_dir / "posting.json").exists() or not path.exists():
+        return True
+    try:
+        saved = [Anchor(comment["path"], comment["line"], comment["side"])
+                 for comment in read_json(path)["comments"]]
+    except (KeyError, TypeError, ValueError, FindingError, PostingError):
+        return True  # Payload validation reports the damaged artifact.
+    return saved != [finding.anchor for finding in verdict.findings]
+
+
 def _saved_receipt(value: Any, ref: PullRequestRef, payload: ReviewPayload) -> PostedReview:
     if not isinstance(value, dict) or set(value) != set(PostedReview.__dataclass_fields__):
         raise PostingError("Saved review receipt is invalid; inspect the posting journal.")
@@ -342,6 +366,7 @@ def _post_review_locked(
                                    post_mode=config.github.post_mode, run_id=run_id,
                                    human_reviewers=reviewers,
                                    existing_threads=_existing_threads(run_dir, config, head),
+                                   relocate_blank=_relocates(run_dir, config, verdict),
                                    footer=_timing_footer(run_dir, config), excluded=excluded,
                                    reviewed_nothing=bool(excluded) and not reviewed)
     intent = {"schema_version": 1, "repository": f"{ref.owner}/{ref.repo}",

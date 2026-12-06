@@ -55,7 +55,17 @@ with the review time, session count and tokens, unless `github.timing_footer`
 is `false`. The line is rendered from the run's `timing.json`, which is
 installed before the first post and checked against its session records, so a
 resumed post renders the same payload bytes. Each comment uses its exact captured
-LEFT or RIGHT anchor. Immediately before every permitted write, the poster
+LEFT or RIGHT anchor, with one exception: when that diff line is blank or holds only
+whitespace, the comment moves to the nearest nonblank diff line on the same side
+inside a captured v2 citation range that contains the anchor (the later line on a
+tie). With no such line, as for any v1 finding, the anchor stays. Only the posted
+position moves: `verdict.json` and `findings.json` keep the original anchor, and
+the check for an identical comment already posted at this head uses the posted
+position. With `replies.enabled`, comments keep their original anchor even when it
+is blank, because reply handling ties a thread to its finding by that anchor. A
+posting journal saved by a version without relocation resumes with every comment on
+its finding's anchor, so it renders the payload it bound.
+Immediately before every permitted write, the poster
 rechecks that the PR is open and unmerged. A push or force push is allowed, but
 `commit_id` always stays at the captured SHA. An unreachable old commit or an
 unauthorized event can be rejected; the poster never switches commits or events.
