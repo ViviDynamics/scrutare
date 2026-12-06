@@ -246,3 +246,14 @@ def test_cleanup_failure_reports_safe_actionable_error_and_preserves_old_artifac
     assert "secret" not in str(error.value)
     assert error.value.__suppress_context__
     assert destination.read_bytes() == b"previous verdict"
+
+
+def test_docs_findings_are_advisory_by_default_and_block_only_when_configured():
+    runbook = Finding(Anchor("docs/runbook.md", 12), "docs", "Runbook skips a step",
+                      "An operator following it leaves the service down", "senior-dev")
+    default = derive_verdict(dedupe_findings([runbook]), VerdictSettings())
+    assert (default.verdict, default.rule) == ("approve", "no_blocking_findings")
+    assert default.to_dict()["findings"][0]["blocking"] is False
+    strict = derive_verdict(dedupe_findings([runbook]), VerdictSettings(
+        ("correctness", "security", "regression", "docs"), ("style", "consistency")))
+    assert (strict.verdict, strict.rule) == ("changes_requested", "any_blocking_finding")
