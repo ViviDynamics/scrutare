@@ -176,6 +176,32 @@ def test_number_uses_repository_context(
     assert metadata["pr_number"] == 12
 
 
+def test_an_operator_default_strategy_is_recorded_in_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gh: list[list[str]],
+) -> None:
+    """The App passes its default on argv; the CLI adds the record to the run (#171)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    assert cli_main(["review", "--pr", "12", "--operator-default-strategy", "panel"]) == 0
+    run = Path(json.loads(capsys.readouterr().out)["run_dir"])
+    assert (run / "config.yaml").read_bytes() == (
+        b"operator_defaults: {strategy: panel}\n" + VALID_CONFIG)
+    assert json.loads((run / "config.json").read_text()) == {
+        "operator_defaults": {"strategy": "panel"}, **NORMALIZED_CONFIG}
+
+
+def test_config_show_refuses_an_operator_default_in_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "scrutare.yaml"
+    config.write_bytes(VALID_CONFIG + b"operator_defaults: {strategy: debate}\n")
+    assert cli_main(["config", "show", "--config", str(config)]) == 1
+    assert "operator_defaults" in capsys.readouterr().err
+
+
 def test_version_needs_no_github(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli_main(["--version"]) == 0
     assert capsys.readouterr().out == "scrutare 2026.10.2\n"
@@ -299,6 +325,9 @@ def test_missing_default_config_precedes_network(
          ["models.default.provider", "anthropic", "openai"]),
         (b"strategy: panel\n", ["models.default.model", "nonempty string"]),
         (VALID_CONFIG + b"rounds: {max: true}\n", ["rounds.max", "positive integer"]),
+        # Only the App operator supplies this record, never the repository's file (#171).
+        (VALID_CONFIG + b"operator_defaults: {strategy: debate}\n",
+         ["operator_defaults", "App operator"]),
     ],
 )
 def test_invalid_config_precedes_network_and_creates_no_run(

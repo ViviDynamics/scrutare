@@ -268,15 +268,26 @@ The App keeps each repository's run history between pushes, which iterative
 review needs.
 
 - A repository that sets `strategy` is reviewed with it, whatever the default.
-- The worker hands the review a copy of the file with
-  `operator_defaults: {strategy: <default>}` added, which sets the strategy.
-  The run's resolved configuration (`config.json`) and its `config.yaml` record
-  it, so a [replay](replay.md) reports `operator_default_strategy` and an audit
-  can tell a default from a repository's choice. A repository's own file may
-  not contain `operator_defaults`; a job for one fails.
-- A default the repository's other settings refuse is not applied: for example
+- The worker hands the review CLI the repository's file as it reads, with
+  `--operator-default-strategy <default>`. The CLI adds the line
+  `operator_defaults: {strategy: <default>}` in front of the file's own text,
+  which sets the strategy, and checks that the result loads as exactly the
+  file's settings plus that record. Nothing else in the file is written again.
+  A file that cannot take the line in front (a flow mapping or a `---` marker)
+  is written again as YAML under the same check, and if that would change any
+  setting (a prompt holding U+0085, say) the default is not applied.
+- The run's resolved configuration (`config.json`) and its `config.yaml` record
+  the default, so a [replay](replay.md) reports `operator_default_strategy` and
+  an audit can tell a default from a repository's choice. Only the operator
+  adds `operator_defaults`: a repository's own file that contains it is refused
+  by the CLI, the Action, MCP and `scrutare setup`, and a job for one fails.
+- A default never changes whether a file is accepted. One the repository's
+  other settings refuse is not applied: for example
   `findings.assessment.overrun` other than `void` requires `panel` or `debate`,
-  so such a repository keeps `panel` under an `iterative` default.
+  so such a repository keeps `panel` under an `iterative` default. A file that
+  is refused on its own stays refused: `replies: {enabled: true}` without
+  `strategy: iterative` fails under an `iterative` default too, so a
+  repository opts into reply-triggered reviews only by naming the strategy.
 - Iterative history refuses a configuration change, and the recorded
   `operator_defaults` is part of the configuration. A pull request whose
   iterative history began under the default is refused if its repository then
@@ -285,7 +296,7 @@ review needs.
   Unsetting the default and setting it again changes nothing for that history.
 
 The CLI and the Action do not read this variable; their configuration default
-stays `panel`.
+stays `panel` unless `--operator-default-strategy` is passed to `scrutare review`.
 
 ## Performer API
 

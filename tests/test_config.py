@@ -906,3 +906,71 @@ def test_a_repository_file_cannot_claim_an_operator_default():
     for default in (None, "iterative"):
         with pytest.raises(ConfigError, match="operator_defaults"):
             apply_operator_defaults(claimed, default)
+
+
+def test_a_repository_configuration_refuses_an_operator_default_on_every_path():
+    """Only the operator adds operator_defaults, after the file is read (#171)."""
+    from scrutare.config import parse_repository_config
+
+    for text in (MINIMAL + "operator_defaults: {strategy: debate}\n",
+                 MINIMAL + "strategy: debate\noperator_defaults: {strategy: debate}\n"):
+        with pytest.raises(ConfigError, match="operator_defaults: set by the App operator"):
+            parse_repository_config(text)
+        with pytest.raises(ConfigError, match="operator_defaults: set by the App operator"):
+            parse_repository_config(text.encode())
+    assert parse_repository_config(MINIMAL) == parse_config(MINIMAL)
+
+
+def test_the_operator_default_is_added_without_rewriting_the_file():
+    from scrutare.config import apply_operator_defaults
+
+    raw = (MINIMAL + "rounds: {max: 2}  # kept as written\n").encode()
+    applied = apply_operator_defaults(raw, "iterative")
+    assert applied == b"operator_defaults: {strategy: iterative}\n" + raw
+
+
+@pytest.mark.parametrize("raw", [
+    # A flow mapping and a document marker cannot take a line in front of them.
+    b'{"models": {"default": {"model": "test-model"}}}\n',
+    b"---\n" + MINIMAL.encode(),
+])
+def test_a_file_that_cannot_take_the_record_in_front_is_rewritten_and_checked(raw):
+    from dataclasses import replace
+
+    from scrutare.config import apply_operator_defaults
+
+    applied = apply_operator_defaults(raw, "iterative")
+    assert applied != raw
+    assert parse_config(applied) == replace(parse_config(raw), strategy="iterative",
+                                            default_strategy="iterative")
+
+
+def test_a_rewrite_that_would_change_a_setting_is_refused():
+    """U+0085 in a flow mapping's prompt would reload as a space after safe_dump (#171)."""
+    from scrutare.config import apply_operator_defaults
+
+    raw = (b'{"models": {"default": {"model": "test-model"}}, "personas": [{"name": "custom", '
+           b'"system_prompt": "line\\u0085next"}]}\n')
+    config = parse_config(raw)
+    assert "\x85" in config.personas[0].system_prompt
+    # The record cannot go in front of a flow mapping, and a rewrite would alter the prompt.
+    assert apply_operator_defaults(raw, "iterative") == raw
+    block = (MINIMAL + 'personas:\n  - name: custom\n'
+             '    system_prompt: "line\\u0085next"\n').encode()
+    filled = parse_config(apply_operator_defaults(block, "iterative"))
+    assert filled.strategy == "iterative"
+    assert filled.personas[0].system_prompt == config.personas[0].system_prompt
+
+
+def test_a_default_never_makes_a_refused_file_valid():
+    """Reply-triggered reviews need the repository itself to name strategy iterative."""
+    from scrutare.config import apply_operator_defaults
+
+    replies = (MINIMAL + "replies: {enabled: true}\n").encode()
+    with pytest.raises(ConfigError, match="replies.enabled: requires strategy iterative"):
+        parse_config(replies)
+    assert apply_operator_defaults(replies, "iterative") == replies
+    with pytest.raises(ConfigError, match="replies.enabled"):
+        parse_config(apply_operator_defaults(replies, "iterative"))
+    chosen = b"strategy: iterative\n" + replies
+    assert parse_config(apply_operator_defaults(chosen, "iterative")).replies.enabled

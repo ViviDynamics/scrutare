@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from scrutare import __version__
-from scrutare.config import ConfigError, parse_config
+from scrutare.config import ConfigError, parse_repository_config
 from scrutare.engine.github import GitHubError, resolve_pr
 from scrutare.engine.review import ReviewRunError, preflight_review, review_pr
 from scrutare.engine.session_models import NareRuntime
@@ -65,7 +65,7 @@ async def _review(arguments: dict[str, Any]) -> str:
     except OSError:
         raise ReviewRunError(
             "cannot read config file; provide an accessible regular file.") from None
-    config = parse_config(raw)
+    config = parse_repository_config(raw)
     runtime = NareRuntime(executable, timeout_seconds=config.models.session_seconds)
     preflight_review(config, runtime)
     ref = resolve_pr(pr)

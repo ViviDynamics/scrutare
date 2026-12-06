@@ -25,7 +25,7 @@ Errors identify a field path or YAML location without echoing field values.
 | --- | --- | --- |
 | `profile` | `self-hosted@1` (requires `provider: openai` on every rail) | none |
 | `strategy` | `panel`, `iterative`, `debate` | `panel` |
-| `operator_defaults.strategy` | Written by the App, never by a repository: the strategy its operator's default filled because the file named none; must equal `strategy` ([App default strategy](app.md#default-strategy)) | none |
+| `operator_defaults.strategy` | Written by the App, never by a repository: the strategy its operator's default filled because the file named none; must equal `strategy`. A repository's file that contains `operator_defaults` is refused by the CLI, the Action, MCP, `scrutare setup` and the App ([App default strategy](app.md#default-strategy)) | none |
 | `rounds.max` | Positive integer | `3` |
 | `personas` | Nonempty list of built-in names or inline definitions; unique names | `senior-dev`, `junior-dev`, `security`, `devops` |
 | `budgets.per_persona_tokens` | Positive integer | `100000` |
@@ -1178,7 +1178,10 @@ Neither setting has been measured; evaluation comparison sets do not enable them
 `replies.enabled: true` lets a reply on one of Scrutare's inline threads contest
 that finding and be answered in the thread. It is accepted only with
 `strategy: iterative`; any other strategy fails with
-`replies.enabled: requires strategy iterative`. `replies.trust` selects who may
+`replies.enabled: requires strategy iterative`. The repository must name
+`strategy: iterative` itself: an App operator's `iterative` default does not
+make such a file valid, so no repository is opted into reply-triggered reviews
+by the operator ([App default strategy](app.md#default-strategy)). `replies.trust` selects who may
 trigger a reassessment. The default section is omitted from canonical
 configuration, so existing captured configurations and iterative histories are
 unchanged. See [iterative review](iterative-review.md#replies-on-scrutare-threads-opt-in).

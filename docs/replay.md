@@ -342,8 +342,10 @@ and `rule` strings, `recomputed_sha256`, separate `saved_verdict` and
 filled for a configuration that named none
 ([App default strategy](app.md#default-strategy)), read from `config.json`'s
 `operator_defaults`, or null when the file chose its own. A recorded default
-that disagrees with the captured `strategy` is refused like any other malformed
-policy. An unavailable candidate
+that disagrees with the captured `strategy`, or one recorded with no captured
+`strategy`, is refused like any other malformed policy. A supplied `config.yaml`
+must carry the same `operator_defaults` as `config.json` and, when it does, name
+no `strategy` of its own; otherwise replay reports `config_snapshots_disagree`. An unavailable candidate
 or comparison uses null. Differences name their `path`, `kind`, `before`,
 `after` and, where applicable, the affected `finding`. Issues name their `code`,
 `path` and `severity`.

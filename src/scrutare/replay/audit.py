@@ -65,6 +65,7 @@ def _yaml_issues(run_dir: Path, policy: CapturedPolicy) -> tuple[AuditIssue, ...
             if not isinstance(strategy, str) or strategy not in ("panel", "iterative", "debate"):
                 raise ValueError
             compare("strategy", strategy, policy.strategy)
+        default = None
         if "operator_defaults" in data:
             recorded = data["operator_defaults"]
             if not isinstance(recorded, dict) or set(recorded) != {"strategy"}:
@@ -72,7 +73,12 @@ def _yaml_issues(run_dir: Path, policy: CapturedPolicy) -> tuple[AuditIssue, ...
             default = recorded["strategy"]
             if not isinstance(default, str) or default not in ("panel", "iterative", "debate"):
                 raise ValueError
-            compare("operator_defaults.strategy", default, policy.default_strategy)
+        # The run's file records the default exactly when the resolved configuration does,
+        # and a default fills only a file that names no strategy (#171).
+        compare("operator_defaults.strategy", default, policy.default_strategy)
+        if "strategy" in data and (default is not None or policy.default_strategy is not None):
+            issues.append(AuditIssue("config_snapshots_disagree", "config.yaml.strategy",
+                                     "difference"))
         if "rounds" in data:
             rounds = data["rounds"]
             if not isinstance(rounds, dict):
