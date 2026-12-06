@@ -715,3 +715,84 @@ def test_action_refuses_an_unvalidated_held_document(runner, tmp_path, stdout):
     result = invoke(env, "review")
     assert result.returncode == 1
     assert outputs(env) == {}
+
+
+def test_review_explains_a_config_missing_from_the_base_branch(runner, tmp_path):
+    env, prepared, source, docker = review_context(runner, tmp_path, config="ci/scrutare.yaml")
+    source.unlink()
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert result.stderr.decode() == (
+        f"scrutare action: ci/scrutare.yaml is not on the base branch at {BASE_SHA}; "
+        "configuration is read from the base commit, so it applies once it is merged\n"
+    )
+    assert outputs(env) == {}
+    assert not docker.with_suffix(".log").exists()
+    # The evidence upload still finds the owned, empty CLI streams.
+    assert (Path(prepared["evidence-root"]) / "cli-stdout.bin").read_bytes() == b""
+
+
+def test_prepare_reports_the_specific_refusal(runner):
+    env, payload = runner
+    payload["pull_request"]["head"]["repo"]["full_name"] = "Fork/Repo"
+    update_event(env, payload)
+    result = invoke(env, "prepare")
+    assert result.returncode == 1
+    assert result.stderr.decode() == (
+        "scrutare action: fork pull_request requires pull_request_target\n"
+    )
+
+
+def test_review_reports_an_invalid_cli_result_by_name(runner, tmp_path):
+    env, _, _, _ = review_context(runner, tmp_path, {"stdout": "{not json", "saved": "{"})
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert b"scrutare action: CLI result is not valid JSON" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "scenario,message",
+    [
+        ({"record": {"usage": None}}, "invalid result usage"),
+        ({"receipt": {"review_id": 0}}, "a positive result review_id is required"),
+        ({"receipt": {"login": ""}}, "invalid result review login"),
+    ],
+)
+def test_review_blames_the_cli_result_field_not_the_event(runner, tmp_path, scenario, message):
+    env, _, _, _ = review_context(runner, tmp_path, scenario)
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert result.stderr.decode() == f"scrutare action: {message}\n"
+
+
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        ({"drop": "GITHUB_RUN_ID"}, "required environment variable 'GITHUB_RUN_ID' is not set"),
+        ({"event": b"{not json"}, "GITHUB_EVENT_PATH is not valid JSON"),
+        ({"event": b"[]"}, "GITHUB_EVENT_PATH must be a JSON object"),
+        ({"event_path": "missing.json"}, "No such file or directory: "),
+        ({"SCRUTARE_ACTION_CONFIG": "../secret-value"}, "invalid config input"),
+        ({"GITHUB_REPOSITORY": "Owner/Repo\nsecret-value"}, "invalid GITHUB_REPOSITORY"),
+    ],
+)
+def test_prepare_failures_name_the_input_without_echoing_values(runner, tmp_path, change, message):
+    env, _ = runner
+    env["GH_TOKEN"] = "secret-token-value"
+    env["OPENAI_API_KEY"] = "secret-provider-value"
+    if "drop" in change:
+        del env[change["drop"]]
+    elif "event" in change:
+        Path(env["GITHUB_EVENT_PATH"]).write_bytes(change["event"])
+    elif "event_path" in change:
+        env["GITHUB_EVENT_PATH"] = str(tmp_path / change["event_path"])
+    else:
+        env.update(change)
+    result = invoke(env, "prepare")
+    stderr = result.stderr.decode()
+    assert result.returncode == 1
+    assert stderr.startswith("scrutare action: ")
+    assert message in stderr
+    assert "invalid input or unavailable owned evidence" not in stderr
+    assert "secret" not in stderr
+    assert "Traceback" not in stderr

@@ -103,6 +103,15 @@ and satisfy the pinned producer envelope. Upload success preserves an earlier
 failure; upload failure also fails the Action. Failed preparation admits no
 review, and without an owned evidence root no upload is attempted.
 
+A refused input fails the step with a `scrutare action:` line that names the
+input, environment variable or file that failed, never its value. A config path
+missing from the base commit, which every pull request that introduces the
+config hits, reports `<path> is not on the base branch at <sha>; configuration
+is read from the base commit, so it applies once it is merged`. That case still
+fails rather than passing: a mistyped `with.config` must not look like a
+completed review. A caller that wants the rollout pull request to stay green can
+mark the job `continue-on-error: true`.
+
 ## Evidence, costs and posting recovery
 
 A unique `scrutare-<run-id>-<attempt>-<invocation>` artifact retains only this
