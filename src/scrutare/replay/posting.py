@@ -99,7 +99,7 @@ def _original_targets(payload: ReviewPayload) -> tuple[str, ...]:
             or "\nVerdict: escalated\n" not in header
             or not any(f"\nRule: {rule}\n" in header for rule in (
                 "rounds_exhausted_without_convergence", "unresolved_semantic_assessment",
-                "phase_overrun_fallback"))
+                "phase_overrun_fallback", "incomplete_coverage"))
             or not separator):
         raise ReplayError("escalation: expected original escalation payload")
     targets = header.rsplit("\n\n", 1)[-1]

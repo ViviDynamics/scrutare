@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from scrutare import __version__
 from scrutare.config import Strategy, VerdictSettings
-from scrutare.findings.verdict import Degradation, Exhaustion, Verdict
+from scrutare.findings.verdict import Degradation, Exhaustion, MissingPersona, Verdict
 
 
 class ReplayError(ValueError):
@@ -54,6 +54,7 @@ class SavedVerdict:
     document: Mapping[str, object]
     exhaustion: Exhaustion | None
     degradation: Degradation | None = None
+    missing: tuple[MissingPersona, ...] = ()
 
 
 @dataclass(frozen=True)

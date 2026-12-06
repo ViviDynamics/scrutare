@@ -73,6 +73,24 @@ class Degradation:
 
 
 @dataclass(frozen=True)
+class MissingPersona:
+    """A persona whose review did not finish, so its share of the review is absent."""
+
+    persona: str
+    status: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in ("persona", "status", "reason"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise FindingError(f"incomplete_coverage.{name}: expected a nonempty string")
+
+    def to_dict(self) -> dict[str, str]:
+        return {"persona": self.persona, "status": self.status, "reason": self.reason}
+
+
+@dataclass(frozen=True)
 class Verdict:
     """Immutable evidence and policy, with status determined only by their rule."""
 
@@ -84,10 +102,20 @@ class Verdict:
     degradation: Degradation | None = None
     # How the findings were grouped; recorded so replay groups the sources the same way.
     grouping: Grouping = "exact"
+    # Personas that did not finish; the verdict covers only the others and never approves.
+    missing: tuple[MissingPersona, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
             raise FindingError("grouping: expected exact or concurring")
+        if (not isinstance(self.missing, tuple)
+                or any(not isinstance(entry, MissingPersona) for entry in self.missing)
+                or len({entry.persona for entry in self.missing}) != len(self.missing)):
+            raise FindingError("incomplete_coverage: expected distinct MissingPersona values")
+        if self.missing and self.exhaustion is not None:
+            # Only a single panel pass records missing personas; an exhausted escalation
+            # would render without them.
+            raise FindingError("incomplete_coverage: cannot combine with exhaustion")
         if not isinstance(self.findings, tuple) or any(
             not isinstance(finding, MergedFinding) for finding in self.findings
         ):
@@ -132,20 +160,21 @@ class Verdict:
     def verdict(self) -> Literal["approve", "changes_requested", "escalated"]:
         """Escalate exhaustion, otherwise apply the configured blocking categories.
 
-        A degraded fallback is never an approval: without a blocking finding it escalates.
+        A degraded fallback or a review missing a persona is never an approval: without a
+        blocking finding it escalates.
         """
         if self.exhaustion is not None or self.unresolved_candidates:
             return "escalated"
         if any(self._blocking_categories(finding) for finding in self.findings):
             return "changes_requested"
-        if self.degradation is not None:
+        if self.degradation is not None or self.missing:
             return "escalated"
         return "approve"
 
     @property
     def rule(self) -> Literal[
         "any_blocking_finding", "no_blocking_findings", "rounds_exhausted_without_convergence",
-        "unresolved_semantic_assessment", "phase_overrun_fallback"
+        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage"
     ]:
         """Name the evidence rule that produced this verdict."""
         if self.exhaustion is not None:
@@ -156,6 +185,8 @@ class Verdict:
             return "any_blocking_finding"
         if self.degradation is not None:
             return "phase_overrun_fallback"
+        if self.missing:
+            return "incomplete_coverage"
         return "no_blocking_findings"
 
     def to_dict(self) -> dict[str, Any]:
@@ -196,6 +227,10 @@ class Verdict:
         if self.grouping != "exact":
             # Absent for exact grouping, so every earlier verdict keeps its bytes.
             data["grouping"] = self.grouping
+        if self.missing:
+            # Absent for full coverage, so every earlier verdict keeps its bytes.
+            data["incomplete_coverage"] = {
+                "personas": [entry.to_dict() for entry in self.missing]}
         return data
 
     def to_bytes(self) -> bytes:
@@ -209,9 +244,10 @@ def derive_verdict(
     exhaustion: Exhaustion | None = None, evidence_version: int | None = None,
     unresolved_candidates: tuple[str, ...] = (), degradation: Degradation | None = None,
     grouping: Grouping = "exact",
+    missing: tuple[MissingPersona, ...] = (),
 ) -> Verdict:
     """Snapshot already verified, deduplicated findings and apply the category policy."""
     if not isinstance(findings, Iterable) or isinstance(findings, (str, bytes, Mapping)):
         raise FindingError("findings: expected an iterable of MergedFinding values")
     return Verdict(tuple(findings), config, exhaustion, evidence_version, unresolved_candidates,
-                   degradation, grouping)
+                   degradation, grouping, missing)

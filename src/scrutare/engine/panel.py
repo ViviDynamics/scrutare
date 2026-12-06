@@ -36,11 +36,12 @@ from scrutare.engine.session_models import (
     NareRuntime,
     ReanchorOutcome,
     SessionCost,
+    SessionOutcome,
     TokenUsage,
 )
 from scrutare.findings import dedupe_findings, derive_verdict, parse_diff
 from scrutare.findings.models import artifact_data as asdict
-from scrutare.findings.verdict import Degradation, Verdict
+from scrutare.findings.verdict import Degradation, MissingPersona, Verdict
 from scrutare.findings.verification import (
     AnchorCheck,
     VerificationResult,
@@ -160,8 +161,21 @@ def _document(context: _ExecutionContext, result: PanelResult, reason: str,
     }
 
 
-async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime) -> PanelResult:
-    """Produce replay-compatible final evidence, withholding verdicts on incomplete coverage."""
+def _usable(outcome: SessionOutcome) -> bool:
+    return (outcome.status in ("complete", "partial") and outcome.output_available
+            and outcome.accounting_complete)
+
+
+async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime,
+                    partial_coverage: bool = False) -> PanelResult:
+    """Produce replay-compatible final evidence, withholding verdicts on incomplete coverage.
+
+    With ``partial_coverage``, a persona that did not finish (a budget stop without an
+    answer, a provider failure, an unadmitted session) no longer voids the review: the
+    verdict covers the personas that finished, names the others, and never approves. At
+    least one persona must finish. Without assessment only; the default keeps every
+    caller's original all-or-nothing rule.
+    """
     preflight_panel(run_dir)
     context = await _prepare_execution(run_dir, config, runtime=runtime)
     hashes = prepared_content_hashes(context.inputs)
@@ -188,8 +202,17 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     reason = "initial"
     status: Literal["complete", "partial", "failed"] = "failed"
     eligible = context.ledger.accounting_complete and all(
-        outcome.status in ("complete", "partial") and outcome.output_available
-        and outcome.accounting_complete for outcome in initial.outcomes)
+        _usable(outcome) for outcome in initial.outcomes)
+    missing: tuple[MissingPersona, ...] = ()
+    # Once a missing persona left the ledger uncertain, nothing more is admitted: any
+    # correction is then denied, which drops its originals instead of voiding the review.
+    sealed = False
+    unfinished = tuple(MissingPersona(outcome.persona, outcome.status, outcome.reason)
+                       for outcome in initial.outcomes if not _usable(outcome))
+    if (partial_coverage and not eligible and not config.findings.assessment.enabled
+            and unfinished and len(unfinished) < len(initial.outcomes)):
+        missing = unfinished
+        eligible, sealed = True, not context.ledger.accounting_complete
     if config.findings.assessment.enabled and initial.partial:
         eligible, reason, status = False, "discovery_incomplete", "partial"
     try:
@@ -197,15 +220,16 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
         if eligible:
             anchors = parse_diff((context.inputs.root / "diff.patch").read_bytes())
             check = check_anchors((finding for outcome in initial.outcomes
-                                   for finding in outcome.findings), anchors)
+                                   if _usable(outcome) for finding in outcome.findings),
+                                  anchors)
             descriptors = _correction_inputs(context, check)
             corrections = await _correct(context, descriptors)
             reason = "correction"
-            if context.ledger.accounting_complete and not any(
+            if (context.ledger.accounting_complete or sealed) and not any(
                     _fatal_correction(outcome) for outcome in corrections):
                 verification = finish_reanchor(check, (correction for outcome in corrections
                                                        for correction in outcome.corrections))
-                status = ("partial" if initial.partial or any(
+                status = ("partial" if initial.partial or missing or any(
                     outcome.status != "complete" for outcome in corrections) else "complete")
                 reason = "converged"
                 accepted = verification.accepted
@@ -234,7 +258,8 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                     verdict = derive_verdict(
                         dedupe_findings(accepted, grouping="concurring"), config.verdict,
                         evidence_version=2 if config.findings.evidence == "v2" else 1,
-                        unresolved_candidates=unresolved, grouping="concurring")
+                        unresolved_candidates=unresolved, grouping="concurring",
+                        missing=missing)
                     if degradation is not None:
                         # Default runs keep the established call exactly.
                         verdict = replace(verdict, degradation=degradation)
@@ -249,5 +274,7 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     document = _document(context, result, reason, hashes, config_hash, descriptors)
     if degradation is not None and verdict is not None:
         document["degraded"] = degradation.to_dict()
+    if missing and verdict is not None:
+        document["incomplete_coverage"] = {"personas": [entry.to_dict() for entry in missing]}
     publish_panel(context.run_dir, context.inputs.root, document, verdict)
     return result

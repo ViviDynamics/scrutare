@@ -21,4 +21,5 @@ async def run_review(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntim
         return await run_iterative(run_dir, config, runtime=runtime)
     if config.strategy != "panel":
         raise StrategyNotImplementedError(f"Strategy {config.strategy!r} is not yet implemented.")
-    return await run_panel(run_dir, config, runtime=runtime)
+    # A persona that did not finish leaves a marked, never-approving review of the rest.
+    return await run_panel(run_dir, config, runtime=runtime, partial_coverage=True)
