@@ -17,6 +17,17 @@ from scrutare.engine.review_inputs import (
 from scrutare.findings.models import FindingError
 from scrutare.personas import PersonaDefinition, resolve_personas
 
+# Code owns what each category means, so a persona's own wording cannot drift the verdict:
+# the configured partition decides which of these block.
+CATEGORY_GUIDE = (
+    " Choose each finding's category by what is wrong: correctness for code that behaves "
+    "incorrectly, security for an exploitable weakness, regression for behavior that worked "
+    "before this change and now breaks, docs for documentation, comments, runbooks, examples "
+    "or messages that are wrong or incomplete while the code behaves as intended, "
+    "consistency for divergence from the codebase's established conventions, and style for "
+    "presentation only. A missing or wrong step in prose is docs, not correctness."
+)
+
 
 def _validate_persona(persona: PersonaDefinition) -> None:
     if (
@@ -61,6 +72,7 @@ class PersonaReviewInput:
             "in your read root. files.json is the complete effective file selection; "
             "diff.patch contains only those changes. If the selection is empty, "
             "report no findings. Use only these artifacts as review inputs."
+            + CATEGORY_GUIDE
             + discovery
             + self.evidence_prompt
         ))

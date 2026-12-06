@@ -1021,6 +1021,32 @@ categories. Either list may be empty if the other covers the complete
 vocabulary. When only one list is supplied, the other keeps its default and
 the combined partition must still be valid.
 
+By default `docs`, `style` and `consistency` are advisory: a review whose only
+findings are in those categories is approved, and the findings are still posted
+as comments. To make documentation findings block, move `docs` into
+`blocking_categories`:
+
+```yaml
+verdict:
+  blocking_categories: [correctness, security, regression, docs]
+  advisory_categories: [style, consistency]
+```
+
+The partition only works if a finding's category matches what is wrong, and the
+model picks the category. Every initial review prompt therefore defines each
+category in code, whatever the persona's own wording: `correctness` for code that
+behaves incorrectly, `security` for an exploitable weakness, `regression` for
+behavior that worked before the change and now breaks, `docs` for documentation,
+comments, runbooks, examples or messages that are wrong or incomplete while the
+code behaves as intended, `consistency` for divergence from established
+conventions, and `style` for presentation only. A missing step in a runbook is
+`docs`, so it does not block under the default partition.
+
+Severity is not part of the findings schema, and v2 evidence `preconditions`
+does not change blocking: nearly every real defect has a triggering state, so
+treating any listed precondition as conditional would make most findings
+advisory.
+
 ## Programmatic loading and normalization
 
 `parse_config(data: bytes | str)` validates bytes or text, and

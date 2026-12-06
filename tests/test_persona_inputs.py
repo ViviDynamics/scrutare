@@ -210,3 +210,15 @@ def test_correction_descriptor_rejects_mutable_malformed_or_foreign_requests(cap
         bad = (view.requests[0], view.requests[0])
     with pytest.raises(ReviewInputError):
         descriptors().PersonaReanchorInput(view.inputs, view.persona, bad)
+
+
+def test_every_persona_gets_code_owned_category_definitions(capture):
+    module = descriptors()
+    inputs = prepare_review_inputs(capture, parse_config(CONFIG))
+    entries = (*parse_config(CONFIG).personas, PersonaDefinition("custom", "Review docs.\n"))
+    for view in module.prepare_persona_inputs(inputs, entries):
+        assert module.CATEGORY_GUIDE in view.prompt
+    guide = module.CATEGORY_GUIDE
+    for category in ("correctness", "security", "regression", "docs", "consistency", "style"):
+        assert f"{category} for" in guide
+    assert "A missing or wrong step in prose is docs, not correctness." in guide
