@@ -69,8 +69,10 @@ CASES = [
     ("comment", {"replies": [text(FINDING)]}, 100, 0, "changes_requested"),
     ("partial", {"replies": [tool(document=FINDING)]}, 1, 0, "changes_requested"),
     ("partial-empty", {"replies": [tool(document={"findings": []})]}, 1, 0, "approve"),
+    # One persona fails on the provider: the other's finished review is still posted,
+    # as an escalation naming the persona that did not finish.
     ("mixed", {"replies": [text({"findings": []})], "barrier_participants": 2},
-     100, 1, None),
+     100, 0, "escalated"),
     ("after-document", {"replies": [tool(document={"findings": []}),
                                    {"error": PRIVATE_ERROR}]}, 100, 1, None),
     ("failed", {"error": "offline initial failure"}, 100, 1, None),
@@ -308,11 +310,12 @@ def test_installed_review_pipeline(
             assert [load(a / "invocation.json")["invocation_limit"] for a in attempts] == [100, 85]
             assert totals == [15, 15]
         if case in ("failed", "missing", "mixed", "after-document"):
-            assert panel["corrections"] == [] and panel["verification"] is None
-            assert panel["reason"] == "initial"
+            assert panel["corrections"] == []
+            assert panel["reason"] == ("converged" if case == "mixed" else "initial")
+            assert (panel["verification"] is None) is (case != "mixed")
             assert all(attempt.name == "attempt-0001" for attempt in attempts)
-            assert not any((run / name).exists() for name in (
-                "posting.json", "review-payload.json", ".posting.lock"))
+            assert any((run / name).exists() for name in (
+                "posting.json", "review-payload.json", ".posting.lock")) is (case == "mixed")
             if case in ("mixed", "after-document"):
                 failed = attempts[-1] if case == "mixed" else attempts[0]
                 failed_outcome = load(failed / "result.json")
@@ -350,24 +353,33 @@ def test_installed_review_pipeline(
                     assert observed["calls"][1]["messages"] == persisted["messages"]
                     assert failed_outcome["output_available"] is True
                     assert failed_outcome["findings"] == []
-
+        if case in ("failed", "missing", "after-document"):
             assert posts == [] and result.stdout == b"" and b"Run: " in result.stderr
             assert panel["status"] == "failed"
             assert not (run / "verdict.json").exists() and not (run / "findings.json").exists()
             assert not (run / "result.json").exists()
             return
         assert panel["status"] == (
-            "partial" if case in ("partial", "partial-empty") else "complete")
-        assert panel["ledger"]["accounting_complete"] is True
+            "partial" if case in ("partial", "partial-empty", "mixed") else "complete")
+        assert panel["ledger"]["accounting_complete"] is (case != "mixed")
+        coverage = {"personas": [{"persona": "security", "status": "failed",
+                                  "reason": "provider"}]}
+        if case == "mixed":
+            assert panel["incomplete_coverage"] == coverage
         if case in ("partial", "partial-empty"):
             assert totals == [15] and load(attempts[0] / "result.json")["status"] == "partial"
         canonical = load(run / "verdict.json")
         assert canonical["verdict"] == verdict and canonical["schema_version"] == 1
-        # Panel records its concurring grouping; the other strategies group exactly.
+        # Panel records its concurring grouping; the other strategies group exactly. A panel
+        # missing a persona records both fields, which replay rebuilds together.
         panel_grouping = case not in ("iterative", "debate")
         assert set(canonical) == {"schema_version", "verdict", "rule", "config", "findings"} | (
-            {"grouping"} if panel_grouping else set())
+            {"grouping"} if panel_grouping else set()) | (
+            {"incomplete_coverage"} if case == "mixed" else set())
         assert canonical.get("grouping") == ("concurring" if panel_grouping else None)
+        if case == "mixed":
+            assert canonical["rule"] == "incomplete_coverage"
+            assert canonical["incomplete_coverage"] == coverage
         assert (run / "verdict.json").read_bytes() == (
             json.dumps(canonical, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
         assert isinstance(load(run / "findings.json"), list)
@@ -389,9 +401,12 @@ def test_installed_review_pipeline(
             if case == "force-push":
                 assert f"Head SHA: {'a' * 40}\n" in payload["body"]
                 assert "b" * 40 not in payload["body"]
-            assert payload["event"] == ("COMMENT" if case == "comment" else
+            assert payload["event"] == ("COMMENT" if case in ("comment", "mixed") else
                                           "APPROVE" if verdict == "approve" else "REQUEST_CHANGES")
-            assert len(payload["comments"]) == (0 if verdict == "approve" else 1)
+            assert len(payload["comments"]) == (0 if verdict in ("approve", "escalated") else 1)
+            if case == "mixed":
+                assert ("Incomplete: 1 persona did not finish: security (failed: provider)."
+                        in payload["body"])
             if payload["comments"]:
                 assert {key: payload["comments"][0][key] for key in ("path", "line", "side")} == {
                     "path": "src/app.py", "line": 1, "side": "RIGHT"}
@@ -406,7 +421,9 @@ def test_installed_review_pipeline(
                 assert saved["scrutare_version"] == VERSION and saved["run_dir"] == str(run)
                 assert saved["panel_status"] == panel["status"]
                 assert saved["usage"] == panel["ledger"]["usage"]
-                assert saved["accounting_complete"] is True
+                assert saved["accounting_complete"] is (case != "mixed")
+                assert saved.get("incomplete_coverage") == (
+                    coverage if case == "mixed" else None)
                 assert saved["review"]["review_id"] == 901
                 if case == "force-push":
                     posting = load(run / "posting.json")
