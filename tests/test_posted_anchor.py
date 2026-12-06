@@ -134,3 +134,19 @@ def test_poster_relocation_policy_follows_the_saved_journal(tmp_path, raw, comme
 
     verdict = derive_verdict(dedupe_findings([finding(2, citation(1, 4))]), VerdictSettings())
     assert _relocates(_run(tmp_path, comments), parse_config(raw), verdict) is expected
+
+
+def test_relocation_onto_another_findings_anchor_is_still_recognized(tmp_path):
+    from scrutare.config import parse_config
+    from scrutare.poster.posting import _relocates
+
+    other = Finding(Anchor("main.py", 1), "correctness", "Other problem", "Elsewhere",
+                    "security", EvidenceV2("Call f", (), "a", "b", "c", (citation(1, 1),)),
+                    "c0002")
+    sources = [finding(2, citation(1, 4)), other]
+    verdict = derive_verdict(dedupe_findings(sources), VerdictSettings())
+    posted = [comment.anchor.line for comment in payload(*sources).comments]
+    assert posted == [1, 1]  # the blank-line comment moved onto the other finding's line
+    assert _relocates(_run(tmp_path, posted), parse_config(PLAIN), verdict) is True
+    legacy = [group.anchor.line for group in verdict.findings]
+    assert _relocates(_run(tmp_path, legacy), parse_config(PLAIN), verdict) is False
