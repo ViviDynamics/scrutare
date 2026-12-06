@@ -247,8 +247,14 @@ def validate_success(
     result: dict[str, object], verdict: str, head: str, repo: str, pr: int
 ) -> None:
     """Validate the producer's success envelope without recomputing its verdict."""
-    # A review missing a persona may lack that session's usage; it says so on its own record.
-    incomplete = isinstance(result.get("incomplete_coverage"), dict)
+    # A review missing a persona may lack that session's usage; it says so on its own record,
+    # which names at least one persona and belongs only to a partial, non-approving review.
+    coverage_record = result.get("incomplete_coverage")
+    named = (coverage_record.get("personas") if isinstance(coverage_record, dict) else None)
+    incomplete = (isinstance(named, list) and bool(named) and verdict != "approve"
+                  and scalar(result.get("panel_status")) == "partial")
+    if coverage_record is not None and not incomplete:
+        raise ActionError("invalid incomplete coverage record")
     if result.get("accounting_complete") is not True and not incomplete:
         raise ActionError("successful accounting must be complete")
     if scalar(result.get("panel_status"), "result panel_status") not in {"complete", "partial"}:

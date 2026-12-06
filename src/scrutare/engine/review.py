@@ -269,21 +269,24 @@ async def review_pr(
                     attempts.append({'attempt': number, 'run_dir': str(run_dir),
                                      'status': panel.status, 'usage': panel.usage.to_dict(),
                                      'accounting_complete': panel.accounting_complete})
+                    # No POST, even a journal whose state is uncertain, can be retried.
+                    final = not usable and (
+                        number == 2 or not panel.accounting_complete
+                        or any(run_dir.glob("**/*posting.json"))
+                        or not retryable_sessions(run_dir))
+                    # With no retry left, a review covering the personas that finished is
+                    # posted, and recorded as the selected attempt.
+                    selected = usable or (final and _covers_some(panel))
                     recovery = {'max_retries': 1, 'attempts': attempts,
-                                'selected_attempt': number if usable else None,
+                                'selected_attempt': number if selected else None,
                                 'cumulative_usage': sum_usage(attempts)}
                     write_owned_bytes(run_dir / "review-recovery.json",
                                       (json.dumps(recovery, sort_keys=True, indent=2)
                                        + "\n").encode(),
                                       prepared_root=run_dir / "review-inputs")
-                    if usable:
+                    if selected:
                         break
-                    # No POST, even a journal whose state is uncertain, can be retried.
-                    if (number == 2 or not panel.accounting_complete
-                            or any(run_dir.glob("**/*posting.json"))
-                            or not retryable_sessions(run_dir)):
-                        if _covers_some(panel):
-                            break  # No retry left: post what the finished personas found.
+                    if final:
                         raise ReviewRunError(
                             "Review failed with no answer; inspect retained attempts.")
                     api = capture_client if capture_client is not None else GitHubClient()

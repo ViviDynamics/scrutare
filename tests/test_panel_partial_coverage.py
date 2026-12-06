@@ -138,11 +138,21 @@ def test_action_accepts_a_partial_review_only_with_its_coverage_record():
                                                      "cache_write": 0, "total": 1}}
     with pytest.raises(ActionError, match="accounting"):
         validate_success(base, "escalated", SHA, "owner/repo", 1)
+    coverage = {"personas": [{"persona": "devops", "status": "failed", "reason": "provider"}]}
     with pytest.raises(ActionError) as error:
         # Past the accounting and rule checks, it fails only on the missing receipt.
-        validate_success(base | {"incomplete_coverage": {"personas": []}}, "escalated", SHA,
+        validate_success(base | {"incomplete_coverage": coverage}, "escalated", SHA,
                          "owner/repo", 1)
     assert "accounting" not in str(error.value) and "rule" not in str(error.value)
+    assert "coverage" not in str(error.value)
+    # An empty record, or one on an approval or a complete panel, is inconsistent.
+    for bad, verdict in (({"incomplete_coverage": {"personas": []}}, "escalated"),
+                         ({"incomplete_coverage": coverage, "rule": "no_blocking_findings"},
+                          "approve"),
+                         ({"incomplete_coverage": coverage, "panel_status": "complete"},
+                          "escalated")):
+        with pytest.raises(ActionError, match="incomplete coverage"):
+            validate_success(base | bad, verdict, SHA, "owner/repo", 1)
 
 
 @pytest.mark.parametrize("context,expected", [
@@ -186,3 +196,26 @@ def test_a_review_missing_a_persona_is_posted_with_its_note(tmp_path, monkeypatc
     assert "Incomplete: 1 persona did not finish: devops (failed: provider)." in (
         poster.creates[0].body)
     assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_whole_review_retry_posts_a_partial_review_and_selects_it(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from test_post_review import REF, SHA, CaptureClient, FakePoster
+
+    from scrutare.engine import review
+
+    install(monkeypatch, {
+        "security": (*FINISHED, (finding(file="example.py"),)),
+        "devops": ("failed", "provider", False, False, ())})
+    raw = b"models: {default: {model: default-model}}\npersonas: [security, devops]\n"
+    poster = FakePoster()
+    result = asyncio.run(review.review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=CaptureClient(),
+        review_client=poster, whole_review_retry=True, expected_head=SHA))
+    assert len(poster.creates) == 1
+    recovery = result.to_dict()["recovery"]
+    assert recovery["selected_attempt"] == 1
+    assert json.loads((result.run_dir / "review-recovery.json").read_bytes()) == recovery

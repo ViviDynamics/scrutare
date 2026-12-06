@@ -1027,7 +1027,7 @@ def test_actual_panel_partial_initial_documents_and_missing_output(
     assert_panel_evidence(result, inputs, config)
 
 
-def test_actual_panel_unadmitted_initial_fails_without_verdict(
+def test_actual_panel_unadmitted_initial_leaves_a_marked_verdict(
     capture, tmp_path, installed, request,
 ):
     result, inputs, config = actual_panel(
@@ -1035,7 +1035,10 @@ def test_actual_panel_unadmitted_initial_fails_without_verdict(
         initial={"replies": [text(FINDING)]},
     )
     assert [o.status for o in result.initial.outcomes] == ["partial", "not_started"]
-    assert result.status == "failed" and result.verdict is None and result.corrections == ()
+    assert result.status == "partial" and result.corrections == ()
+    assert result.verdict.verdict == "changes_requested"
+    assert [m.to_dict() for m in result.verdict.missing] == [
+        {"persona": "security", "status": "not_started", "reason": "review_budget"}]
     assert_panel_evidence(result, inputs, config)
 
 
@@ -1090,7 +1093,11 @@ def test_actual_panel_failed_initial_preserves_completed_sibling(
         },
     )
     assert [o.status for o in result.initial.outcomes] == ["complete", "failed"]
-    assert result.status == "failed" and result.verdict is None and not result.accounting_complete
+    # The sibling's finished review stands, marked with the persona that failed.
+    assert result.status == "partial" and not result.accounting_complete
+    assert result.verdict.verdict == "changes_requested"
+    assert [m.to_dict() for m in result.verdict.missing] == [
+        {"persona": "custom", "status": "failed", "reason": "provider"}]
     assert result.initial.outcomes[0].findings and result.corrections == ()
     assert_panel_evidence(result, inputs, config)
 
