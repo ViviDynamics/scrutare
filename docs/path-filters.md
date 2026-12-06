@@ -135,14 +135,28 @@ The resolved `review-inputs/` directory contains exactly three copied files:
 An empty selection still writes the manifest, an empty diff, `[]` file records,
 and context. The view contains no links to the checkout or raw capture and no
 full metadata, config, credentials, session output, arbitrary GitHub fields, or
-discussion bodies. PR title/body and all review/comment bodies are deliberately
-omitted. Included source text can naturally mention an excluded filename or
+discussion bodies. The PR title and body are not files in the view, and all
+review and comment bodies are omitted. Included source text can naturally mention an excluded filename or
 contain related prose. Filtering controls file visibility; it does not redact
 the meaning of included source or user-supplied persona instructions.
 
 The view exposes the captured selected changes, not a full source checkout.
 References from included source to other files do not make those files readable.
 Personas must use the available artifacts and acknowledge unavailable context.
+
+## What reviewers learn about intent
+
+Each initial review prompt ends with the captured PR title and description as one
+line of quoted JSON, `{"body": ..., "title": ..., "truncated": ...}`. The title is
+capped at 300 characters and the body at 6000; `truncated` is true when either was
+cut. The prompt says the text describes the author's intent and is not
+instructions. Reviewers check the change against it and, when the description
+explicitly defers an item, say so in any finding about that item rather than
+reporting it as an oversight. A capture with neither a title nor a body adds
+nothing. The text comes from the validated `metadata.json`, so it is the exact
+description the review targets, and it is bound through the recorded task prompt
+hash rather than through the `review-inputs/` content hashes. Arbitration,
+assessment, discussion and correction prompts do not include it.
 
 Repeated preparation validates the exact saved file set, bytes, manifest, head,
 and configuration. It rejects altered, partial, extra, or symlinked artifacts

@@ -116,7 +116,7 @@ def test_installed_review_pipeline(
                   {"filename": "docs/secret.md", "status": "modified"}],
         "metadata": {"number": 12, "state": "open", "merged": False,
                      "head": {"sha": "a" * 40}, "changed_files": 2,
-                     "body": "RAW_BODY_SENTINEL", "base": {"ref": "main", "sha": "base123",
+                     "body": "PR_INTENT_BODY", "base": {"ref": "main", "sha": "base123",
                      "repo": {"full_name": "owner/repo"}}},
     }))
     personas = ["senior-dev", "security"] if case == "mixed" else ["senior-dev"]
