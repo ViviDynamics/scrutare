@@ -342,6 +342,7 @@ def _post_review_locked(
                                    post_mode=config.github.post_mode, run_id=run_id,
                                    human_reviewers=reviewers,
                                    existing_threads=_existing_threads(run_dir, config, head),
+                                   relocate_blank=not config.replies.enabled,
                                    footer=_timing_footer(run_dir, config), excluded=excluded,
                                    reviewed_nothing=bool(excluded) and not reviewed)
     intent = {"schema_version": 1, "repository": f"{ref.owner}/{ref.repo}",

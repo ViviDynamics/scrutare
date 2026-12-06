@@ -93,3 +93,16 @@ def test_moved_anchor_is_used_for_existing_threads():
     stale = payload(finding(2, citation(1, 4)),
                     existing_threads=frozenset({(Anchor("main.py", 2, "RIGHT"), digest)}))
     assert [c.anchor for c in stale.comments] == [Anchor("main.py", 1, "RIGHT")]
+
+
+def test_relocation_can_be_turned_off_for_reply_threads():
+    result = payload(finding(2, citation(1, 4)), relocate_blank=False)
+    assert [comment.anchor for comment in result.comments] == [Anchor("main.py", 2, "RIGHT")]
+
+
+@pytest.mark.parametrize("value", [None, 0, "no"])
+def test_relocate_blank_must_be_a_boolean(value):
+    from scrutare.poster import PostingError
+
+    with pytest.raises(PostingError):
+        payload(finding(2, citation(1, 4)), relocate_blank=value)

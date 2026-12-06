@@ -61,9 +61,9 @@ inside a captured v2 citation range that contains the anchor (the later line on 
 tie). With no such line, as for any v1 finding, the anchor stays. Only the posted
 position moves: `verdict.json` and `findings.json` keep the original anchor, and
 the check for an identical comment already posted at this head uses the posted
-position. Reply handling matches a reply's thread against the original anchor, so
-a reply on a moved comment is read as a comment on its line, not on that finding's
-thread. Immediately before every permitted write, the poster
+position. With `replies.enabled`, comments keep their original anchor even when it
+is blank, because reply handling ties a thread to its finding by that anchor.
+Immediately before every permitted write, the poster
 rechecks that the PR is open and unmerged. A push or force push is allowed, but
 `commit_id` always stays at the captured SHA. An unreachable old commit or an
 unauthorized event can be rejected; the poster never switches commits or events.

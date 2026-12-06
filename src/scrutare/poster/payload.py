@@ -223,7 +223,7 @@ def _degraded(verdict: Verdict) -> str:
 def build_review_payload(
     verdict: Verdict, diff: bytes | str, *, head_sha: str, strategy: Strategy,
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
-    existing_threads: frozenset[tuple[Anchor, str]] = frozenset(),
+    existing_threads: frozenset[tuple[Anchor, str]] = frozenset(), relocate_blank: bool = True,
     footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
     reviewed_nothing: bool = False,
 ) -> ReviewPayload:
@@ -237,6 +237,10 @@ def build_review_payload(
     `existing_threads` names inline comments Scrutare already posted at this head, by
     anchor and body SHA-256. A finding whose comment would be byte-identical is counted
     in the summary but not posted as a second thread.
+
+    `relocate_blank` moves a comment whose anchor is a blank diff line to the nearest
+    nonblank cited line (see posted_anchor). The poster turns it off when replies are on,
+    since reply handling ties a thread to its finding by the original anchor.
 
     `footer` is one code-rendered line (the review time and tokens) placed just above the
     run marker. Without it the body is byte for byte what it always was.
@@ -259,6 +263,8 @@ def build_review_payload(
         raise PostingError("diff: expected a valid captured Git patch") from None
     if any(finding.anchor not in anchors for finding in verdict.findings):
         raise PostingError("anchor: verdict findings must all belong to the captured diff")
+    if relocate_blank is not True and relocate_blank is not False:
+        raise PostingError("relocate_blank: expected a boolean")
     lines = diff_line_text(diff)
     degraded = _degraded(verdict)
     body = (
@@ -284,7 +290,7 @@ def build_review_payload(
     for finding in verdict.findings:
         fields = _evidence_fields(finding, escalated=escalated)
         text = "\n\n".join(fields)
-        target = posted_anchor(finding, lines)
+        target = posted_anchor(finding, lines) if relocate_blank else finding.anchor
         if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
             comments.append(ReviewComment(target, text))
         if escalated:
