@@ -62,7 +62,9 @@ tie). With no such line, as for any v1 finding, the anchor stays. Only the poste
 position moves: `verdict.json` and `findings.json` keep the original anchor, and
 the check for an identical comment already posted at this head uses the posted
 position. With `replies.enabled`, comments keep their original anchor even when it
-is blank, because reply handling ties a thread to its finding by that anchor.
+is blank, because reply handling ties a thread to its finding by that anchor. A
+posting journal saved by a version without relocation resumes with every comment on
+its finding's anchor, so it renders the payload it bound.
 Immediately before every permitted write, the poster
 rechecks that the PR is open and unmerged. A push or force push is allowed, but
 `commit_id` always stays at the captured SHA. An unreachable old commit or an

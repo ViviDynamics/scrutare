@@ -1,5 +1,6 @@
 """Inline comments land on the defect line, never on a blank line of the diff."""
 
+import json
 from hashlib import sha256
 
 import pytest
@@ -106,3 +107,30 @@ def test_relocate_blank_must_be_a_boolean(value):
 
     with pytest.raises(PostingError):
         payload(finding(2, citation(1, 4)), relocate_blank=value)
+
+
+def _run(tmp_path, comments=None):
+    if comments is not None:
+        (tmp_path / "posting.json").write_text("{}")
+        (tmp_path / "review-payload.json").write_text(json.dumps({"comments": [
+            {"path": "main.py", "line": line, "side": "RIGHT", "body": "x"}
+            for line in comments]}))
+    return tmp_path
+
+
+PLAIN = b"models: {default: {model: m}}\n"
+REPLIES = b"models: {default: {model: m}}\nstrategy: iterative\nreplies: {enabled: true}\n"
+
+
+@pytest.mark.parametrize("raw,comments,expected", [
+    (PLAIN, None, True),      # a fresh run relocates
+    (PLAIN, [2], False),      # a journal from before relocation keeps its bound anchors
+    (PLAIN, [1], True),       # a journal that already relocated keeps relocating
+    (REPLIES, None, False),   # reply threads keep original anchors
+])
+def test_poster_relocation_policy_follows_the_saved_journal(tmp_path, raw, comments, expected):
+    from scrutare.config import parse_config
+    from scrutare.poster.posting import _relocates
+
+    verdict = derive_verdict(dedupe_findings([finding(2, citation(1, 4))]), VerdictSettings())
+    assert _relocates(_run(tmp_path, comments), parse_config(raw), verdict) is expected
