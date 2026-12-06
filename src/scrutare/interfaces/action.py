@@ -33,13 +33,24 @@ class ReleaseRefError(ActionError):
     """The selected Action reference cannot identify an immutable release."""
 
 
-def scalar(value: object) -> str:
+class MissingConfigError(ActionError):
+    """The configuration file is absent from the pull request's base commit."""
+
+    def __init__(self, config: Path, base_sha: str) -> None:
+        super().__init__(
+            f"{config} is not on the base branch at {base_sha}; configuration is read "
+            "from the base commit, so it applies once it is merged"
+        )
+
+
+def scalar(value: object, name: str = "scalar") -> str:
+    # Messages name the field, never its value: a value can carry anything.
     if (
         not isinstance(value, str)
         or not value
         or any(unicodedata.category(char) == "Cc" for char in value)
     ):
-        raise ActionError("invalid scalar")
+        raise ActionError(f"invalid {name}")
     return value
 
 
@@ -50,29 +61,29 @@ def release_version(value: object) -> str:
     return value
 
 
-def repository(value: object) -> str:
-    text = scalar(value)
+def repository(value: object, name: str = "repository") -> str:
+    text = scalar(value, name)
     if REPOSITORY.fullmatch(text) is None or any(part in {".", ".."} for part in text.split("/")):
-        raise ActionError("invalid repository")
+        raise ActionError(f"invalid {name}")
     return text
 
 
-def relative_path(value: object) -> Path:
-    text = scalar(value)
+def relative_path(value: object, name: str = "relative path") -> Path:
+    text = scalar(value, name)
     if (
         text.startswith("/")
         or "\\" in text
         or any(part in {"", ".", ".."} for part in text.split("/"))
     ):
-        raise ActionError("invalid relative path")
+        raise ActionError(f"invalid {name}: a relative path without traversal is required")
     return Path(text)
 
 
-def absolute_path(value: object) -> Path:
-    text = scalar(value)
+def absolute_path(value: object, name: str = "runner path") -> Path:
+    text = scalar(value, name)
     path = Path(text)
     if not path.is_absolute() or ":" in text or "\\" in text or ".." in path.parts:
-        raise ActionError("invalid runner path")
+        raise ActionError(f"invalid {name}: an absolute runner path is required")
     return path
 
 
@@ -80,9 +91,9 @@ def checked_path(path: Path, *, regular: bool = False) -> Path:
     for component in [*reversed(path.parents), path]:
         mode = component.lstat().st_mode
         if stat.S_ISLNK(mode):
-            raise ActionError("symlink paths are refused")
+            raise ActionError(f"symlink paths are refused: {component}")
     if regular and not stat.S_ISREG(path.lstat().st_mode):
-        raise ActionError("a regular file is required")
+        raise ActionError(f"a regular file is required: {path}")
     return path
 
 
@@ -99,28 +110,33 @@ def nonfinite(_value: str) -> object:
     raise ActionError("nonfinite JSON number")
 
 
-def document(raw: bytes) -> dict[str, object]:
-    value: object = json.loads(raw, object_pairs_hook=unique_object, parse_constant=nonfinite)
+def document(raw: bytes, name: str) -> dict[str, object]:
+    try:
+        value: object = json.loads(raw, object_pairs_hook=unique_object, parse_constant=nonfinite)
+    except ActionError as error:
+        raise ActionError(f"{name}: {error}") from None
+    except (json.JSONDecodeError, UnicodeError) as error:
+        raise ActionError(f"{name} is not valid JSON: {error}") from None
     if not isinstance(value, dict):
-        raise ActionError("a JSON object is required")
+        raise ActionError(f"{name} must be a JSON object")
     return cast("dict[str, object]", value)
 
 
-def mapping(value: object) -> dict[str, object]:
+def mapping(value: object, name: str = "event object") -> dict[str, object]:
     if not isinstance(value, dict):
-        raise ActionError("invalid event object")
+        raise ActionError(f"invalid {name}")
     return cast("dict[str, object]", value)
 
 
-def positive_number(value: object) -> int:
+def positive_number(value: object, name: str = "PR number") -> int:
     if type(value) is not int or value <= 0:
-        raise ActionError("a positive PR number is required")
+        raise ActionError(f"a positive {name} is required")
     return value
 
 
 def emit(values: dict[str, str]) -> None:
     # Validate the entire record before writing any output lines.
-    text = "".join(f"{key}={scalar(value)}\n" for key, value in values.items())
+    text = "".join(f"{key}={scalar(value, f'output {key}')}\n" for key, value in values.items())
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(text)
 
@@ -128,25 +144,37 @@ def emit(values: dict[str, str]) -> None:
 def prepare() -> int:
     event_name = os.environ["GITHUB_EVENT_NAME"]
     if event_name not in {"pull_request", "pull_request_target"}:
-        raise ActionError("unsupported event")
-    event = document(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    if scalar(event.get("action")) not in {"opened", "reopened", "synchronize", "ready_for_review"}:
+        raise ActionError(
+            "unsupported GITHUB_EVENT_NAME: only pull_request and pull_request_target are reviewed"
+        )
+    event = document(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes(), "GITHUB_EVENT_PATH")
+    if scalar(event.get("action"), "event action") not in {
+        "opened",
+        "reopened",
+        "synchronize",
+        "ready_for_review",
+    }:
         raise ActionError("unsupported PR action")
-    pr = mapping(event.get("pull_request"))
+    pr = mapping(event.get("pull_request"), "event pull_request")
     number = positive_number(pr.get("number"))
     if positive_number(event.get("number")) != number:
         raise ActionError("inconsistent PR number")
-    repo = repository(os.environ["GITHUB_REPOSITORY"])
-    base = mapping(pr.get("base"))
-    if repository(mapping(base.get("repo")).get("full_name")) != repo:
-        raise ActionError("base repository does not match caller")
-    base_sha = scalar(base.get("sha"))
+    repo = repository(os.environ["GITHUB_REPOSITORY"], "GITHUB_REPOSITORY")
+    base = mapping(pr.get("base"), "event pull_request.base")
+    base_repo = mapping(base.get("repo"), "event pull_request.base.repo")
+    if repository(base_repo.get("full_name"), "base repository") != repo:
+        raise ActionError("base repository does not match GITHUB_REPOSITORY")
+    base_sha = scalar(base.get("sha"), "base SHA")
     if SHA.fullmatch(base_sha) is None:
         raise ActionError("invalid base SHA")
-    head_repo = repository(mapping(mapping(pr.get("head")).get("repo")).get("full_name"))
+    head = mapping(pr.get("head"), "event pull_request.head")
+    head_repo = repository(
+        mapping(head.get("repo"), "event pull_request.head.repo").get("full_name"),
+        "head repository",
+    )
     if event_name == "pull_request" and head_repo != repo:
         raise ActionError("fork pull_request requires pull_request_target")
-    config = relative_path(os.environ["SCRUTARE_ACTION_CONFIG"])
+    config = relative_path(os.environ["SCRUTARE_ACTION_CONFIG"], "config input")
     # Composite execution always supplies github.action_ref explicitly. The absent
     # setting supports direct local candidate proofs, never a branch-ref fallback.
     version = release_version(os.environ.get("SCRUTARE_ACTION_REF", LOCAL_VERSION))
@@ -154,12 +182,12 @@ def prepare() -> int:
         f"{IMAGE_REPOSITORY}:{version}"
     ):
         raise ActionError("runtime image must match the selected release")
-    run_id = scalar(os.environ["GITHUB_RUN_ID"])
-    attempt = scalar(os.environ["GITHUB_RUN_ATTEMPT"])
+    run_id = scalar(os.environ["GITHUB_RUN_ID"], "GITHUB_RUN_ID")
+    attempt = scalar(os.environ["GITHUB_RUN_ATTEMPT"], "GITHUB_RUN_ATTEMPT")
     if any(re.fullmatch(r"[1-9][0-9]*", value) is None for value in (run_id, attempt)):
-        raise ActionError("invalid runner identity")
-    workspace = checked_path(absolute_path(os.environ["GITHUB_WORKSPACE"]))
-    temporary = checked_path(absolute_path(os.environ["RUNNER_TEMP"]))
+        raise ActionError("invalid runner identity: GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT")
+    workspace = checked_path(absolute_path(os.environ["GITHUB_WORKSPACE"], "GITHUB_WORKSPACE"))
+    temporary = checked_path(absolute_path(os.environ["RUNNER_TEMP"], "RUNNER_TEMP"))
     root = Path(tempfile.mkdtemp(prefix="scrutare-action-", dir=temporary))
     checkout = Path(tempfile.mkdtemp(prefix="scrutare-action-checkout-", dir=workspace))
     evidence = root / "evidence"
@@ -276,39 +304,46 @@ def validate_success(
 
 def review() -> int:
     state_file = checked_path(
-        absolute_path(os.environ["SCRUTARE_ACTION_STATE_FILE"]),
+        absolute_path(os.environ["SCRUTARE_ACTION_STATE_FILE"], "SCRUTARE_ACTION_STATE_FILE"),
         regular=True,
     )
     root = state_file.parent
-    temporary = checked_path(absolute_path(os.environ["RUNNER_TEMP"]))
+    temporary = checked_path(absolute_path(os.environ["RUNNER_TEMP"], "RUNNER_TEMP"))
     if (
         state_file.name != "state.json"
         or root.parent != temporary
         or not root.name.startswith("scrutare-action-")
     ):
         raise ActionError("state must belong to this Action")
-    state = document(state_file.read_bytes())
+    state = document(state_file.read_bytes(), "Action state file")
     version = release_version(state.get("version"))
-    workspace = checked_path(absolute_path(state.get("workspace")))
-    if workspace != absolute_path(os.environ["GITHUB_WORKSPACE"]):
+    workspace = checked_path(absolute_path(state.get("workspace"), "state workspace"))
+    if workspace != absolute_path(os.environ["GITHUB_WORKSPACE"], "GITHUB_WORKSPACE"):
         raise ActionError("state belongs to another workspace")
-    checkout_relative = relative_path(state.get("checkout"))
+    checkout_relative = relative_path(state.get("checkout"), "state checkout")
     if len(checkout_relative.parts) != 1 or not checkout_relative.name.startswith(
         "scrutare-action-checkout-"
     ):
         raise ActionError("checkout must belong to this Action")
     checkout = checked_path(workspace / checkout_relative)
-    repo = repository(state.get("repository"))
-    if repo != repository(os.environ["GITHUB_REPOSITORY"]):
+    repo = repository(state.get("repository"), "state repository")
+    if repo != repository(os.environ["GITHUB_REPOSITORY"], "GITHUB_REPOSITORY"):
         raise ActionError("state belongs to another repository")
     number = positive_number(state.get("pr"))
+    config_relative = relative_path(state.get("config"), "config input")
+    base_sha = scalar(state.get("base_sha"), "state base SHA")
+    if SHA.fullmatch(base_sha) is None:
+        raise ActionError("invalid state base SHA")
     evidence = checked_path(root / "evidence")
     stdout_path = evidence / "cli-stdout.bin"
     stderr_path = evidence / "cli-stderr.bin"
     with stdout_path.open("xb") as stdout, stderr_path.open("xb") as stderr:
         os.chmod(stdout_path, 0o600)
         os.chmod(stderr_path, 0o600)
-        source = checked_path(checkout / relative_path(state.get("config")), regular=True)
+        if not os.path.lexists(checkout / config_relative):
+            # Config is read from the base commit, so a PR that adds it cannot use it yet.
+            raise MissingConfigError(config_relative, base_sha)
+        source = checked_path(checkout / config_relative, regular=True)
         # Copy bytes to a separate mount so Docker never sees the caller checkout.
         config = root / "config.yaml"
         with config.open("xb") as target:
@@ -375,8 +410,8 @@ def review() -> int:
     if code == HELD:
         # The configuration holds this draft (github.review_drafts: false). Nothing was
         # reviewed or posted, which is a successful execution with no verdict.
-        held = document(stdout_path.read_bytes())
-        head = scalar(held.get("head_sha"))
+        held = document(stdout_path.read_bytes(), "CLI held result")
+        head = scalar(held.get("head_sha"), "held head SHA")
         if (
             type(held.get("schema_version")) is not int
             or held["schema_version"] != 1
@@ -391,7 +426,7 @@ def review() -> int:
     if code != 0:
         return code if code > 0 else 128 - code
     raw = stdout_path.read_bytes()
-    result = document(raw)
+    result = document(raw, "CLI result")
     if (
         type(result.get("schema_version")) is not int
         or result["schema_version"] != 1
@@ -399,17 +434,17 @@ def review() -> int:
         or result.get("status") != "posted"
     ):
         raise ActionError("invalid successful result contract")
-    verdict = scalar(result.get("verdict"))
-    head = scalar(result.get("head_sha"))
+    verdict = scalar(result.get("verdict"), "result verdict")
+    head = scalar(result.get("head_sha"), "result head SHA")
     if verdict not in {"approve", "changes_requested", "escalated"} or SHA.fullmatch(head) is None:
         raise ActionError("invalid successful result scalars")
     validate_success(result, verdict, head, repo, number)
-    run_text = scalar(result.get("run_dir"))
+    run_text = scalar(result.get("run_dir"), "result run_dir")
     run_path = Path(run_text)
     if run_path.is_absolute():
-        run = absolute_path(run_text)
+        run = absolute_path(run_text, "result run_dir")
     else:
-        run = work / relative_path(run_text)
+        run = work / relative_path(run_text, "result run_dir")
     runs = work / ".scrutare" / "runs"
     if not run.is_relative_to(runs) or run == runs:
         raise ActionError("run path is outside this invocation")
@@ -435,10 +470,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return review()
     except KeyboardInterrupt:
         return 130
-    except ReleaseRefError as error:
+    except ActionError as error:
+        # Every ActionError names the input or file that failed and never echoes a value.
         print(f"scrutare action: {error}", file=sys.stderr)
         return 1
-    except (ActionError, OSError, KeyError, json.JSONDecodeError, UnicodeError):
+    except KeyError as error:
+        # Only os.environ lookups raise KeyError here; the key is a variable name.
+        print(f"scrutare action: required environment variable {error} is not set", file=sys.stderr)
+        return 1
+    except OSError as error:
+        # The adapter reads only runner paths it owns or was given; no credential is a path.
+        detail = error.strerror or type(error).__name__
+        where = f": {error.filename}" if error.filename else ""
+        print(f"scrutare action: {detail}{where}", file=sys.stderr)
+        return 1
+    except (json.JSONDecodeError, UnicodeError):
         print("scrutare action: invalid input or unavailable owned evidence", file=sys.stderr)
         return 1
 
