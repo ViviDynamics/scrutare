@@ -164,16 +164,20 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
     return "\n\n".join(parts)
 
 
-def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
+def _evidence_fields(finding: MergedFinding, *, escalated: bool,
+                     concurring: bool = False) -> list[str]:
+    # Only a concurring verdict adds the agreement lines, so an exact verdict renders the
+    # bytes it always did: a posting journal started by an earlier version still resumes.
     fields = [_field("Problem", finding.problem, neutralize_mentions=escalated)]
-    if len(finding.personas) > 1:
+    if concurring and len(finding.personas) > 1:
         # Agreement between independent personas is a confidence signal worth stating.
         fields.append(_field("Raised by", ", ".join(finding.personas),
                              neutralize_mentions=escalated))
     for source in finding.sources:
-        if escalated or " ".join(source.problem.split()) != " ".join(finding.problem.split()):
+        if escalated or concurring and (
+                " ".join(source.problem.split()) != " ".join(finding.problem.split())):
             fields.append(_field("Source problem", source.problem, neutralize_mentions=True))
-        if source.anchor != finding.anchor:
+        if concurring and source.anchor != finding.anchor:
             # A concurring source raised a few lines away keeps its own location visible.
             fields.append(f"Source line: {source.anchor.line} ({source.anchor.side})")
         fields.extend((
@@ -320,7 +324,8 @@ def build_review_payload(
     comments = []
     unresolved = []
     for finding in verdict.findings:
-        fields = _evidence_fields(finding, escalated=escalated)
+        fields = _evidence_fields(finding, escalated=escalated,
+                                  concurring=verdict.grouping == "concurring")
         text = "\n\n".join(fields)
         target = posted_anchor(finding, lines, base_paths) if relocate_blank else finding.anchor
         if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:

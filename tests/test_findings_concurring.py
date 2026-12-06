@@ -172,6 +172,17 @@ def test_merged_findings_count_once_and_the_comment_names_who_raised_it():
     assert "grouping" not in json.loads(derive_verdict(groups, VerdictSettings()).to_bytes())
 
 
+def test_an_exact_verdict_renders_the_bytes_it_always_did():
+    # A posting journal started by an earlier version binds those comment bytes.
+    groups = dedupe_findings([finding(1, "Wrong result", "senior-dev"),
+                              finding(1, "Wrong  result", "devops")])
+    verdict = derive_verdict(groups, VerdictSettings())
+    diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -0,0 +1,1 @@\n+one\n"
+    body = build_review_payload(verdict, diff, head_sha=SHA, strategy="panel",
+                                post_mode="review", run_id=RUN_ID).comments[0].body
+    assert "Raised by" not in body and "Source problem" not in body
+
+
 def test_replay_reproduces_a_concurring_verdict(tmp_path):
     from scrutare.replay import replay_run
 
