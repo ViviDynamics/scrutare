@@ -50,7 +50,11 @@ def test_modes_preserve_summary_and_comments_with_exact_events(categories, event
     comment = build(sources, post_mode="comment")
     assert review.event == event
     assert comment.event == "COMMENT"
-    assert review.body == comment.body
+    # A COMMENT is never recorded as an approval, so its summary does not claim one.
+    shown = ("no blocking findings (posted as a comment, not an approval)"
+             if verdict == "approve" else verdict)
+    assert comment.body == review.body.replace(
+        f"\nVerdict: {verdict}\n", f"\nVerdict: {shown}\n")
     assert review.comments == comment.comments
     assert "Strategy: panel" in review.body
     assert f"Verdict: {verdict}" in review.body
@@ -353,3 +357,50 @@ def test_nothing_reviewed_is_a_comment_and_never_an_approval():
 
         with pytest.raises(PostingError):
             build(**changes)
+
+
+def test_diff_only_review_says_so_in_the_summary():
+    plain = build([])
+    labelled = build([], diff_only=True)
+    assert "Review inputs" not in plain.body
+    assert labelled.body == plain.body.replace(
+        "\nFindings: 0\n", "\nFindings: 0\nReview inputs: diff only (repository context off)\n")
+    assert labelled.event == plain.event == "APPROVE"
+    comment = build([], diff_only=True, post_mode="comment")
+    assert ("Verdict: no blocking findings (posted as a comment, not an approval)\n"
+            in comment.body)
+    assert "Review inputs: diff only" in comment.body
+
+
+@pytest.mark.parametrize("value", [None, 1, "yes"])
+def test_diff_only_must_be_a_boolean(value):
+    from scrutare.poster import PostingError
+
+    with pytest.raises(PostingError):
+        build([], diff_only=value)
+
+
+def test_diff_only_line_reaches_escalation_summaries():
+    from scrutare.findings import Exhaustion
+    from scrutare.poster import build_review_payload
+
+    verdict = derive_verdict(dedupe_findings([finding()]), VerdictSettings(),
+                             exhaustion=Exhaustion("panel", 2, 2))
+    review = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                  post_mode="review", run_id=RUN_ID, diff_only=True)
+    assert review.body.startswith("Scrutare escalation\n")
+    assert f"\nReview inputs: diff only (repository context off)\nHead SHA: {SHA}\n" in (
+        review.body)
+    assert review.body.count("Review inputs: diff only") == 1
+
+
+def test_legacy_summary_strips_only_the_new_labels():
+    from scrutare.poster.payload import legacy_summary
+
+    labelled = build([], diff_only=True, post_mode="comment")
+    plain = legacy_summary(labelled)
+    assert "Review inputs" not in plain.body
+    assert "\nVerdict: approve\n" in plain.body
+    assert plain.body.replace("\nVerdict: approve\n", "\n") == labelled.body.replace(
+        "\nReview inputs: diff only (repository context off)\n", "\n").replace(
+        "\nVerdict: no blocking findings (posted as a comment, not an approval)\n", "\n")

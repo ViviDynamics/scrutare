@@ -23,6 +23,8 @@ from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+DIFF_ONLY = "Review inputs: diff only (repository context off)\n"
+COMMENT_APPROVE = "no blocking findings (posted as a comment, not an approval)"
 
 
 @dataclass(frozen=True)
@@ -236,7 +238,7 @@ def build_review_payload(
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
     existing_threads: frozenset[tuple[Anchor, str]] = frozenset(), relocate_blank: bool = True,
     footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
-    reviewed_nothing: bool = False,
+    reviewed_nothing: bool = False, diff_only: bool = False,
 ) -> ReviewPayload:
     """Render the supplied code verdict and every source without external work.
 
@@ -244,6 +246,11 @@ def build_review_payload(
     grouped by reason, and without any the body is unchanged. `reviewed_nothing` says the
     filters left no file at all: the review is then a COMMENT that says so, never an
     approval, since nothing was read.
+
+    `diff_only` says reviewers saw the selected diff without repository context; the
+    summary then says so, since a clean diff-only pass checked less than one with context.
+    A verdict of approve posted as a COMMENT is labelled as no blocking findings, never as
+    an approval, because GitHub does not record it as one.
 
     `existing_threads` names inline comments Scrutare already posted at this head, by
     anchor and body SHA-256. A finding whose comment would be byte-identical is counted
@@ -280,14 +287,19 @@ def build_review_payload(
     base_paths = {section.file: section.old_path for section in parse_diff_sections(diff)
                   if section.old_path is not None and section.old_path != section.file}
     degraded = _degraded(verdict)
-    body = (
-        f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {verdict.verdict}\n"
-        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n"
-        f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
-    )
+    if diff_only is not True and diff_only is not False:
+        raise PostingError("diff_only: expected a boolean")
     escalated = verdict.verdict == "escalated"
     event: ReviewEvent = "COMMENT" if escalated or post_mode == "comment" else (
         "APPROVE" if verdict.verdict == "approve" else "REQUEST_CHANGES"
+    )
+    shown: str = verdict.verdict
+    if event == "COMMENT" and shown == "approve":
+        shown = COMMENT_APPROVE
+    body = (
+        f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {shown}\n"
+        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n"
+        f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
     )
     if reviewed_nothing is not False and (
             reviewed_nothing is not True or not excluded or verdict.findings
@@ -353,6 +365,9 @@ def build_review_payload(
                 "review is incomplete and needs a person.\n\n"
                 + ("\n\n".join(unresolved) or "No findings survived the last complete stage.")
                 + f"\n\n<!-- scrutare-run:{run_id} -->")
+    if diff_only and not reviewed_nothing:
+        # Every summary template, escalations included, has one header Head SHA line.
+        body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{DIFF_ONLY}Head SHA: {head_sha}\n", 1)
     if excluded:
         marker = f"<!-- scrutare-run:{run_id} -->"
         body = body[:-len(marker)] + f"{excluded_summary(excluded)}\n\n{marker}"
@@ -363,3 +378,14 @@ def build_review_payload(
         marker = f"<!-- scrutare-run:{run_id} -->"
         body = body[:-len(marker)] + f"{footer}\n\n{marker}"
     return ReviewPayload(head_sha, body, event, tuple(comments))
+
+
+def legacy_summary(payload: ReviewPayload) -> ReviewPayload:
+    """The same payload as rendered before the diff-only and comment-approval labels.
+
+    A posting journal started by an earlier version binds those bytes, so a resumed run
+    accepts them instead of stranding the delivery.
+    """
+    body = payload.body.replace(f"\n{DIFF_ONLY}", "\n", 1).replace(
+        f"\nVerdict: {COMMENT_APPROVE}\n", "\nVerdict: approve\n", 1)
+    return ReviewPayload(payload.head_sha, body, payload.event, payload.comments)
