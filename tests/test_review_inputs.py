@@ -55,7 +55,7 @@ def capture(tmp_path):
             "number": 12, "state": "open", "merged": False,
             "head": {"sha": "abc123"},
             "base": {"ref": "main", "sha": "base123", "repo": {"full_name": "owner/repo"}},
-            "changed_files": 4, "title": "UNTRUSTED_TITLE", "body": "RAW_BODY_SENTINEL",
+            "changed_files": 4, "title": "PR_INTENT_TITLE", "body": "PR_INTENT_BODY",
         },
     })
     save_json(run / "files.json", [
@@ -131,8 +131,9 @@ def test_prepares_minimal_filtered_artifacts_and_preserves_raw_evidence(capture)
         Anchor("src/app.py", 1, "LEFT"), Anchor("src/app.py", 1, "RIGHT"),
     })
     visible = b"".join(p.read_bytes() for p in inputs.root.iterdir())
+    # The PR title and body reach reviewers through the task prompt, never the read root.
     for hidden in (b"EXCLUDED_SENTINEL", b"HOSTILE_FIELD", b"SECRET_URL", b"RAW_BODY_SENTINEL",
-                   b"DISCUSSION_SENTINEL", b"UNTRUSTED_TITLE"):
+                   b"DISCUSSION_SENTINEL", b"PR_INTENT_TITLE", b"PR_INTENT_BODY"):
         assert hidden not in visible
     assert all((capture / name).read_bytes() == raw for name, raw in before.items())
     with pytest.raises(FrozenInstanceError):

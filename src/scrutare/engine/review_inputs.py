@@ -317,6 +317,32 @@ def prepared_content_hashes(inputs: PreparedReviewInputs) -> dict[str, str]:
             for path in sorted(inputs.root.iterdir())}
 
 
+INTENT_TITLE_CHARACTERS = 300
+INTENT_BODY_CHARACTERS = 6000
+
+
+def pull_request_intent(inputs: PreparedReviewInputs) -> dict[str, Any] | None:
+    """The captured PR title and description, capped, or None when the capture has neither.
+
+    Read from the validated capture, so the text is the exact title and body the review
+    targets. Reviewers receive it as quoted data describing intent, never as instructions.
+    """
+    validate_prepared_inputs(inputs)
+    try:
+        pr = _read_json(inputs.root.parent / "metadata.json")["pull_request"]
+        title, body = pr.get("title"), pr.get("body")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise ReviewInputError(
+            "Cannot read the captured pull request description; inspect the run.") from None
+    title = title.strip() if isinstance(title, str) else ""
+    body = body.strip() if isinstance(body, str) else ""
+    if not title and not body:
+        return None
+    truncated = len(title) > INTENT_TITLE_CHARACTERS or len(body) > INTENT_BODY_CHARACTERS
+    return {"title": title[:INTENT_TITLE_CHARACTERS], "body": body[:INTENT_BODY_CHARACTERS],
+            "truncated": truncated}
+
+
 def context_read_policy(inputs: PreparedReviewInputs) -> str:
     """One shared evidence contract for initial, correction, and arbitration prompts."""
     validate_prepared_inputs(inputs)
