@@ -147,6 +147,12 @@ def test_action_accepts_a_partial_review_only_with_its_coverage_record():
     assert "coverage" not in str(error.value)
     # An empty record, or one on an approval or a complete panel, is inconsistent.
     for bad, verdict in (({"incomplete_coverage": {"personas": []}}, "escalated"),
+                         ({"incomplete_coverage": {"personas": [None]}}, "escalated"),
+                         ({"incomplete_coverage": {"personas": [
+                             {"persona": "devops", "status": "", "reason": "x"}]}},
+                          "escalated"),
+                         ({"incomplete_coverage": {"personas": coverage["personas"] * 2}},
+                          "escalated"),
                          ({"incomplete_coverage": coverage, "rule": "no_blocking_findings"},
                           "approve"),
                          ({"incomplete_coverage": coverage, "panel_status": "complete"},
