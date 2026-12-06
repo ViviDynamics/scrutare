@@ -15,6 +15,8 @@ from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+DIFF_ONLY = "Review inputs: diff only (repository context off)\n"
+COMMENT_APPROVE = "no blocking findings (posted as a comment, not an approval)"
 
 
 @dataclass(frozen=True)
@@ -244,11 +246,10 @@ def build_review_payload(
     )
     shown: str = verdict.verdict
     if event == "COMMENT" and shown == "approve":
-        shown = "no blocking findings (posted as a comment, not an approval)"
-    scope = "Review inputs: diff only (repository context off)\n" if diff_only else ""
+        shown = COMMENT_APPROVE
     body = (
         f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {shown}\n"
-        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n{scope}"
+        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n"
         f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
     )
     if reviewed_nothing is not False and (
@@ -314,6 +315,9 @@ def build_review_payload(
                 "review is incomplete and needs a person.\n\n"
                 + ("\n\n".join(unresolved) or "No findings survived the last complete stage.")
                 + f"\n\n<!-- scrutare-run:{run_id} -->")
+    if diff_only and not reviewed_nothing:
+        # Every summary template, escalations included, has one header Head SHA line.
+        body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{DIFF_ONLY}Head SHA: {head_sha}\n", 1)
     if excluded:
         marker = f"<!-- scrutare-run:{run_id} -->"
         body = body[:-len(marker)] + f"{excluded_summary(excluded)}\n\n{marker}"
@@ -324,3 +328,14 @@ def build_review_payload(
         marker = f"<!-- scrutare-run:{run_id} -->"
         body = body[:-len(marker)] + f"{footer}\n\n{marker}"
     return ReviewPayload(head_sha, body, event, tuple(comments))
+
+
+def legacy_summary(payload: ReviewPayload) -> ReviewPayload:
+    """The same payload as rendered before the diff-only and comment-approval labels.
+
+    A posting journal started by an earlier version binds those bytes, so a resumed run
+    accepts them instead of stranding the delivery.
+    """
+    body = payload.body.replace(f"\n{DIFF_ONLY}", "\n", 1).replace(
+        f"\nVerdict: {COMMENT_APPROVE}\n", "\nVerdict: approve\n", 1)
+    return ReviewPayload(payload.head_sha, body, payload.event, payload.comments)

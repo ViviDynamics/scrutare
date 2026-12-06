@@ -31,7 +31,7 @@ from scrutare.poster.errors import (
     PostingUncertain,
 )
 from scrutare.poster.journal import atomic_write, canonical, read_json, run_lock
-from scrutare.poster.payload import ReviewPayload, build_review_payload
+from scrutare.poster.payload import ReviewPayload, build_review_payload, legacy_summary
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 _UNCERTAIN = "Review delivery is uncertain; reconcile the saved run before posting again."
@@ -345,6 +345,14 @@ def _post_review_locked(
                                    footer=_timing_footer(run_dir, config), excluded=excluded,
                                    reviewed_nothing=bool(excluded) and not reviewed,
                                    diff_only=not config.context.enabled)
+    if existing:
+        try:
+            saved_payload = (run_dir / "review-payload.json").read_bytes()
+        except OSError:
+            saved_payload = b""
+        legacy = legacy_summary(payload)
+        if saved_payload != payload.to_bytes() and saved_payload == legacy.to_bytes():
+            payload = legacy  # Started before the summary labels; resume the bound bytes.
     intent = {"schema_version": 1, "repository": f"{ref.owner}/{ref.repo}",
               "pr_number": ref.number, "head_sha": head, "event": payload.event,
               "run_id": run_id, "payload_sha256": _hash(payload.to_bytes()),

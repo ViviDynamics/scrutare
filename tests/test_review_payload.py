@@ -378,3 +378,29 @@ def test_diff_only_must_be_a_boolean(value):
 
     with pytest.raises(PostingError):
         build([], diff_only=value)
+
+
+def test_diff_only_line_reaches_escalation_summaries():
+    from scrutare.findings import Exhaustion
+    from scrutare.poster import build_review_payload
+
+    verdict = derive_verdict(dedupe_findings([finding()]), VerdictSettings(),
+                             exhaustion=Exhaustion("panel", 2, 2))
+    review = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                  post_mode="review", run_id=RUN_ID, diff_only=True)
+    assert review.body.startswith("Scrutare escalation\n")
+    assert f"\nReview inputs: diff only (repository context off)\nHead SHA: {SHA}\n" in (
+        review.body)
+    assert review.body.count("Review inputs: diff only") == 1
+
+
+def test_legacy_summary_strips_only_the_new_labels():
+    from scrutare.poster.payload import legacy_summary
+
+    labelled = build([], diff_only=True, post_mode="comment")
+    plain = legacy_summary(labelled)
+    assert "Review inputs" not in plain.body
+    assert "\nVerdict: approve\n" in plain.body
+    assert plain.body.replace("\nVerdict: approve\n", "\n") == labelled.body.replace(
+        "\nReview inputs: diff only (repository context off)\n", "\n").replace(
+        "\nVerdict: no blocking findings (posted as a comment, not an approval)\n", "\n")

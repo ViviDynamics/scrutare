@@ -49,10 +49,11 @@ The summary names the strategy, verdict, deciding rule, finding count, complete
 captured SHA and an opaque run marker. A COMMENT carrying an `approve` verdict shows
 `Verdict: no blocking findings (posted as a comment, not an approval)`, because
 GitHub does not record it as an approval; `verdict.json` still says `approve`.
-When `context.enabled` is off, the summary adds
-`Review inputs: diff only (repository context off)` after the finding count, so a
+When `context.enabled` is off, every summary, escalations included, adds
+`Review inputs: diff only (repository context off)` just above the head SHA, so a
 clean pass that saw only the diff is not mistaken for one that could trace callers
-and read whole files. When path filters left changed files out,
+and read whole files. A posting journal started by an earlier version, whose saved
+payload lacks these two labels, resumes with its saved payload. When path filters left changed files out,
 it lists them above the marker, grouped by reason; when they left nothing, the
 summary says nothing was reviewed and is never an approval
 ([path filters](path-filters.md#what-the-review-summary-says)). A run with a

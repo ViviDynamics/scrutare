@@ -776,3 +776,41 @@ def test_confirmation_persistence_failure_retains_validated_receipt(captured, mo
     assert error.value.confirmed_review == client.receipt
     assert "SECRET" not in str(error.value)
     assert json.loads((run / "posting.json").read_bytes())["status"] == "sending"
+
+
+def test_journal_started_before_summary_labels_resumes_with_its_bound_payload(captured):
+    from scrutare.poster.payload import ReviewPayload
+
+    run, verdict = captured
+    client = FakePoster([PostingRejected("Cannot launch", unsent=True)])
+    with pytest.raises(PostingRejected):
+        post(run, verdict, client=client)
+    current = (run / "review-payload.json").read_bytes()
+    document = json.loads(current)
+    assert "\nReview inputs: diff only (repository context off)\n" in document["body"]
+    # Rewrite the run as an earlier version left it: no diff-only line in the bound payload.
+    legacy = ReviewPayload(
+        document["commit_id"],
+        document["body"].replace("\nReview inputs: diff only (repository context off)\n", "\n"),
+        document["event"], client.creates[0].comments)
+    (run / "review-payload.json").write_bytes(legacy.to_bytes())
+    journal = json.loads((run / "posting.json").read_bytes())
+    old, new = hashlib.sha256(current).hexdigest(), hashlib.sha256(legacy.to_bytes()).hexdigest()
+    assert journal["payload_sha256"] == old
+    journal["payload_sha256"] = new
+    (run / "posting.json").write_text(json.dumps(journal))
+    assert post(run, verdict, client=client).review_id == 42
+    assert client.creates[-1] == legacy
+
+
+def test_unrelated_saved_payload_change_still_rejects(captured):
+    run, verdict = captured
+    client = FakePoster([PostingRejected("Cannot launch", unsent=True)])
+    with pytest.raises(PostingRejected):
+        post(run, verdict, client=client)
+    document = json.loads((run / "review-payload.json").read_bytes())
+    document["body"] = document["body"].replace("Findings: 1", "Findings: 9")
+    (run / "review-payload.json").write_text(json.dumps(document))
+    with pytest.raises(PostingError):
+        post(run, verdict, client=client)
+    assert len(client.creates) == 1
