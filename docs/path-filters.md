@@ -71,13 +71,18 @@ to review, as before.
   the documentation reviewed in `files` like any other file.
 - An explicit `exclude` list replaces the defaults exactly as before and turns
   this off; set `review_docs_with_code: true` beside it to review the files
-  `docs/**` and `*.md` alone exclude when code changed. `false` leaves
-  documentation out whatever else changed.
+  `docs/**` and `*.md` alone exclude when code changed. `false` turns off only
+  this exception: a doc your `exclude` list matches then stays out whatever
+  else changed, and a doc it does not match (any doc under `exclude: []`, say)
+  is reviewed as before.
 - A record without the field (any run before this release, or an explicit
   `exclude`) reads as `false`. A default configuration's record now carries the
   field, so an iterative history begun under the previous default is refused
   once as a configuration change, until it is cleared
-  ([iterative review](iterative-review.md)).
+  ([iterative review](iterative-review.md)). For the same reason, as with any
+  change to a default, preparing review inputs again for a run captured by an
+  earlier release with default path settings refuses its configuration
+  snapshots.
 
 ## Keep the defaults and add to them
 
