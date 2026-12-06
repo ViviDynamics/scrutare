@@ -14,7 +14,7 @@ from scrutare.poster import PostingError, build_review_payload
 
 RAW = b"models: {default: {model: test-model}}\n"
 OFF = RAW + b"github: {timing_footer: false}\n"
-LINE = "Review time: 12 min 5 s, 1 session, 100 tokens (40 output)"
+LINE = "Review wall time: 12 min 5 s, 1 session (11 min 40 s summed), 100 tokens (40 output)"
 
 
 def captured(tmp_path, raw=RAW, *, timed=True):
@@ -39,7 +39,7 @@ def test_the_summary_carries_one_timing_line_above_the_marker(tmp_path):
     post(run, verdict, client=client)
     body = client.creates[0].body
     assert f"Head SHA: {SHA}\n\n{LINE}\n\n<!-- scrutare-run:" in body
-    assert body.count("Review time:") == 1
+    assert body.count("Review wall time:") == 1
     # A resumed post renders the same bytes from the same record.
     assert post(run, verdict, client=client).body == body and len(client.creates) == 1
 
@@ -53,8 +53,8 @@ def test_turning_the_line_off_posts_the_summary_as_before(tmp_path):
         client = FakePoster()
         post(run, verdict, client=client)
         bodies.append(client.creates[0].body)
-    assert "Review time:" in bodies[0]
-    assert "Review time:" not in bodies[1] and "Review time:" not in bodies[2]
+    assert "Review wall time:" in bodies[0]
+    assert "Review wall time:" not in bodies[1] and "Review wall time:" not in bodies[2]
     marker = lambda body: body.rsplit("<!-- scrutare-run:", 1)[0]  # noqa: E731
     assert marker(bodies[1]) == marker(bodies[2]) == marker(bodies[0]).replace(
         f"{LINE}\n\n", "")

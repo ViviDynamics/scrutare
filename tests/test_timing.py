@@ -400,23 +400,48 @@ def test_a_malformed_session_record_fails_the_review_record(capture, tmp_path):
     (4.4, "4 s"), (59.6, "1 min 0 s"), (725, "12 min 5 s"), (7322, "2 h 2 min")])
 def test_footer_line(seconds, text):
     document = review_timing(seconds, [session(wall_seconds=min(seconds, 1.0))])
-    assert footer_line(document) == f"Review time: {text}, 1 session, 100 tokens (40 output)"
-    two = review_timing(seconds, [session(wall_seconds=1.0)] * 2)
-    assert footer_line(two).endswith(", 2 sessions, 200 tokens (80 output)")
+    assert footer_line(document) == (
+        f"Review wall time: {text}, 1 session (1 s summed), 100 tokens (40 output)")
+    two = review_timing(seconds, [session(wall_seconds=min(seconds, 1.0))] * 2)
+    assert footer_line(two).endswith(", 2 sessions (2 s summed), 200 tokens (80 output)")
+    # Parallel sessions: the review's wall time is shorter than their summed time.
+    parallel = review_timing(27.0, [session(wall_seconds=15.5)] * 4)
+    assert footer_line(parallel).startswith("Review wall time: 27 s, 4 sessions (1 min 2 s summed)")
 
 
-@pytest.mark.parametrize("block,suffix", [
-    (REPORTED, ", first token 2.1 s, 17.3 output tokens per second"),
-    # Only one of the two was measured, so the line reports neither.
-    (UNSTREAMED, ""), (UNTIMED, ""),
+@pytest.mark.parametrize("block,detail,suffix", [
+    # End to end: 52 output tokens over 7.5 s of request time, not over 3.0 s of generation.
+    (REPORTED, ", 2 requests", ", 6.9 output tokens per second per request"),
+    (UNSTREAMED, ", 1 request", ""), (UNTIMED, "", ""),
     ({**UNTIMED, "requests": 1, "timed": 1, "headers_seconds": 0.0, "total_seconds": 0.0,
       "first_tokens": 1, "first_token_seconds": 0.0, "generation_seconds": 0.0,
-      "generation_output_tokens": 0}, ""),
+      "generation_output_tokens": 0}, ", 1 request", ""),
 ])
-def test_the_footer_adds_both_measured_values_or_neither(block, suffix):
+def test_the_footer_labels_wall_time_and_rates_whole_requests(block, detail, suffix):
     document = review_timing(725, [session(requests=RequestTiming.from_dict(block))])
     line = footer_line(document)
-    assert line == f"Review time: 12 min 5 s, 1 session, 100 tokens (40 output){suffix}"
+    assert line == (f"Review wall time: 12 min 5 s, 1 session (12 s summed{detail}), "
+                    f"100 tokens (40 output){suffix}")
+    assert "first token" not in line
     assert re.fullmatch(r"[A-Za-z0-9 ,.():]+", line)
     assert footer_line(review_timing(725, [session()], schema_version=1)) == (
-        "Review time: 12 min 5 s, 1 session, 100 tokens (40 output)")
+        "Review wall time: 12 min 5 s, 1 session (12 s summed), 100 tokens (40 output)")
+
+
+def test_a_buffered_response_does_not_inflate_the_footer_rate():
+    # A buffered reply arrives at once: almost no time after its first visible token.
+    buffered = RequestTiming(requests=8, timed=8, headers_seconds=58.0, total_seconds=59.0,
+                             first_tokens=8, first_token_seconds=58.0,
+                             generation_seconds=0.892, generation_output_tokens=2196)
+    sessions = [session(wall_seconds=15.5, requests=buffered)]
+    document = review_timing(27.0, sessions)
+    assert document["decode_tokens_per_second"] == 2461.883  # the record keeps nare's value
+    line = footer_line(document)
+    assert line.endswith(", 37.2 output tokens per second per request")
+    assert "2461" not in line and "8 requests" in line
+
+
+def test_an_unstreamed_request_suppresses_the_footer_rate():
+    mixed = RequestTiming.from_dict(REPORTED) + RequestTiming.from_dict(UNSTREAMED)
+    line = footer_line(review_timing(725, [session(requests=mixed)]))
+    assert line.endswith("(12 s summed, 3 requests), 100 tokens (40 output)")

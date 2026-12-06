@@ -157,7 +157,8 @@ def test_installed_mcp_matches_cli_real_sessions(tmp_path, installed, wheel_cli)
             assert data["timing"].pop(field) >= 0
         for rail in data["timing"]["rails"]:
             assert rail.pop("session_wall_seconds") >= 0
-        text = re.sub(r"Review time: [0-9a-z ]+,", "Review time: T,", json.dumps(data))
+        text = re.sub(r"Review wall time: [0-9a-z ]+, ([0-9]+ sessions?) \([0-9a-z ]+ summed",
+                      r"Review wall time: T, \1 (T summed", json.dumps(data))
         outputs.append(json.loads(text.replace(marker, "RUN_ID")))
         runs.append(run)
     assert outputs[0] == outputs[1]

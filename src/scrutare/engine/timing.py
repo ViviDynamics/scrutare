@@ -352,17 +352,39 @@ def _duration(seconds: float) -> str:
     return (f"{hours} h {minutes} min" if hours else f"{minutes} min {secs} s")
 
 
-def footer_line(document: dict[str, Any]) -> str:
-    """One compact summary line: review time, sessions and tokens.
+def end_to_end_tokens_per_second(requests: RequestTiming | None) -> float | None:
+    """Output tokens over whole request time, or null when that would mislead.
 
-    Time to first token and decode rate are added only when both were measured, so a line
-    never reports one without the other.
+    The record's `decode_tokens_per_second` divides by the time after the first visible
+    token, which for a buffered response is close to zero, so it is not shown. This divides
+    by nare's full request time instead, and only when every request was timed and streamed:
+    an unstreamed request adds seconds but no counted tokens.
+    """
+    if (requests is None or not requests.requests or requests.timed != requests.requests
+            or requests.first_tokens != requests.timed or not requests.total_seconds
+            or not requests.generation_output_tokens):
+        return None
+    return requests.generation_output_tokens / requests.total_seconds
+
+
+def footer_line(document: dict[str, Any]) -> str:
+    """One compact summary line: wall time, summed session time, requests and tokens.
+
+    Wall time is the review's own clock; parallel sessions make it shorter than their summed
+    time, so both are labeled. Time to first token is left out: nare reports only its sum
+    over every request, so trivial tool-call turns dilute the review turns, and for a
+    buffered response it equals the headers time. The rate is end to end, per request.
     """
     sessions = document["sessions"]
-    line = (f"Review time: {_duration(document['wall_seconds'])}, {sessions} "
-            f"session{'' if sessions == 1 else 's'}, {document['tokens']} tokens "
+    block = document.get("requests")
+    requests = None if block is None else RequestTiming.from_dict(block)
+    detail = f"{_duration(document['session_wall_seconds'])} summed"
+    if requests is not None and requests.requests:
+        detail += f", {requests.requests} request{'' if requests.requests == 1 else 's'}"
+    line = (f"Review wall time: {_duration(document['wall_seconds'])}, {sessions} "
+            f"session{'' if sessions == 1 else 's'} ({detail}), {document['tokens']} tokens "
             f"({document['output_tokens']} output)")
-    first, rate = document.get("first_token_seconds"), document.get("decode_tokens_per_second")
-    if isinstance(first, (int, float)) and isinstance(rate, (int, float)):
-        line += f", first token {first:.1f} s, {rate:.1f} output tokens per second"
+    rate = end_to_end_tokens_per_second(requests)
+    if rate is not None:
+        line += f", {rate:.1f} output tokens per second per request"
     return line
