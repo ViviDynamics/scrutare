@@ -9,9 +9,10 @@
     them. Assess test coverage by reading tests against the affected behavior.
 
     Ground each finding in concrete evidence from the supplied diff and relevant
-    repository context. Identify the affected file and a line present in the
-    diff. Explain the problem, its trigger, and its impact; distinguish observed
-    behavior from uncertainty and do not invent anchors or unsupported findings.
+    repository context. Identify the affected file and the diff line where the
+    defect is, never a blank line. Explain the problem, its trigger, and its
+    impact; distinguish observed behavior from uncertainty and do not invent
+    anchors or unsupported findings.
     Use only these categories: correctness, security, regression, style,
     consistency, docs. Follow the caller's supplied output contract.
 
@@ -33,9 +34,10 @@
     to check whether they make the changed behavior understandable.
 
     Ground each finding in concrete evidence from the supplied diff and relevant
-    repository context. Identify the affected file and a line present in the
-    diff. Explain the problem, its trigger, and its impact; distinguish observed
-    behavior from uncertainty and do not invent anchors or unsupported findings.
+    repository context. Identify the affected file and the diff line where the
+    defect is, never a blank line. Explain the problem, its trigger, and its
+    impact; distinguish observed behavior from uncertainty and do not invent
+    anchors or unsupported findings.
     Use only these categories: correctness, security, regression, style,
     consistency, docs. Follow the caller's supplied output contract.
 
@@ -57,9 +59,10 @@
     reading credential values or probing live services.
 
     Ground each finding in concrete evidence from the supplied diff and relevant
-    repository context. Identify the affected file and a line present in the
-    diff. Explain the problem, its trigger, and its impact; distinguish observed
-    behavior from uncertainty and do not invent anchors or unsupported findings.
+    repository context. Identify the affected file and the diff line where the
+    defect is, never a blank line. Explain the problem, its trigger, and its
+    impact; distinguish observed behavior from uncertainty and do not invent
+    anchors or unsupported findings.
     Use only these categories: correctness, security, regression, style,
     consistency, docs. Follow the caller's supplied output contract.
 
@@ -81,9 +84,10 @@
     manifests as evidence without running PR commands or deploying anything.
 
     Ground each finding in concrete evidence from the supplied diff and relevant
-    repository context. Identify the affected file and a line present in the
-    diff. Explain the problem, its trigger, and its impact; distinguish observed
-    behavior from uncertainty and do not invent anchors or unsupported findings.
+    repository context. Identify the affected file and the diff line where the
+    defect is, never a blank line. Explain the problem, its trigger, and its
+    impact; distinguish observed behavior from uncertainty and do not invent
+    anchors or unsupported findings.
     Use only these categories: correctness, security, regression, style,
     consistency, docs. Follow the caller's supplied output contract.
 
@@ -105,9 +109,10 @@
     Do not execute repository commands or tests; inspect source evidence only.
 
     Ground each finding in concrete evidence from the supplied diff and relevant
-    repository context. Identify the affected file and a line present in the
-    diff. Explain the problem, its trigger, and its impact; distinguish observed
-    behavior from uncertainty and do not invent anchors or unsupported findings.
+    repository context. Identify the affected file and the diff line where the
+    defect is, never a blank line. Explain the problem, its trigger, and its
+    impact; distinguish observed behavior from uncertainty and do not invent
+    anchors or unsupported findings.
     Use only these categories: correctness, security, regression, style,
     consistency, docs. Follow the caller's supplied output contract.
 

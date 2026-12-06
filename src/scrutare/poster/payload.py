@@ -11,6 +11,7 @@ from typing import Any, Literal
 from scrutare.config import PostMode, Strategy
 from scrutare.engine.paths import ExcludedFile
 from scrutare.findings import Anchor, FindingError, MergedFinding, Verdict, parse_diff
+from scrutare.findings.anchors import diff_line_text
 from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
@@ -179,6 +180,34 @@ def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
     return fields
 
 
+def posted_anchor(finding: MergedFinding, lines: dict[Anchor, str]) -> Anchor:
+    """Where the inline comment goes: the finding's anchor, unless that line is blank.
+
+    A blank or whitespace-only anchor moves to the nearest nonblank diff line on the same
+    side inside a captured citation range that contains it, preferring the later line on a
+    tie (a blank line usually precedes the code it introduces). Without such a line the
+    anchor stays as it is. The verdict and findings artifacts keep the original anchor.
+    """
+    anchor = finding.anchor
+    if lines.get(anchor, "x").strip():
+        return anchor
+    side = "head" if anchor.side == "RIGHT" else "base"
+    candidates: set[int] = set()
+    for source in finding.sources:
+        if source.evidence is None:
+            continue
+        for citation in source.evidence.citations:
+            if (citation.side == side and citation.path == anchor.file
+                    and citation.start_line <= anchor.line <= citation.end_line):
+                candidates.update(range(citation.start_line, citation.end_line + 1))
+    nonblank = [line for line in candidates
+                if lines.get(Anchor(anchor.file, line, anchor.side), "").strip()]
+    if not nonblank:
+        return anchor
+    best = min(nonblank, key=lambda line: (abs(line - anchor.line), line < anchor.line))
+    return Anchor(anchor.file, best, anchor.side)
+
+
 def _degraded(verdict: Verdict) -> str:
     """Code-derived lines naming a phase overrun fallback; empty for an ordinary verdict."""
     record = verdict.degradation
@@ -230,6 +259,7 @@ def build_review_payload(
         raise PostingError("diff: expected a valid captured Git patch") from None
     if any(finding.anchor not in anchors for finding in verdict.findings):
         raise PostingError("anchor: verdict findings must all belong to the captured diff")
+    lines = diff_line_text(diff)
     degraded = _degraded(verdict)
     body = (
         f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {verdict.verdict}\n"
@@ -254,12 +284,13 @@ def build_review_payload(
     for finding in verdict.findings:
         fields = _evidence_fields(finding, escalated=escalated)
         text = "\n\n".join(fields)
-        if (finding.anchor, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
-            comments.append(ReviewComment(finding.anchor, text))
+        target = posted_anchor(finding, lines)
+        if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
+            comments.append(ReviewComment(target, text))
         if escalated:
             anchor = (
-                _field("File", finding.anchor.file, neutralize_mentions=True)
-                + f"\n\nLine: {finding.anchor.line}\nSide: {finding.anchor.side}"
+                _field("File", target.file, neutralize_mentions=True)
+                + f"\n\nLine: {target.line}\nSide: {target.side}"
             )
             unresolved.append("\n\n".join([anchor, *fields]))
     if verdict.exhaustion is not None:
