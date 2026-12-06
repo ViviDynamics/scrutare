@@ -207,14 +207,14 @@ def build_review_payload(
     filters left no file at all: the review is then a COMMENT that says so, never an
     approval, since nothing was read.
 
-    `existing_threads` names inline comments Scrutare already posted at this head, by
-    anchor and body SHA-256. A finding whose comment would be byte-identical is counted
-    in the summary but not posted as a second thread.
-
     `diff_only` says reviewers saw the selected diff without repository context; the
     summary then says so, since a clean diff-only pass checked less than one with context.
     A verdict of approve posted as a COMMENT is labelled as no blocking findings, never as
     an approval, because GitHub does not record it as one.
+
+    `existing_threads` names inline comments Scrutare already posted at this head, by
+    anchor and body SHA-256. A finding whose comment would be byte-identical is counted
+    in the summary but not posted as a second thread.
 
     `footer` is one code-rendered line (the review time and tokens) placed just above the
     run marker. Without it the body is byte for byte what it always was.
