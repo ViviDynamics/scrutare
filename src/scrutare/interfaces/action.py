@@ -252,7 +252,7 @@ def validate_success(
     coverage_record = result.get("incomplete_coverage")
     named = (coverage_record.get("personas") if isinstance(coverage_record, dict) else None)
     incomplete = (isinstance(named, list) and bool(named) and verdict != "approve"
-                  and scalar(result.get("panel_status")) == "partial")
+                  and result.get("panel_status") == "partial")
     if coverage_record is not None and not incomplete:
         raise ActionError("invalid incomplete coverage record")
     if result.get("accounting_complete") is not True and not incomplete:
