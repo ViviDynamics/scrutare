@@ -176,3 +176,23 @@ def test_relocation_onto_another_findings_anchor_is_still_recognized(tmp_path):
     assert _relocates(_run(tmp_path, posted), parse_config(PLAIN), verdict) is True
     legacy = [group.anchor.line for group in verdict.findings]
     assert _relocates(_run(tmp_path, legacy), parse_config(PLAIN), verdict) is False
+
+
+def test_a_concurring_group_on_a_blank_line_moves_to_its_cited_line():
+    from dataclasses import replace
+
+    from scrutare.poster import build_review_payload
+
+    lead = finding(2, citation(2, 4))
+    other = replace(finding(4, citation(4, 4)), persona="devops",
+                    candidate_id="c0002", problem="Wrong result returned")
+    groups = dedupe_findings([lead, other], grouping="concurring")
+    assert len(groups) == 1 and groups[0].anchor == Anchor("main.py", 2, "RIGHT")
+    verdict = derive_verdict(groups, VerdictSettings(), grouping="concurring")
+    posted = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                  post_mode="review", run_id=RUN_ID)
+    comment, = posted.comments
+    assert comment.anchor == Anchor("main.py", 4, "RIGHT")
+    assert "Raised by:" in comment.body and "Source line: 4 (RIGHT)" in comment.body
+    # The artifacts keep the lead's original anchor.
+    assert json.loads(verdict.to_bytes())["findings"][0]["line"] == 2

@@ -363,7 +363,11 @@ def test_installed_review_pipeline(
             assert totals == [15] and load(attempts[0] / "result.json")["status"] == "partial"
         canonical = load(run / "verdict.json")
         assert canonical["verdict"] == verdict and canonical["schema_version"] == 1
-        assert set(canonical) == {"schema_version", "verdict", "rule", "config", "findings"}
+        # Panel records its concurring grouping; the other strategies group exactly.
+        panel_grouping = case not in ("iterative", "debate")
+        assert set(canonical) == {"schema_version", "verdict", "rule", "config", "findings"} | (
+            {"grouping"} if panel_grouping else set())
+        assert canonical.get("grouping") == ("concurring" if panel_grouping else None)
         assert (run / "verdict.json").read_bytes() == (
             json.dumps(canonical, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
         assert isinstance(load(run / "findings.json"), list)
