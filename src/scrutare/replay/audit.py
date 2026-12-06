@@ -1635,8 +1635,9 @@ def replay_run(run_dir: Path) -> ReplayResult:
             raise ReplayError("config.findings: invalid captured evidence contract") from None
         evidence_version = 2 if config.findings.evidence == "v2" else 1
     policy = parse_policy(config_data)
-    findings, findings_issues = parse_findings(findings_data, evidence_version=evidence_version)
     grouping = _captured_grouping(run_dir)
+    findings, findings_issues = parse_findings(findings_data, evidence_version=evidence_version,
+                                               grouping=grouping)
     if evidence_version == 2:
         from scrutare.findings.dedupe import dedupe_findings
         from scrutare.findings.evidence import validate_evidence

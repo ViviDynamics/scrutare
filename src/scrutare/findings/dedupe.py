@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from scrutare.config import CATEGORIES, Category
@@ -13,12 +13,16 @@ from scrutare.findings.models import Anchor, Finding, FindingError, _text, findi
 Grouping = Literal["exact", "concurring"]
 GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring")
 
-# Concurring claims sit on the same file and side within this many lines of each other...
+# Concurring claims sit on the same file and side within this many lines of each other,
 CONCURRING_LINE_WINDOW = 3
-# ...and share at least this Jaccard similarity of normalized problem words. High on purpose:
-# two different defects at one spot rarely share most of their words, and a missed merge
-# costs one extra comment where a wrong merge would hide a defect.
+# one problem's normalized words contain the other's, and they share at least this Jaccard
+# similarity. Strict on purpose: a missed merge costs one extra comment, a wrong merge hides
+# a defect. Containment means a single swapped word ("user" for "order", "low" for "high",
+# "liveness" for "readiness") keeps two claims apart however much else they share.
 CONCURRING_SIMILARITY = 0.6
+# Words that reverse or qualify a claim: a problem that adds one is a different claim.
+_NEGATIONS = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "cannot",
+                        "nor", "unless"))
 
 _STOPWORDS = frozenset((
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "in", "into", "is",
@@ -47,8 +51,9 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str]) -> bool:
     """Whether two anchored problems make the same claim, by a fixed conservative rule.
 
     Equal anchors with equal normalized problems always concur. Otherwise both anchors
-    must share file and side within ``CONCURRING_LINE_WINDOW`` lines, and the problems'
-    normalized words must reach ``CONCURRING_SIMILARITY`` Jaccard similarity.
+    must share file and side within ``CONCURRING_LINE_WINDOW`` lines, one problem's
+    normalized words must contain the other's without adding a negation, and they must
+    reach ``CONCURRING_SIMILARITY`` Jaccard similarity.
     """
     (left_anchor, left_problem), (right_anchor, right_problem) = left, right
     if (left_anchor == right_anchor
@@ -58,8 +63,10 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str]) -> bool:
             or abs(left_anchor.line - right_anchor.line) > CONCURRING_LINE_WINDOW):
         return False
     left_words, right_words = _words(left_problem), _words(right_problem)
-    union = left_words | right_words
-    return bool(union) and len(left_words & right_words) / len(union) >= CONCURRING_SIMILARITY
+    smaller, larger = sorted((left_words, right_words), key=len)
+    if not smaller or not smaller <= larger or (larger - smaller) & _NEGATIONS:
+        return False
+    return len(smaller) / len(larger) >= CONCURRING_SIMILARITY
 
 
 def _citations(finding: Finding) -> int:
@@ -73,6 +80,9 @@ class MergedFinding:
     anchor: Anchor
     problem: str
     sources: tuple[Finding, ...]
+    # The rule the sources were grouped by. Exact groups keep their original strict check;
+    # it is validation context, not artifact data, so it never changes equality or bytes.
+    grouping: "Grouping" = field(default="exact", compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.anchor, Anchor):
@@ -84,8 +94,17 @@ class MergedFinding:
             raise FindingError("sources: expected a nonempty tuple of Finding values")
         if len({source.evidence is None for source in self.sources}) != 1:
             raise FindingError("sources: mixed evidence versions")
-        if any(not concurs((self.anchor, self.problem), (source.anchor, source.problem))
-               for source in self.sources):
+        if self.grouping not in GROUPINGS:
+            raise FindingError("grouping: expected exact or concurring")
+        if self.grouping == "exact":
+            normalized = _normalized_problem(self.problem)
+            if any(source.anchor != self.anchor
+                   or _normalized_problem(source.problem) != normalized
+                   for source in self.sources):
+                raise FindingError(
+                    "sources: anchors and normalized problems must match the group")
+        elif any(not concurs((self.anchor, self.problem), (source.anchor, source.problem))
+                 for source in self.sources):
             raise FindingError("sources: every source must make the group's claim")
 
     @property
@@ -136,7 +155,7 @@ def _concurring_groups(findings: tuple[Finding, ...]) -> tuple[MergedFinding, ..
     merged = []
     for group in groups:
         lead = max(group, key=_citations)
-        merged.append(MergedFinding(lead.anchor, lead.problem, tuple(group)))
+        merged.append(MergedFinding(lead.anchor, lead.problem, tuple(group), "concurring"))
     return tuple(merged)
 
 

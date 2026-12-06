@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from scrutare.config import CATEGORIES, Category, ConfigError, Strategy, VerdictSettings
-from scrutare.findings.dedupe import MergedFinding
+from scrutare.findings.dedupe import Grouping, MergedFinding
 from scrutare.findings.models import Anchor, FindingError, Side, parse_finding
 from scrutare.findings.verdict import Degradation, Exhaustion
 from scrutare.replay.models import AuditIssue, CapturedPolicy, ReplayError, SavedVerdict
@@ -133,7 +133,7 @@ def _strings(data: object, path: str, *, categories: bool = False) -> list[str]:
 
 
 def parse_findings(
-    data: object, *, evidence_version: int = 1,
+    data: object, *, evidence_version: int = 1, grouping: Grouping = "exact",
 ) -> tuple[tuple[MergedFinding, ...], tuple[AuditIssue, ...]]:
     """Reconstruct ordered groups from sources, checking redundant summaries."""
     groups = []
@@ -159,7 +159,7 @@ def parse_findings(
             merged = MergedFinding(
                 Anchor(cast(str, group["file"]), cast(int, group["line"]),
                        cast(Side, group["side"])),
-                cast(str, group["problem"]), tuple(sources),
+                cast(str, group["problem"]), tuple(sources), grouping,
             )
         except FindingError as error:
             raise ReplayError(f"{path}.{error}") from None
@@ -276,7 +276,8 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
     try:
         if document["schema_version"] != evidence_version:
             raise ReplayError("verdict: evidence version disagrees with schema")
-        parse_findings(groups, evidence_version=evidence_version)
+        parse_findings(groups, evidence_version=evidence_version,
+                       grouping="concurring" if "grouping" in document else "exact")
     except ReplayError as error:
         raise ReplayError(f"verdict.{error}") from None
     exhaustion = _exhaustion(document["exhaustion"]) if "exhaustion" in document else None

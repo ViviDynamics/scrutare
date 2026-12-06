@@ -173,6 +173,9 @@ def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
     for source in finding.sources:
         if escalated or " ".join(source.problem.split()) != " ".join(finding.problem.split()):
             fields.append(_field("Source problem", source.problem, neutralize_mentions=True))
+        if source.anchor != finding.anchor:
+            # A concurring source raised a few lines away keeps its own location visible.
+            fields.append(f"Source line: {source.anchor.line} ({source.anchor.side})")
         fields.extend((
             _field("Persona", source.persona, neutralize_mentions=escalated),
             _field("Category", source.category, neutralize_mentions=escalated),

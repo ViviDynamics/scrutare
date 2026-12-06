@@ -104,7 +104,7 @@ def test_findings_reject_invalid_group_values_without_exposing_them(field, value
 
 
 @pytest.mark.parametrize("field,value", [
-    ("file", "../secret"), ("file", "other.py"), ("line", True), ("line", 6),
+    ("file", "../secret"), ("file", "other.py"), ("line", True), ("line", 3),
     ("side", "RIGHT"), ("category", "secret-category"), ("problem", "different secret"),
     ("reason", " "), ("persona", False), ("persona", ""),
 ])

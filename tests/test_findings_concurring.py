@@ -55,6 +55,31 @@ def test_the_source_with_the_most_citations_leads():
     assert [source.persona for source in groups[0].sources] == ["a", "b", "c"]
 
 
+@pytest.mark.parametrize("left,right", [
+    ("Missing null check on the user lookup result",
+     "Missing null check on the order lookup result"),
+    ("Worker memory limit is too low", "Worker memory limit is too high"),
+    ("Missing liveness probe on the API container",
+     "Missing readiness probe on the API container"),
+    ("Missing authorization check on read endpoint",
+     "Missing authorization check on delete endpoint"),
+    ("Input is validated before use", "Input is not validated before use"),
+    ("Null check on the lookup result", "Missing null check on the lookup result"),
+])
+def test_a_swapped_or_negating_word_keeps_two_claims_apart(left, right):
+    groups = dedupe_findings([finding(10, left, "a"), finding(11, right, "b")],
+                             grouping="concurring")
+    assert len(groups) == 2
+
+
+def test_a_claim_that_only_adds_detail_concurs():
+    groups = dedupe_findings([
+        finding(10, "Token is logged in plain text", "a"),
+        finding(11, "Token logged in plain text by the request logger", "b"),
+    ], grouping="concurring")
+    assert len(groups) == 1
+
+
 def test_distinct_defects_at_the_same_spot_stay_separate():
     groups = dedupe_findings([
         finding(10, "SQL injection through the unescaped name parameter", "security",
@@ -82,9 +107,9 @@ def test_window_is_three_lines():
 
 
 def test_complete_linkage_never_chains_two_different_claims():
-    a = finding(10, "cache key ignores the tenant identifier", "a")
-    b = finding(10, "cache key ignores the tenant identifier and locale", "b")
-    c = finding(10, "cache key ignores the locale", "c")
+    a = finding(10, "cache key ignores tenant identifier", "a")
+    b = finding(10, "cache key ignores tenant identifier and locale", "b")
+    c = finding(10, "cache key ignores tenant locale", "c")
     assert concurs((a.anchor, a.problem), (b.anchor, b.problem))
     assert concurs((b.anchor, b.problem), (c.anchor, c.problem))
     assert not concurs((a.anchor, a.problem), (c.anchor, c.problem))
@@ -115,13 +140,21 @@ def test_exact_grouping_is_unchanged():
 def test_merged_group_rejects_a_source_making_another_claim():
     with pytest.raises(FindingError, match="claim"):
         MergedFinding(Anchor("app.py", 1), "Wrong result", (
-            finding(1, "Wrong result", "a"), finding(2, "Unrelated leak of secrets", "b")))
+            finding(1, "Wrong result", "a"), finding(2, "Unrelated leak of secrets", "b")),
+            "concurring")
+
+
+def test_exact_groups_keep_their_strict_check():
+    sources = (finding(1, "Wrong result", "a"), finding(2, "Wrong result", "b"))
+    assert MergedFinding(Anchor("app.py", 1), "Wrong result", sources, "concurring")
+    with pytest.raises(FindingError, match="anchors"):
+        MergedFinding(Anchor("app.py", 1), "Wrong result", sources)
 
 
 def test_merged_findings_count_once_and_the_comment_names_who_raised_it():
     groups = dedupe_findings([
         finding(1, "Missing null check on the user lookup result", "senior-dev"),
-        finding(1, "Missing null check on user lookup results", "devops"),
+        finding(2, "Missing null check on user lookup results", "devops"),
     ], grouping="concurring")
     verdict = derive_verdict(groups, VerdictSettings(), grouping="concurring")
     diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
@@ -132,8 +165,9 @@ def test_merged_findings_count_once_and_the_comment_names_who_raised_it():
     assert len(payload.comments) == 1
     body = payload.comments[0].body
     assert "Raised by:\n\n> senior\\-dev, devops" in body
-    # The concurring wording stays visible beside the primary problem.
+    # The concurring wording and location stay visible beside the primary problem.
     assert "Source problem:\n\n> Missing null check on user lookup results" in body
+    assert "Source line: 2 (RIGHT)" in body
     assert json.loads(verdict.to_bytes())["grouping"] == "concurring"
     assert "grouping" not in json.loads(derive_verdict(groups, VerdictSettings()).to_bytes())
 
