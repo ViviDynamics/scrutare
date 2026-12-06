@@ -1,0 +1,30 @@
+# Configuration for the Scrutare Action's reviews of this repository's pull requests
+# (.github/workflows/scrutare.yml). Read from the base branch.
+#
+# Repository context, v2 evidence and line counts let reviewers read changed files whole
+# and cite exact lines (#168). Docs stay in review, so a change whose docs contradict its
+# code can be caught (#169): the exclude list is the default minus docs/** and *.md.
+#
+# With context on, a reviewer re-reads files over several turns, so the default 100k
+# per-persona budget ran out in every session on a 14-file change; 300k completed it.
+models:
+  default:
+    provider: openai
+    base_url: https://llm.vividynamics.com/v1
+    model: gpt-6.1-sol
+    effort: high
+    structured_output: json_schema
+    cache_breakpoints: true
+context:
+  enabled: true
+  line_counts: true
+findings:
+  evidence: v2
+  citation_correction: true
+github:
+  post_mode: comment
+  paths:
+    exclude: [package-lock.json, yarn.lock, pnpm-lock.yaml, Gemfile.lock, poetry.lock, uv.lock, Cargo.lock, go.sum, "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]
+budgets:
+  per_persona_tokens: 300000
+  review_max_tokens: 1200000
