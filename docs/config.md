@@ -986,17 +986,29 @@ The posted summary carries one compact line from the review's record, just
 above the run marker:
 
 ```text
-Review time: 12 min 5 s, 5 sessions, 45210 tokens (1200 output)
+Review wall time: 4 min 5 s, 5 sessions (12 min 40 s summed, 10 requests), 45210 tokens (1200 output)
 ```
 
-When the review's record measured both time to first token and decode rate,
-the line ends with both, to one decimal:
+The wall time is the review record's `wall_seconds`. Sessions run in parallel,
+so it is usually shorter than `session_wall_seconds`, the summed session time
+in parentheses. The request count is `requests.requests` and is left out when
+no request was reported.
+
+When every request was timed and streamed, the line ends with an end to end
+rate, to one decimal: `requests.generation_output_tokens` over
+`requests.total_seconds`, the average output rate of one request over its
+whole duration:
 
 ```text
-Review time: 12 min 5 s, 5 sessions, 45210 tokens (1200 output), first token 2.1 s, 17.3 output tokens per second
+Review wall time: 4 min 5 s, 5 sessions (12 min 40 s summed, 10 requests), 45210 tokens (1200 output), 17.3 output tokens per second per request
 ```
 
-With either one `null`, it has neither.
+The record's `decode_tokens_per_second` is not shown: it divides by the time
+after the first visible token, which for a buffered response is close to zero
+and gives rates in the thousands. Time to first token is not shown either:
+nare reports only its sum over all requests, so short tool-call turns dilute the
+review turns, and for a buffered response it equals the headers time. Both stay
+in the records as measured.
 
 `github.timing_footer: false` leaves it out, and the summary is then byte for
 byte what it was before this line existed. A run with no review record (an
