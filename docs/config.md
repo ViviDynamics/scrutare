@@ -51,6 +51,7 @@ Errors identify a field path or YAML location without echoing field values.
 | `github.human_reviewers` | List of nonempty reviewer-name strings for escalation | `[]` |
 | `github.paths.include` | List of nonempty glob strings | `[]` |
 | `github.paths.exclude` | List of nonempty glob strings; an explicit list replaces the whole default ([keep the defaults and add to them](path-filters.md#keep-the-defaults-and-add-to-them)) | `["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]` |
+| `github.paths.review_docs_with_code` | Boolean; `true` reviews a changed file that only `docs/**` or `*.md` exclude whenever another changed file is reviewed, so documentation is checked against the code it describes ([path filters](path-filters.md#documentation-that-a-code-change-describes)) | `true` when `exclude` is unset, `false` with an explicit `exclude` |
 | `github.paths.exclude_generated` | Boolean; `true` also leaves out files the head's root `.gitattributes` marks `linguist-generated` ([path filters](path-filters.md#what-the-defaults-leave-out)) | `true` |
 | `github.timing_footer` | Boolean; `false` leaves the [review time line](#review-timing) out of the posted summary | `true` |
 | `github.review_drafts` | Boolean; `false` gives a draft pull request no review until it is marked ready ([holds](#holds-for-drafts-and-required-checks-opt-in)) | `true` |

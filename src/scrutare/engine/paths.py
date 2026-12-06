@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
-from scrutare.config import ConfigError, PathSettings
+from scrutare.config import DOCS_PATTERNS, ConfigError, PathSettings
 from scrutare.findings.models import FindingError, _path
 
 _STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")
@@ -126,17 +126,31 @@ class ExcludedFile:
                 "changed_lines": self.changed_lines}
 
 
-def _exclusion(file: ChangedFile, paths: PathSettings,
-               generated: frozenset[str]) -> tuple[str, str | None] | None:
+def _exclusion(file: ChangedFile, paths: PathSettings, generated: frozenset[str],
+               with_code: bool = False) -> tuple[str, str | None] | None:
+    """Why a file is left out, or None. `with_code` says the change has code to review."""
     if paths.include and not any(_matches(file.filename, p) for p in paths.include):
         return "not_included", None
     names = tuple(name for name in (file.filename, file.previous_filename) if name is not None)
-    for pattern in paths.exclude:
-        if any(_matches(name, pattern) for name in names):
-            return "pattern", pattern
+    matched = tuple(pattern for pattern in paths.exclude
+                    if any(_matches(name, pattern) for name in names))
+    if matched and not (with_code and paths.review_docs_with_code
+                        and all(pattern in DOCS_PATTERNS for pattern in matched)):
+        return "pattern", matched[0]
     if any(name in generated for name in names):
         return "generated", None
     return None
+
+
+def _with_code(files: tuple[ChangedFile, ...], paths: PathSettings,
+               generated: frozenset[str]) -> bool:
+    """Whether any changed file is reviewed on the exclude list alone (#169).
+
+    Decided from the captured file list and settings only, so a replay reaches the same
+    selection. Documentation a change describes is then reviewed with it.
+    """
+    return paths.review_docs_with_code and any(
+        _exclusion(file, paths, generated) is None for file in files)
 
 
 def _checked(files: tuple[ChangedFile, ...], paths: PathSettings,
@@ -157,10 +171,14 @@ def select_changed_files(
     """Keep canonical include matches unless either identity is excluded.
 
     An identity is excluded when an exclude pattern matches it, or when it is in
-    `generated`, the paths the head marks linguist-generated.
+    `generated`, the paths the head marks linguist-generated. With
+    `review_docs_with_code`, a file only documentation patterns match is kept when another
+    file is kept on the exclude list alone.
     """
     _checked(files, paths, generated)
-    return tuple(file for file in files if _exclusion(file, paths, generated) is None)
+    with_code = _with_code(files, paths, generated)
+    return tuple(file for file in files
+                 if _exclusion(file, paths, generated, with_code) is None)
 
 
 def excluded_changed_files(
@@ -170,9 +188,10 @@ def excluded_changed_files(
     """Every changed file selection leaves out, in canonical order, with its reason."""
     _checked(files, paths, generated)
     counts = changed_lines or {}
+    with_code = _with_code(files, paths, generated)
     result = []
     for file in files:
-        exclusion = _exclusion(file, paths, generated)
+        exclusion = _exclusion(file, paths, generated, with_code)
         if exclusion is not None:
             result.append(ExcludedFile(file.filename, exclusion[0], exclusion[1],
                                        counts.get(file.filename, 0)))

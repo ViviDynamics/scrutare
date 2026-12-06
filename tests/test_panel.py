@@ -207,7 +207,7 @@ def test_missing_invalid_and_excluded_corrections_drop_once(capture, monkeypatch
         if kind == "missing":
             return ()
         return (ReanchorCorrection(descriptor.requests[0].original,
-                Anchor("docs/secret.md" if kind == "excluded" else "src/app.py",
+                Anchor("vendor/secret.md" if kind == "excluded" else "src/app.py",
                        1 if kind == "excluded" else 777, "RIGHT")),)
     original = finding(line=999)
     strategy, calls, _, _ = install(monkeypatch, {"security": (original, original)}, corrected)

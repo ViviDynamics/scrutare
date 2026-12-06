@@ -14,6 +14,7 @@ github:
     include: []
     exclude: ["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]
     exclude_generated: true
+    review_docs_with_code: true  # the default only while exclude is unset
 ```
 
 Paths use repository-relative POSIX names and case-sensitive matching. Empty
@@ -30,7 +31,7 @@ and carry almost nothing a reviewer can judge:
 
 | Patterns | What they match |
 | --- | --- |
-| `docs/**`, `*.md` | Documentation |
+| `docs/**`, `*.md` | Documentation, unless the change also has code to review ([below](#documentation-that-a-code-change-describes)) |
 | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Gemfile.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `go.sum` | Lock files, at any depth |
 | `**/vendor/**`, `**/node_modules/**` | Vendored and installed dependencies, at any depth |
 | `*.min.js`, `*.min.css` | Minified bundles |
@@ -51,6 +52,38 @@ Quoted patterns and patterns ending in `/` (which git matches only against
 directories) mark nothing. Set `exclude_generated: false` to review generated
 files; Scrutare then reads no `.gitattributes` at all.
 
+## Documentation that a code change describes
+
+Documentation is most of some diffs, but the docs a code change edits describe
+that change, and drift between the two is exactly what a reviewer should catch.
+So with `review_docs_with_code: true`, the default while `exclude` is unset, a
+changed file that only `docs/**` or `*.md` exclude is reviewed whenever some
+other changed file is reviewed on the exclude list alone. A pull request that
+only changes documentation (or documentation and lock files) still has nothing
+to review, as before.
+
+- A file another pattern also matches stays out: `vendor/x/README.md` matches
+  `**/vendor/**` too. A file marked `linguist-generated` stays out, and so does
+  one no `include` pattern matches.
+- The choice is made from the captured file list and the configuration alone,
+  so a replay selects the same files. The run's `config.json` records
+  `review_docs_with_code: true` when it is on, and `effective-files.json` lists
+  the documentation reviewed in `files` like any other file.
+- An explicit `exclude` list replaces the defaults exactly as before and turns
+  this off; set `review_docs_with_code: true` beside it to review the files
+  `docs/**` and `*.md` alone exclude when code changed. `false` turns off only
+  this exception: a doc your `exclude` list matches then stays out whatever
+  else changed, and a doc it does not match (any doc under `exclude: []`, say)
+  is reviewed as before.
+- A record without the field (any run before this release, or an explicit
+  `exclude`) reads as `false`. A default configuration's record now carries the
+  field, so an iterative history begun under the previous default is refused
+  once as a configuration change, until it is cleared
+  ([iterative review](iterative-review.md)). For the same reason, as with any
+  change to a default, preparing review inputs again for a run captured by an
+  earlier release with default path settings refuses its configuration
+  snapshots.
+
 ## Keep the defaults and add to them
 
 An explicit `exclude` replaces the whole default list; it does not extend it.
@@ -64,7 +97,9 @@ github:
 
 `exclude: []` reviews every changed file that `include` allows, generated files
 aside. `exclude_generated` is a separate setting, so an explicit `exclude` list
-leaves it as it is. The list above is the default in this release; a release
+leaves it as it is. An explicit list does turn `review_docs_with_code` off unless
+the file sets it, so the list above reviews no documentation; add
+`review_docs_with_code: true` to keep the default's handling of docs. The list above is the default in this release; a release
 that changes it says so in its notes, and an explicit list keeps what it names.
 
 | Pattern | Meaning |
@@ -86,7 +121,8 @@ segment matches zero or more segments. Character classes follow Python
 For renamed or copied files, include matches the current canonical filename.
 Exclude tests both current and previous filenames and removes the whole change
 if either matches. A change from `docs/old.md` to `src/new.py` remains excluded
-by the defaults, including its old-side patch. Deletions use the old filename.
+by the defaults, including its old-side patch, unless the change also has code
+to review ([documentation a code change describes](#documentation-that-a-code-change-describes)). Deletions use the old filename.
 Binary, mode-only, and rename-only changes are included in the effective file
 list even if they have no line anchors.
 

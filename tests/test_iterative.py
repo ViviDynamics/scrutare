@@ -66,7 +66,7 @@ def test_only_new_hunks_reviewed_and_unchanged_finding_survives(capture, monkeyp
     config = setup(capture)
     extra = b"@@ -10 +10 @@\n-other\n+fresh\n"
     (capture / "diff.patch").write_bytes((capture / "diff.patch").read_bytes().replace(
-        b"diff --git a/docs", extra + b"diff --git a/docs").replace(
+        b"diff --git a/vendor", extra + b"diff --git a/vendor").replace(
             b"\\ No newline at end of file\r\n", b""))
     _, calls, _, _ = install(monkeypatch, {"security": (finding(),)})
     run(capture, config)
