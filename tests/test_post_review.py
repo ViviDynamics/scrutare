@@ -145,6 +145,9 @@ def test_complete_review_receipt_and_replay_without_second_create(captured):
     assert payload.head_sha == SHA
     assert len(payload.comments) == 1
     assert "Risk" in payload.comments[0].body and "Clarity" in payload.comments[0].body
+    # The captured config has repository context off, so the summary says the review was
+    # diff only.
+    assert "\nReview inputs: diff only (repository context off)\n" in payload.body
     assert (run / "review-payload.json").read_bytes() == payload.to_bytes()
     journal = json.loads((run / "posting.json").read_bytes())
     assert journal["status"] == "posted"

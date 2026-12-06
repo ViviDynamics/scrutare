@@ -174,7 +174,8 @@ Design choices:
   finding means `changes_requested`, none means `approve`.
 - One review per run: inline comments anchored to diff lines, persona
   attribution, a summary, and the head SHA the run reviewed.
-- `post_mode: comment` posts the same content as a comment that never blocks.
+- `post_mode: comment` posts the same content as a comment that never blocks; an
+  approve verdict is shown as no blocking findings rather than as an approval.
 
 ## 7. Escalation
 

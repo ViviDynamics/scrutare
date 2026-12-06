@@ -343,7 +343,8 @@ def _post_review_locked(
                                    human_reviewers=reviewers,
                                    existing_threads=_existing_threads(run_dir, config, head),
                                    footer=_timing_footer(run_dir, config), excluded=excluded,
-                                   reviewed_nothing=bool(excluded) and not reviewed)
+                                   reviewed_nothing=bool(excluded) and not reviewed,
+                                   diff_only=not config.context.enabled)
     intent = {"schema_version": 1, "repository": f"{ref.owner}/{ref.repo}",
               "pr_number": ref.number, "head_sha": head, "event": payload.event,
               "run_id": run_id, "payload_sha256": _hash(payload.to_bytes()),

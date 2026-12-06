@@ -196,7 +196,7 @@ def build_review_payload(
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
     existing_threads: frozenset[tuple[Anchor, str]] = frozenset(),
     footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
-    reviewed_nothing: bool = False,
+    reviewed_nothing: bool = False, diff_only: bool = False,
 ) -> ReviewPayload:
     """Render the supplied code verdict and every source without external work.
 
@@ -208,6 +208,11 @@ def build_review_payload(
     `existing_threads` names inline comments Scrutare already posted at this head, by
     anchor and body SHA-256. A finding whose comment would be byte-identical is counted
     in the summary but not posted as a second thread.
+
+    `diff_only` says reviewers saw the selected diff without repository context; the
+    summary then says so, since a clean diff-only pass checked less than one with context.
+    A verdict of approve posted as a COMMENT is labelled as no blocking findings, never as
+    an approval, because GitHub does not record it as one.
 
     `footer` is one code-rendered line (the review time and tokens) placed just above the
     run marker. Without it the body is byte for byte what it always was.
@@ -231,14 +236,20 @@ def build_review_payload(
     if any(finding.anchor not in anchors for finding in verdict.findings):
         raise PostingError("anchor: verdict findings must all belong to the captured diff")
     degraded = _degraded(verdict)
-    body = (
-        f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {verdict.verdict}\n"
-        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n"
-        f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
-    )
+    if diff_only is not True and diff_only is not False:
+        raise PostingError("diff_only: expected a boolean")
     escalated = verdict.verdict == "escalated"
     event: ReviewEvent = "COMMENT" if escalated or post_mode == "comment" else (
         "APPROVE" if verdict.verdict == "approve" else "REQUEST_CHANGES"
+    )
+    shown: str = verdict.verdict
+    if event == "COMMENT" and shown == "approve":
+        shown = "no blocking findings (posted as a comment, not an approval)"
+    scope = "Review inputs: diff only (repository context off)\n" if diff_only else ""
+    body = (
+        f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {shown}\n"
+        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n{scope}"
+        f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
     )
     if reviewed_nothing is not False and (
             reviewed_nothing is not True or not excluded or verdict.findings
