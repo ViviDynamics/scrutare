@@ -229,10 +229,12 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                         if unresolved:
                             status, reason = "partial", "semantic_uncertainty"
                 if reason != "assessment_incomplete":
+                    # Independent personas often raise one defect each in their own
+                    # words: one comment credits them all and counts once.
                     verdict = derive_verdict(
-                        dedupe_findings(accepted), config.verdict,
+                        dedupe_findings(accepted, grouping="concurring"), config.verdict,
                         evidence_version=2 if config.findings.evidence == "v2" else 1,
-                        unresolved_candidates=unresolved)
+                        unresolved_candidates=unresolved, grouping="concurring")
                     if degradation is not None:
                         # Default runs keep the established call exactly.
                         verdict = replace(verdict, degradation=degradation)

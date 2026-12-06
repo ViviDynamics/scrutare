@@ -75,8 +75,11 @@ leaves the original unresolved and drops it. Valid partial correction documents
 count, including an explicitly empty `corrections` array. Failed, protocol-invalid
 or uncertain correction execution fails the panel without a verdict.
 
-Code dedupes survivors in original order, retaining every source occurrence,
-including equal duplicates and conflicting categories. Any configured blocking
+Code groups survivors with [concurring grouping](findings.md#concurring-grouping-panel):
+the same claim from several personas within three lines becomes one finding led by
+its best-evidenced source, posted as one comment that names every concurring
+persona and counted once. Every source occurrence is retained, including equal
+duplicates and conflicting categories. Any configured blocking
 category requests changes; otherwise the verdict is `approve`. Partial coverage
 or dropped anchors is recorded separately in `panel.json`; an approval from
 survivors does not imply complete coverage.

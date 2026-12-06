@@ -15,7 +15,7 @@ from scrutare.config import (
     _load_yaml,
     parse_config,
 )
-from scrutare.findings.dedupe import MergedFinding
+from scrutare.findings.dedupe import Grouping, MergedFinding
 from scrutare.findings.models import Finding
 from scrutare.findings.verdict import Degradation, derive_verdict
 from scrutare.replay.artifacts import (
@@ -1568,9 +1568,25 @@ class _Fallback(Exception):
     """The validated assessor fallback replaces assessment rows by the candidates."""
 
 
+def _captured_grouping(run_dir: Path) -> Grouping:
+    """The grouping the saved verdict records; its absence means the original exact rule.
+
+    An unreadable verdict reads as exact here: parsing it later reports the real problem.
+    """
+    try:
+        document = decode_artifact(read_artifact(run_dir / "verdict.json"),
+                                   artifact="verdict.json")
+    except ReplayError:
+        return "exact"
+    if isinstance(document, dict) and document.get("grouping") == "concurring":
+        return "concurring"
+    return "exact"
+
+
 def _assessment_fallback(run_dir: Path, config: ReviewConfig, assessment: dict[str, Any],
                          originals: tuple[Finding, ...],
-                         findings: tuple[MergedFinding, ...]) -> Degradation:
+                         findings: tuple[MergedFinding, ...],
+                         grouping: Grouping = "exact") -> Degradation:
     """Accept a recorded assessor fallback only from a measured, exactly accounted overrun."""
     from scrutare.engine.discussion import equivalent_groups
     from scrutare.engine.overrun import artifact_status, native_overrun, phase_degradation
@@ -1591,7 +1607,7 @@ def _assessment_fallback(run_dir: Path, config: ReviewConfig, assessment: dict[s
     if degradation is None:
         raise ValueError("assessment: fallback needs a measured overrun")
     grouped = (equivalent_groups(originals) if config.findings.discussion.enabled
-               else dedupe_findings(originals))
+               else dedupe_findings(originals, grouping=grouping))
     if findings != grouped:
         raise ValueError("assessment: fallback must keep every anchor-validated finding")
     _panel_fallback(run_dir, degradation, persona, outcome)
@@ -1620,6 +1636,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
         evidence_version = 2 if config.findings.evidence == "v2" else 1
     policy = parse_policy(config_data)
     findings, findings_issues = parse_findings(findings_data, evidence_version=evidence_version)
+    grouping = _captured_grouping(run_dir)
     if evidence_version == 2:
         from scrutare.findings.dedupe import dedupe_findings
         from scrutare.findings.evidence import validate_evidence
@@ -1635,7 +1652,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
                     raise ValueError
                 findings = grouped
             else:
-                findings = dedupe_findings(checked)
+                findings = dedupe_findings(checked, grouping=grouping)
         except (OSError, ValueError, TypeError, KeyError):
             raise ReplayError("findings: captured citation validation disagrees") from None
     issues = (findings_issues + _yaml_issues(run_dir, policy) + _context_issues(run_dir, policy)
@@ -1698,7 +1715,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 outcome = assessment.get("outcome")
                 if fallback:
                     degradation = _assessment_fallback(run_dir, config, assessment, originals,
-                                                       findings)
+                                                       findings, grouping)
                 elif originals and (not isinstance(outcome, dict)
                                   or outcome.get("status") != "complete"
                                   or outcome.get("accounting_complete") is not True
@@ -1720,7 +1737,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 sources = tuple(source for group in findings for source in group.sources)
                 from scrutare.engine.discussion import equivalent_groups
                 groups = (equivalent_groups(result.retained) if config.findings.discussion.enabled
-                          else dedupe_findings(result.retained))
+                          else dedupe_findings(result.retained, grouping=grouping))
                 if sources != tuple(source for group in groups
                                     for source in group.sources):
                     raise ValueError
@@ -1731,7 +1748,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 raise ReplayError("assessment: captured policy or evidence disagrees") from None
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
-                             degradation=degradation)
+                             degradation=degradation, grouping=grouping)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes
     differences = diff_verdicts(saved.document, verdict.to_dict())

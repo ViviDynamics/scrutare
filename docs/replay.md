@@ -47,7 +47,9 @@ Each merged finding has `file`, `line`, `side`, `problem`, `categories`,
 including duplicates. Sources decide classification; redundant categories,
 personas and reasons are checked and reported if inconsistent. Replay preserves
 group order, source order, original text and anchors instead of deduplicating
-the stored groups again.
+the stored groups again. Where replay regroups evidence-v2 sources, it uses the
+grouping the saved verdict records (`"grouping": "concurring"` for panel reviews,
+otherwise exact), never the current default.
 
 The captured policy must partition all six categories without overlap,
 duplicates or omissions. Replay uses that policy rather than current defaults,

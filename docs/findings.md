@@ -72,13 +72,36 @@ do not invoke a model or callback.
 
 Pass `VerificationResult.accepted` to `dedupe_findings`. It groups only exact
 anchors plus whitespace-normalized problem text (`" ".join(problem.split())`).
-Case, punctuation, and wording remain significant. There is no fuzzy or semantic
-merge. Group order follows the first occurrence, the first problem text remains
+Case, punctuation, and wording remain significant. By default there is no fuzzy or
+semantic merge; see concurring grouping below. Group order follows the first occurrence, the first problem text remains
 unchanged, and every input finding remains in the group's `sources` tuple in
 input order, including equal duplicates.
 
+### Concurring grouping (panel)
+
+`dedupe_findings(findings, grouping="concurring")` also merges one claim that
+independent personas raised in their own words. The panel strategy uses it; debate,
+iterative and the focused discussion keep exact grouping. Two findings concur when
+they share file and side, sit at most `CONCURRING_LINE_WINDOW` (3) lines apart, and
+the Jaccard similarity of their problem words reaches `CONCURRING_SIMILARITY` (0.6).
+Words are lowercased, common stopwords dropped, and a few plural or tense endings
+trimmed. Equal anchors with equal normalized problems always concur. The rule is
+deliberately strict: a missed merge costs one extra comment, a wrong merge would
+hide a defect.
+
+Grouping uses complete linkage: a finding joins the first group whose every member
+it concurs with, so a chain of small steps cannot merge two different claims. The
+best-evidenced source (the most captured citations, the earliest on a tie) supplies
+the group's anchor and problem. Sources stay in input order. Every source is still kept, so `personas` names
+every concurring persona and any blocking source still blocks. Grouping the
+flattened sources again reproduces the groups exactly, which is what lets replay
+recompute them. A verdict built this way records `"grouping": "concurring"`; the
+field is absent for exact grouping, so earlier verdicts keep their bytes. The
+posted comment adds a `Raised by` line when more than one persona concurs and shows
+each source's own wording when it differs, and `Findings: N` counts the group once.
+
 `MergedFinding(anchor, problem, sources)` is frozen and validates a nonempty tuple
-of findings with matching anchors and normalized problems. Its `categories`
+of findings that each concur with the group's anchor and problem. Its `categories`
 tuple includes every source category in `CATEGORIES` order; `personas` and
 `reasons` contain unique exact values in first-seen order. An advisory duplicate
 cannot erase a correctness, security, or regression category. Dedupe does not

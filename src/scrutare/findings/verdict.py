@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from scrutare.config import Category, Strategy, VerdictSettings
-from scrutare.findings.dedupe import MergedFinding
+from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import FindingError
 
 
@@ -82,8 +82,12 @@ class Verdict:
     evidence_version: int | None = None
     unresolved_candidates: tuple[str, ...] = ()
     degradation: Degradation | None = None
+    # How the findings were grouped; recorded so replay groups the sources the same way.
+    grouping: Grouping = "exact"
 
     def __post_init__(self) -> None:
+        if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
+            raise FindingError("grouping: expected exact or concurring")
         if not isinstance(self.findings, tuple) or any(
             not isinstance(finding, MergedFinding) for finding in self.findings
         ):
@@ -189,6 +193,9 @@ class Verdict:
             }
         if self.degradation is not None:
             data["degraded"] = self.degradation.to_dict()
+        if self.grouping != "exact":
+            # Absent for exact grouping, so every earlier verdict keeps its bytes.
+            data["grouping"] = self.grouping
         return data
 
     def to_bytes(self) -> bytes:
@@ -201,9 +208,10 @@ def derive_verdict(
     findings: Iterable[MergedFinding], config: VerdictSettings, *,
     exhaustion: Exhaustion | None = None, evidence_version: int | None = None,
     unresolved_candidates: tuple[str, ...] = (), degradation: Degradation | None = None,
+    grouping: Grouping = "exact",
 ) -> Verdict:
     """Snapshot already verified, deduplicated findings and apply the category policy."""
     if not isinstance(findings, Iterable) or isinstance(findings, (str, bytes, Mapping)):
         raise FindingError("findings: expected an iterable of MergedFinding values")
     return Verdict(tuple(findings), config, exhaustion, evidence_version, unresolved_candidates,
-                   degradation)
+                   degradation, grouping)

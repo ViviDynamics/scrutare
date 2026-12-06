@@ -166,8 +166,12 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
 
 def _evidence_fields(finding: MergedFinding, *, escalated: bool) -> list[str]:
     fields = [_field("Problem", finding.problem, neutralize_mentions=escalated)]
+    if len(finding.personas) > 1:
+        # Agreement between independent personas is a confidence signal worth stating.
+        fields.append(_field("Raised by", ", ".join(finding.personas),
+                             neutralize_mentions=escalated))
     for source in finding.sources:
-        if escalated:
+        if escalated or " ".join(source.problem.split()) != " ".join(finding.problem.split()):
             fields.append(_field("Source problem", source.problem, neutralize_mentions=True))
         fields.extend((
             _field("Persona", source.persona, neutralize_mentions=escalated),

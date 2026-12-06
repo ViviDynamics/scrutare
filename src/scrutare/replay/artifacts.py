@@ -246,6 +246,10 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         fields += ("assessment_uncertainty",)
     if "degraded" in document:
         fields += ("degraded",)
+    if "grouping" in document:
+        fields += ("grouping",)
+        if document["grouping"] != "concurring":
+            raise ReplayError("verdict.grouping: expected concurring when recorded")
     _mapping(document, "verdict", fields)
     if type(document["schema_version"]) is not int or document["schema_version"] not in (1, 2):
         raise ReplayError("verdict.schema_version: expected supported integer version 1")
