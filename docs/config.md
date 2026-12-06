@@ -28,8 +28,8 @@ Errors identify a field path or YAML location without echoing field values.
 | `operator_defaults.strategy` | Written by the App, never by a repository: the strategy its operator's default filled because the file named none; must equal `strategy`. A repository's file that contains `operator_defaults` is refused by the CLI, the Action, MCP, `scrutare setup` and the App ([App default strategy](app.md#default-strategy)) | none |
 | `rounds.max` | Positive integer | `3` |
 | `personas` | Nonempty list of built-in names or inline definitions; unique names | `senior-dev`, `junior-dev`, `security`, `devops` |
-| `budgets.per_persona_tokens` | Positive integer | `100000` |
-| `budgets.review_max_tokens` | Positive integer | `500000` |
+| `budgets.per_persona_tokens` | Positive integer | `100000`; `300000` with `context.enabled` ([why](#budgets-with-repository-context)) |
+| `budgets.review_max_tokens` | Positive integer | `500000`; `1500000` with `context.enabled` |
 | `models.default.provider` | `anthropic`, `openai` | `anthropic` |
 | `models.default.base_url` | HTTP or HTTPS URL with a host, or `null` | `null` |
 | `models.default.model` | Explicit nonempty string | Required |
@@ -73,6 +73,21 @@ the typed path settings to prepare a filtered reviewer view. See the
 [path filters guide](path-filters.md) for the glob dialect, rename exclusions,
 artifact format, and persona input API. Configuration has no API-key,
 credential, or arbitrary extension fields.
+
+## Budgets with repository context
+
+With `context.enabled`, a persona reads related files as well as the diff, and
+every turn re-reads the growing transcript. nare's `--budget-tokens` counts those
+cache-read tokens in full, so the plain defaults ran out on ordinary pull
+requests. When context is enabled, each budget field the file leaves unset
+defaults to three times its plain value (`CONTEXT_BUDGET_FACTOR`):
+`per_persona_tokens: 300000` and `review_max_tokens: 1500000`. A value the file
+sets always wins. The captured `config.json` records both resolved values, so a
+replay never applies a newer default. Scaling the default was chosen over
+discounting cache reads because nare enforces the budget on its own reported
+totals; a discount in Scrutare alone would let a session's grant and nare's stop
+disagree. Most of the added allowance is cache reads, which providers bill well
+below fresh input.
 
 ## Personas
 

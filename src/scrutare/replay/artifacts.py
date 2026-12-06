@@ -10,7 +10,7 @@ from typing import Any, cast
 from scrutare.config import CATEGORIES, Category, ConfigError, Strategy, VerdictSettings
 from scrutare.findings.dedupe import Grouping, MergedFinding
 from scrutare.findings.models import Anchor, FindingError, Side, parse_finding
-from scrutare.findings.verdict import Degradation, Exhaustion
+from scrutare.findings.verdict import Degradation, Exhaustion, MissingPersona
 from scrutare.replay.models import AuditIssue, CapturedPolicy, ReplayError, SavedVerdict
 
 _GROUP_FIELDS = ("file", "line", "side", "problem", "categories", "personas", "reasons", "sources")
@@ -250,6 +250,8 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         fields += ("grouping",)
         if document["grouping"] != "concurring":
             raise ReplayError("verdict.grouping: expected concurring when recorded")
+    if "incomplete_coverage" in document:
+        fields += ("incomplete_coverage",)
     _mapping(document, "verdict", fields)
     if type(document["schema_version"]) is not int or document["schema_version"] not in (1, 2):
         raise ReplayError("verdict.schema_version: expected supported integer version 1")
@@ -259,7 +261,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         raise ReplayError("verdict.verdict: expected a known verdict")
     if not isinstance(document["rule"], str) or document["rule"] not in (
         "any_blocking_finding", "no_blocking_findings", "rounds_exhausted_without_convergence",
-        "unresolved_semantic_assessment", "phase_overrun_fallback"
+        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage"
     ):
         raise ReplayError("verdict.rule: expected a known rule")
     config = _mapping(document["config"], "verdict.config",
@@ -299,12 +301,36 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
             degradation is not None and document["verdict"] == "escalated"
             and exhaustion is None and uncertainty is None):
         raise ReplayError("verdict.degraded: the fallback rule requires its degraded record")
+    missing = (_missing(document["incomplete_coverage"])
+               if "incomplete_coverage" in document else ())
+    if missing and document["verdict"] == "approve":
+        raise ReplayError("verdict.incomplete_coverage: a review missing a persona never approves")
+    if (document["rule"] == "incomplete_coverage") != (
+            bool(missing) and document["verdict"] == "escalated" and exhaustion is None
+            and uncertainty is None and degradation is None):
+        raise ReplayError("verdict.incomplete_coverage: the rule requires its coverage record")
     if exhaustion is None and (
-        (document["verdict"] == "escalated" and uncertainty is None and degradation is None)
+        (document["verdict"] == "escalated" and uncertainty is None and degradation is None
+         and not missing)
         or document["rule"] == "rounds_exhausted_without_convergence"
     ):
         raise ReplayError("verdict.exhaustion: explicit recorded exhaustion is required")
-    return SavedVerdict(data, document, exhaustion, degradation)
+    return SavedVerdict(data, document, exhaustion, degradation, missing)
+
+
+def _missing(value: object) -> tuple[MissingPersona, ...]:
+    record = _mapping(value, "verdict.incomplete_coverage", ("personas",))
+    entries = []
+    for index, item in enumerate(_array(record["personas"], "verdict.incomplete_coverage")):
+        entry = _mapping(item, f"verdict.incomplete_coverage[{index}]",
+                         ("persona", "status", "reason"))
+        try:
+            entries.append(MissingPersona(**cast(dict[str, Any], entry)))
+        except FindingError as error:
+            raise ReplayError(f"verdict.{error}") from None
+    if not entries or len({entry.persona for entry in entries}) != len(entries):
+        raise ReplayError("verdict.incomplete_coverage: expected distinct personas")
+    return tuple(entries)
 
 
 def _degradation(value: object) -> Degradation:

@@ -53,12 +53,26 @@ failed execution and budget stops do not trigger more rounds.
 
 ## Coverage, corrections and verdicts
 
-Each initial persona must be admitted, have complete reported accounting, and
-provide a validated findings document. A partial document counts, including an
+A persona finishes when it was admitted, has complete reported accounting, and
+provided a validated findings document. A partial document counts, including an
 explicitly empty `findings` array. Missing output cannot stand for an empty
-review. A failed or unadmitted initial persona, uncertain accounting, or missing
-validated initial document fails the panel with evidence and no verdict. No
-correction starts after fatal initial coverage. Initial sessions are not retried.
+review. Initial sessions are not retried.
+
+A persona that does not finish (a budget stop before any answer, a provider error
+or timeout, an unadmitted session) no longer voids the review. The panel keeps
+the findings of the personas that finished, ends `partial`, and its verdict names
+each missing persona with its status and reason under `incomplete_coverage`, in
+`verdict.json` and `panel.json`. Such a verdict is never an approval: a blocking
+finding still requests changes, and otherwise it escalates under rule
+`incomplete_coverage`. The posted summary adds a line such as `Incomplete: 1
+persona did not finish: devops (partial: budget).` A failed session may leave the
+ledger's accounting uncertain; nothing more is admitted then, so any anchor
+correction is denied and drops its originals, and the result reports
+`accounting_complete: false` beside `incomplete_coverage`. If no persona
+finishes, the panel still fails with evidence and no verdict. This applies to the
+panel strategy without independent assessment; with assessment enabled, and for
+iterative review (which runs the panel for each push), any missing persona still
+withholds the verdict.
 
 Code checks every candidate anchor against the validated filtered diff. It groups
 invalid originals by their source persona, preserving configured persona and

@@ -15,6 +15,7 @@ from scrutare.config import ReviewConfig
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef
 from scrutare.engine.ingestion import ingest_pr
 from scrutare.engine.nare_session import SessionRuntimeError
+from scrutare.engine.panel import PanelResult
 from scrutare.engine.recovery import (
     capture_bytes,
     restore_capture,
@@ -91,6 +92,8 @@ class ReviewRunResult:
     timing: dict[str, Any] | None = None
     # Present only when path filters left no file to review, so no session ran (noop.json).
     noop: dict[str, Any] | None = None
+    # Present only when a persona did not finish: the review covers the others.
+    incomplete_coverage: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -116,6 +119,8 @@ class ReviewRunResult:
             data["degraded"] = dict(self.degraded)
         if self.noop is not None:
             data["noop"] = dict(self.noop)
+        if self.incomplete_coverage is not None:
+            data["incomplete_coverage"] = dict(self.incomplete_coverage)
         if self.reviewer_request is not None:
             data["reviewer_request"] = {
                 "reviewers": list(self.reviewer_request.reviewers),
@@ -172,6 +177,16 @@ def _noop(run_dir: Path) -> dict[str, Any] | None:
                                             + "\n").encode("utf-8"),
                       prepared_root=run_dir / "review-inputs")
     return record
+
+
+def _covers_some(panel: PanelResult) -> bool:
+    """A verdict that names the personas that did not finish, covering the rest.
+
+    Such a verdict stands even with uncertain accounting: a failed session may not have
+    reported its usage, but posting the others' findings spends nothing more.
+    """
+    return (panel.status == "partial" and isinstance(panel.verdict, Verdict)
+            and bool(panel.verdict.missing))
 
 
 def _safe_error(error: Exception) -> str:
@@ -267,6 +282,8 @@ async def review_pr(
                     if (number == 2 or not panel.accounting_complete
                             or any(run_dir.glob("**/*posting.json"))
                             or not retryable_sessions(run_dir)):
+                        if _covers_some(panel):
+                            break  # No retry left: post what the finished personas found.
                         raise ReviewRunError(
                             "Review failed with no answer; inspect retained attempts.")
                     api = capture_client if capture_client is not None else GitHubClient()
@@ -283,8 +300,9 @@ async def review_pr(
         else:
             panel = await run_review(run_dir, config, runtime=runtime)
             timing = timed(run_dir)
-        if (panel.status not in ("complete", "partial") or not panel.accounting_complete
-                or not isinstance(panel.verdict, Verdict)):
+        if (panel.status not in ("complete", "partial")
+                or not isinstance(panel.verdict, Verdict)
+                or not (panel.accounting_complete or _covers_some(panel))):
             raise ReviewRunError("Panel failed to produce a usable verdict; inspect the saved run.")
         verdict = panel.verdict
         request = None
@@ -308,7 +326,8 @@ async def review_pr(
                                  receipt, request, replies,
                                  verdict.degradation.to_dict()
                                  if verdict.degradation is not None else None, recovery,
-                                 panel.cost, timing)
+                                 panel.cost, timing,
+                                 incomplete_coverage=verdict.to_dict().get("incomplete_coverage"))
         write_owned_bytes(run_dir / "result.json", result.to_bytes(),
                           prepared_root=run_dir / "review-inputs")
         await asyncio.sleep(0)

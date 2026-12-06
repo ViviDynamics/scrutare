@@ -69,6 +69,21 @@ class BudgetSettings:
     review_max_tokens: int = 500000
 
 
+# With repository context on, a persona reads related files as well as the diff, and every
+# turn re-reads the growing transcript. nare's budget counts those cache reads in full, so the
+# plain defaults ran out on ordinary pull requests. Unset budgets scale by this factor then.
+CONTEXT_BUDGET_FACTOR = 3
+
+
+def default_budgets(context_enabled: bool) -> BudgetSettings:
+    """The budgets a configuration gets for fields it leaves unset."""
+    plain = BudgetSettings()
+    if not context_enabled:
+        return plain
+    return BudgetSettings(plain.per_persona_tokens * CONTEXT_BUDGET_FACTOR,
+                          plain.review_max_tokens * CONTEXT_BUDGET_FACTOR)
+
+
 @dataclass(frozen=True)
 class ModelRail:
     provider: Provider
@@ -1342,13 +1357,16 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
     personas = _personas(raw.get("personas", list(DEFAULT_PERSONA_NAMES)))
     inspection = _mapping(raw.get("inspection", {}), "inspection", ("procedures",))
     context = _context_settings(raw.get("context", {}))
+    budget_defaults = default_budgets(context.enabled)
     return ReviewConfig(
         strategy,
         RoundSettings(_positive(rounds.get("max", 3), "rounds.max")),
         personas,
         BudgetSettings(
-            _positive(budgets.get("per_persona_tokens", 100000), "budgets.per_persona_tokens"),
-            _positive(budgets.get("review_max_tokens", 500000), "budgets.review_max_tokens"),
+            _positive(budgets.get("per_persona_tokens", budget_defaults.per_persona_tokens),
+                      "budgets.per_persona_tokens"),
+            _positive(budgets.get("review_max_tokens", budget_defaults.review_max_tokens),
+                      "budgets.review_max_tokens"),
         ),
         _models(raw.get("models", {}), personas),
         _verdict(raw.get("verdict", {})),

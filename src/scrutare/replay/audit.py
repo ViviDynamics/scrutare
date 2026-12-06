@@ -1749,7 +1749,8 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 raise ReplayError("assessment: captured policy or evidence disagrees") from None
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
-                             degradation=degradation, grouping=grouping)
+                             degradation=degradation, missing=saved.missing,
+                             grouping=grouping)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes
     differences = diff_verdicts(saved.document, verdict.to_dict())

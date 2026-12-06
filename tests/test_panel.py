@@ -150,11 +150,14 @@ def test_fatal_initial_never_spends_on_corrections_or_publishes_verdict(
     assert json.loads((capture / "panel.json").read_bytes())["status"] == "failed"
 
 
-def test_unadmitted_initial_is_fatal_even_with_valid_sibling(capture, monkeypatch):
+def test_unadmitted_initial_leaves_a_marked_review_of_its_valid_sibling(capture, monkeypatch):
     config = configure(capture, personas=["security", "devops"], review=1)
     strategy, calls, _, _ = install(monkeypatch, {"security": (finding(),)}, initial_usage=0)
     result = run(strategy, capture, config)
-    assert result.status == "failed" and result.verdict is None
+    assert result.status == "partial"
+    assert result.verdict.verdict == "changes_requested"
+    assert [m.to_dict() for m in result.verdict.missing] == [
+        {"persona": "devops", "status": "not_started", "reason": "review_budget"}]
     assert [o.status for o in result.initial.outcomes] == ["complete", "not_started"]
     assert calls == ["inspect", ("review", "security")]
 

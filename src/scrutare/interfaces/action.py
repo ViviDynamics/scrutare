@@ -247,7 +247,9 @@ def validate_success(
     result: dict[str, object], verdict: str, head: str, repo: str, pr: int
 ) -> None:
     """Validate the producer's success envelope without recomputing its verdict."""
-    if result.get("accounting_complete") is not True:
+    # A review missing a persona may lack that session's usage; it says so on its own record.
+    incomplete = isinstance(result.get("incomplete_coverage"), dict)
+    if result.get("accounting_complete") is not True and not incomplete:
         raise ActionError("successful accounting must be complete")
     if scalar(result.get("panel_status"), "result panel_status") not in {"complete", "partial"}:
         raise ActionError("invalid successful panel status")
@@ -262,7 +264,8 @@ def validate_success(
                 and isinstance(result.get("degraded"), dict))
     # Independent assessment can also escalate unresolved potentially blocking claims.
     unresolved = verdict == "escalated" and rule == "unresolved_semantic_assessment"
-    if rule != rules[verdict] and not fallback and not unresolved:
+    coverage = verdict == "escalated" and rule == "incomplete_coverage" and incomplete
+    if rule != rules[verdict] and not fallback and not unresolved and not coverage:
         raise ActionError("invalid recorded verdict rule")
     usage = mapping(result.get("usage"), "result usage")
     counters: list[int] = []

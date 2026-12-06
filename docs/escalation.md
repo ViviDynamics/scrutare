@@ -14,6 +14,11 @@ overrun and the stage the review fell back to, and states that it is not an
 approval. See
 [configuration](config.md#phase-allowances-and-overrun-fallback-opt-in-unmeasured).
 
+A panel review that a persona did not finish, with no blocking finding from the
+personas that did, also escalates, under `rule: incomplete_coverage`. Its summary
+names each missing persona with its status and reason and states that the review
+is incomplete. See [panel coverage](panel.md#coverage-corrections-and-verdicts).
+
 This is a component API. The strategy runner must supply trustworthy control
 flow evidence that it completed its bound without convergence. `Exhaustion`
 validates this assertion; it does not prove execution history. Session execution,
