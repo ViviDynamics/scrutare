@@ -327,6 +327,9 @@ DEFAULT_EXCLUDE: tuple[str, ...] = (
     "**/vendor/**", "**/node_modules/**",
     "*.min.js", "*.min.css", "*.snap",
 )
+# The documentation patterns among the defaults. With github.paths.review_docs_with_code, a
+# file these alone exclude is reviewed when the same change has code to review (#169).
+DOCS_PATTERNS: tuple[str, ...] = ("docs/**", "*.md")
 
 
 @dataclass(frozen=True)
@@ -335,10 +338,17 @@ class PathSettings:
     exclude: tuple[str, ...] = DEFAULT_EXCLUDE
     # Also leave out files the head's root .gitattributes marks linguist-generated.
     exclude_generated: bool = True
+    # Review a file that only DOCS_PATTERNS exclude when another changed file is reviewed.
+    # A configuration that leaves github.paths.exclude unset turns this on; an explicit list
+    # keeps it off unless the file sets it. Recorded only when on, so earlier records and
+    # explicit lists keep their bytes and meaning.
+    review_docs_with_code: bool = False
 
     def __post_init__(self) -> None:
         if type(self.exclude_generated) is not bool:
             raise ConfigError("github.paths.exclude_generated: expected a boolean")
+        if type(self.review_docs_with_code) is not bool:
+            raise ConfigError("github.paths.review_docs_with_code: expected a boolean")
 
 
 DEFAULT_CHECKS_TIMEOUT = 3600
@@ -673,6 +683,8 @@ class ReviewConfig:
             result["github"]["timing_footer"] = False
         if not self.github.paths.exclude_generated:
             result["github"]["paths"]["exclude_generated"] = False
+        if self.github.paths.review_docs_with_code:
+            result["github"]["paths"]["review_docs_with_code"] = True
         if not self.github.review_drafts:
             result["github"]["review_drafts"] = False
         if self.github.require_checks:
@@ -1061,7 +1073,7 @@ def _github(value: object) -> GitHubSettings:
                                         "checks_timeout_seconds", "quiet_seconds",
                                         "stop_superseded"))
     paths = _mapping(fields.get("paths", {}), "github.paths",
-                     ("include", "exclude", "exclude_generated"))
+                     ("include", "exclude", "exclude_generated", "review_docs_with_code"))
     footer = fields.get("timing_footer", True)
     if type(footer) is not bool:
         raise ConfigError("github.timing_footer: expected a boolean")
@@ -1075,6 +1087,7 @@ def _github(value: object) -> GitHubSettings:
             _strings(paths.get("include", []), "github.paths.include"),
             _strings(paths.get("exclude", list(DEFAULT_EXCLUDE)), "github.paths.exclude"),
             paths.get("exclude_generated", True),
+            paths.get("review_docs_with_code", "exclude" not in paths),
         ),
         footer,
         fields.get("review_drafts", True),

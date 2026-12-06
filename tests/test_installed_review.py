@@ -113,7 +113,7 @@ def test_installed_review_pipeline(
     gh_spec.write_text(json.dumps({
         "case": case, "diff": (SOURCE + DOCS).decode(),
         "files": [{"filename": "src/app.py", "status": "modified", "patch": "HOSTILE_FIELD"},
-                  {"filename": "docs/secret.md", "status": "modified"}],
+                  {"filename": "vendor/secret.md", "status": "modified"}],
         "metadata": {"number": 12, "state": "open", "merged": False,
                      "head": {"sha": "a" * 40}, "changed_files": 2,
                      "body": "RAW_BODY_SENTINEL", "base": {"ref": "main", "sha": "base123",

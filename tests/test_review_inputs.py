@@ -17,8 +17,8 @@ SOURCE = (
     b"@@ -1 +1 @@\r\n-old\r\n+new\r\n\\ No newline at end of file\r\n"
 )
 DOCS = (
-    b"diff --git a/docs/secret.md b/docs/secret.md\n"
-    b"--- a/docs/secret.md\n+++ b/docs/secret.md\n"
+    b"diff --git a/vendor/secret.md b/vendor/secret.md\n"
+    b"--- a/vendor/secret.md\n+++ b/vendor/secret.md\n"
     b"@@ -1 +1 @@\n-old\n+EXCLUDED_SENTINEL\n"
 )
 BINARY = (
@@ -61,7 +61,7 @@ def capture(tmp_path):
     save_json(run / "files.json", [
         {"filename": "src/app.py", "status": "modified", "patch": "HOSTILE_FIELD",
          "raw_url": "https://invalid/SECRET_URL", "body": "RAW_BODY_SENTINEL"},
-        {"filename": "docs/secret.md", "status": "modified"},
+        {"filename": "vendor/secret.md", "status": "modified"},
         {"filename": "image.bin", "status": "modified"},
         {"filename": "runner", "status": "modified"},
     ])
@@ -71,6 +71,35 @@ def capture(tmp_path):
     for name in ("reviews.json", "comments.json", "review_comments.json"):
         save_json(run / name, [{"body": "DISCUSSION_SENTINEL"}])
     return run
+
+
+def test_docs_a_code_change_edits_reach_reviewers_and_the_record(capture):
+    """A doc the change edits is reviewed beside its code by default (#169)."""
+    module = preparation()
+    files = read_json(capture / "files.json")
+    files[1]["filename"] = "docs/guide.md"
+    save_json(capture / "files.json", files)
+    (capture / "diff.patch").write_bytes(
+        SOURCE + DOCS.replace(b"vendor/secret.md", b"docs/guide.md") + BINARY + MODE)
+    config = parse_config(CONFIG)
+    assert config.github.paths.review_docs_with_code
+    inputs = module.prepare_review_inputs(capture, config)
+    assert inputs.effective_files == ("src/app.py", "docs/guide.md", "image.bin", "runner")
+    record = read_json(capture / "effective-files.json")
+    assert (record["files"], record["excluded"]) == (list(inputs.effective_files), [])
+    assert b"EXCLUDED_SENTINEL" in (inputs.root / "diff.patch").read_bytes()
+    # An explicit exclude list keeps leaving the doc out, as it always did.
+    import shutil
+
+    for name in ("review-inputs", "effective-files.json"):
+        path = capture / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    raw = CONFIG + b'github: {paths: {exclude: ["docs/**", "*.md"]}}\n'
+    (capture / "config.yaml").write_bytes(raw)
+    explicit = parse_config(raw)
+    save_json(capture / "config.json", explicit.to_dict())
+    inputs = module.prepare_review_inputs(capture, explicit)
+    assert inputs.effective_files == ("src/app.py", "image.bin", "runner")
 
 
 def test_prepares_minimal_filtered_artifacts_and_preserves_raw_evidence(capture):
@@ -83,10 +112,10 @@ def test_prepares_minimal_filtered_artifacts_and_preserves_raw_evidence(capture)
         "schema_version": 1, "head_sha": "abc123", "include": [],
         "exclude": list(parse_config(CONFIG).github.paths.exclude),
         "files": ["src/app.py", "image.bin", "runner"],
-        "excluded": [{"filename": "docs/secret.md", "reason": "pattern", "pattern": "docs/**",
-                      "changed_lines": 2}],
-        # Deliberate: the default exclude list grew (#113), and the hash binds it.
-        "config_sha256": "76bb502a967137457c27b650f14563bb839f8b9c3e1d61c44c29ccbd7cd9afa7",
+        "excluded": [{"filename": "vendor/secret.md", "reason": "pattern",
+                      "pattern": "*.md", "changed_lines": 2}],
+        # Deliberate: the default records review_docs_with_code (#169), and the hash binds it.
+        "config_sha256": "17ed8f36fdfc929179f49e6e6f20204c4e6a10bc139a1062b8f62e2bd4910498",
     }
     assert {p.name for p in inputs.root.iterdir()} == {"diff.patch", "files.json", "context.json"}
     assert (inputs.root / "diff.patch").read_bytes() == SOURCE + BINARY + MODE
@@ -411,7 +440,7 @@ def test_prepared_validation_rejects_descriptor_fields_that_disagree(capture, mu
     with pytest.raises(module.ReviewInputError):
         forged = replace(inputs, **{
             "root": {"root": capture}, "head": {"head_sha": "different"},
-            "files": {"effective_files": ("docs/secret.md",)},
+            "files": {"effective_files": ("vendor/secret.md",)},
         }[mutation])
         module.validate_prepared_inputs(forged)
 

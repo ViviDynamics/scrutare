@@ -981,7 +981,7 @@ def test_actual_panel_complete_correction_uses_only_remaining_allowance(
         {"request_id": "r9999", "file": "src/app.py", "line": 1, "side": "RIGHT"},
     ]})]}, "failed", False, 75, None),
     (100, {"replies": [text({"corrections": [
-        {"request_id": "r0001", "file": "docs/secret.md", "line": 1, "side": "RIGHT"},
+        {"request_id": "r0001", "file": "vendor/secret.md", "line": 1, "side": "RIGHT"},
     ]})]}, "complete", True, 75, "approve"),
 ])
 def test_actual_panel_correction_budget_and_fatal_boundaries(
@@ -1049,7 +1049,7 @@ def test_actual_panel_correction_tools_preserve_filtered_root(
         tool(args={"path": "../diff.patch"}, call_id="raw"),
         tool(args={"path": str(capture / "diff.patch")}, call_id="absolute-raw"),
         tool(args={"path": "../sessions/senior-dev/attempt-0001/session.json"}, call_id="sibling"),
-        tool(args={"path": "docs/secret.md"}, call_id="excluded"),
+        tool(args={"path": "vendor/secret.md"}, call_id="excluded"),
         tool("write", {"path": "diff.patch", "content": "changed"}, call_id="write"),
         tool("edit", {"path": "diff.patch", "old": "new", "new": "changed"}, call_id="edit"),
         tool("bash", {"command": "false"}, call_id="bash"),

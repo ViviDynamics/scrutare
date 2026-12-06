@@ -74,7 +74,7 @@ def test_empty_filtered_selection_stays_empty_for_every_persona(capture):
 @pytest.mark.parametrize("field,value", [
     ("root", "raw"), ("root", Path("review-inputs")), ("root", None),
     ("head_sha", "wrong"), ("head_sha", None),
-    ("effective_files", ["src/app.py"]), ("effective_files", ("docs/secret.md",)),
+    ("effective_files", ["src/app.py"]), ("effective_files", ("vendor/secret.md",)),
 ])
 def test_direct_prepared_constructor_rejects_malformed_fields(capture, field, value):
     inputs = prepare_review_inputs(capture, parse_config(CONFIG))

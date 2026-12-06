@@ -268,3 +268,75 @@ def test_docs_list_every_default_exclude_and_how_to_extend_them():
     assert "## Keep the defaults and add to them" in guide
     section = guide.split("## Keep the defaults and add to them", 1)[1].split("\n## ", 1)[0]
     assert all(f'"{pattern}"' in section for pattern in PathSettings().exclude)
+
+
+# Documentation a code change describes (#169).
+
+def docs_select(names, paths, generated=frozenset()):
+    from scrutare.engine.paths import parse_changed_files, select_changed_files
+
+    files = parse_changed_files([{"filename": name, "status": "modified"} for name in names])
+    return tuple(file.filename for file in select_changed_files(files, paths, generated))
+
+
+def test_docs_a_code_change_edits_are_reviewed_with_it():
+    paths = PathSettings(review_docs_with_code=True)
+    names = ("src/app.py", "docs/guide.md", "README.md", "uv.lock",
+             "vendor/lib/README.md", "pkg/vendor/notes.md")
+    # A file another default also matches stays out.
+    assert docs_select(names, paths) == ("src/app.py", "docs/guide.md", "README.md")
+    assert docs_select(names, PathSettings()) == ("src/app.py",)
+
+
+def test_a_docs_only_change_still_has_nothing_to_review():
+    from scrutare.engine.paths import ExcludedFile, excluded_changed_files, parse_changed_files
+
+    paths = PathSettings(review_docs_with_code=True)
+    assert docs_select(("docs/guide.md", "README.md", "uv.lock"), paths) == ()
+    # Generated or not-included code does not count as code to review.
+    assert docs_select(("README.md", "src/gen.py"), paths, frozenset({"src/gen.py"})) == ()
+    assert docs_select(("README.md", "other/x.py"),
+                       PathSettings(("src/**", "*.md"), review_docs_with_code=True)) == ()
+    files = parse_changed_files([{"filename": "README.md", "status": "modified"},
+                                 {"filename": "src/app.py", "status": "modified"}])
+    assert excluded_changed_files(files, paths) == ()
+    assert excluded_changed_files(files[:1], paths, changed_lines={"README.md": 4}) == (
+        ExcludedFile("README.md", "pattern", "*.md", 4),)
+
+
+def test_docs_with_code_follows_the_configuration_and_its_record():
+    import json
+
+    from scrutare.config import DEFAULT_EXCLUDE, parse_config
+
+    minimal = "models:\n  default:\n    model: test-model\n"
+    default = parse_config(minimal)
+    assert default.github.paths.review_docs_with_code is True
+    record = default.to_dict()
+    assert record["github"]["paths"]["review_docs_with_code"] is True
+    assert parse_config(json.dumps(record)) == default
+    # An explicit list replaces the defaults exactly as before, even one equal to them.
+    listed = json.dumps(list(DEFAULT_EXCLUDE))
+    explicit = parse_config(minimal + f"github: {{paths: {{exclude: {listed}}}}}\n")
+    assert explicit.github.paths == PathSettings()
+    assert "review_docs_with_code" not in explicit.to_dict()["github"]["paths"]
+    # So does a record from before this setting existed.
+    del record["github"]["paths"]["review_docs_with_code"]
+    assert parse_config(json.dumps(record)).github.paths.review_docs_with_code is False
+    chosen = parse_config(minimal + "github: {paths: {exclude: ['*.md'], "
+                                    "review_docs_with_code: true}}\n")
+    assert docs_select(("a.py", "b.md"), chosen.github.paths) == ("a.py", "b.md")
+    off = parse_config(minimal + "github: {paths: {review_docs_with_code: false}}\n")
+    assert off.github.paths == PathSettings()
+    with pytest.raises(ConfigError, match="github.paths.review_docs_with_code"):
+        parse_config(minimal + "github: {paths: {review_docs_with_code: 1}}\n")
+
+
+def test_docs_describe_reviewing_docs_with_code():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/path-filters.md").read_text(encoding="utf-8")
+    assert "## Documentation that a code change describes" in guide
+    assert "| `github.paths.review_docs_with_code` |" in (
+        root / "docs/config.md").read_text(encoding="utf-8")

@@ -84,7 +84,7 @@ class Objects:
             "tests/test_caller.py": b"assert caller()\n",
             "image.bin": b"\0binary",
             "runner": b"run()\n",
-            "docs/secret.md": b"documentation\n",
+            "vendor/secret.md": b"documentation\n",
             ".env": b"TOKEN=secret\n",
             "large.py": b"x" * 100,
         }
@@ -100,18 +100,18 @@ class Objects:
             return tuple(
                 {
                     "path": path,
-                    "mode": "040000" if path in ("src", "tests", "docs") else "100644",
-                    "type": "tree" if path in ("src", "tests", "docs") else "blob",
+                    "mode": "040000" if path in ("src", "tests", "vendor") else "100644",
+                    "type": "tree" if path in ("src", "tests", "vendor") else "blob",
                     "sha": (
-                        {"src": "e", "tests": "f", "docs": "d"}[path] * 40
-                        if path in ("src", "tests", "docs")
+                        {"src": "e", "tests": "f", "vendor": "d"}[path] * 40
+                        if path in ("src", "tests", "vendor")
                         else blob_id(self.content[path])
                     ),
                     "size": len(self.content.get(path, b"")),
                 }
                 for path in sorted(names)
             ) + ({"path": "link", "mode": "120000", "type": "blob", "sha": "d" * 40, "size": 9},)
-        directory = {"e" * 40: "src", "f" * 40: "tests", "d" * 40: "docs"}[sha]
+        directory = {"e" * 40: "src", "f" * 40: "tests", "d" * 40: "vendor"}[sha]
         return tuple(
             {
                 "path": path.split("/")[1],
@@ -135,7 +135,7 @@ def contextual(capture, *, caller=b"call_changed()\n", **limits):
     config = parse_config(
         CONFIG + b"context: {enabled: true, related_paths: [src/caller.py, "
         b"tests/test_caller.py, .env, large.py, missing.py, link], "
-        b'exclude: ["docs/**"]}\n'
+        b'exclude: ["vendor/**"]}\n'
     )
     config = replace(config, context=replace(config.context, **limits))
     metadata = read_json(capture / "metadata.json")
@@ -161,7 +161,7 @@ def test_context_capture_cross_file_and_explicit_omissions(capture):
         paths = {entry["path"]: entry for entry in entries if entry["side"] == side}
         assert paths["src/caller.py"]["reason"] == "explicit_related"
         assert paths["tests/test_caller.py"]["status"] == "captured"
-        assert paths["docs/secret.md"]["status"] == "excluded"
+        assert paths["vendor/secret.md"]["status"] == "excluded"
         assert paths[".env"]["status"] == "sensitive"
         assert paths["large.py"]["status"] == "oversized"
         assert paths["missing.py"]["status"] == "missing"
@@ -198,7 +198,7 @@ def test_context_include_can_expose_changed_file_without_anchor_eligibility(capt
     from scrutare.engine.review_inputs import prepare_review_inputs
 
     manifest = read_json(prepare_review_inputs(capture, config).root / "repository-context.json")
-    assert all(not e["eligible"] for e in manifest["entries"] if e["path"] == "docs/secret.md")
+    assert all(not e["eligible"] for e in manifest["entries"] if e["path"] == "vendor/secret.md")
 
 
 def test_ingestion_captures_context_at_fork_revisions(tmp_path):
@@ -418,7 +418,7 @@ def test_changed_path_excluded_from_findings_can_supply_context(capture):
     assert all(
         e["status"] == "captured" and not e["eligible"]
         for e in entries
-        if e["path"] == "docs/secret.md"
+        if e["path"] == "vendor/secret.md"
     )
     assert b"documentation" in b"".join(path.read_bytes() for path in inputs.root.iterdir())
     assert b"EXCLUDED_SENTINEL" not in (inputs.root / "diff.patch").read_bytes()

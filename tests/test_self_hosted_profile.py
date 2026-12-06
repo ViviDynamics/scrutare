@@ -205,8 +205,9 @@ def test_a_configuration_without_a_profile_records_and_launches_as_before():
         "verdict": {"blocking_categories": ["correctness", "security", "regression"],
                     "advisory_categories": ["style", "consistency", "docs"]},
         "github": {"post_mode": "review", "human_reviewers": [],
-                   # Deliberate: the default exclude list grew (#113).
-                   "paths": {"include": [], "exclude": list(PathSettings().exclude)}},
+                   # Deliberate: the default exclude list grew (#113); docs with code (#169).
+                   "paths": {"include": [], "exclude": list(PathSettings().exclude),
+                             "review_docs_with_code": True}},
     }, indent=2) + "\n"
     rail = config.models.default
     assert _rail_argv(rail, CAPABLE) + _rail_options(rail) == [

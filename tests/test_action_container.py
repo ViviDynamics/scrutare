@@ -252,7 +252,7 @@ def test_actual_action_container(tmp_path, candidate_image, case, initial, exit_
                 "diff": (SOURCE + DOCS).decode(),
                 "files": [
                     {"filename": "src/app.py", "status": "modified"},
-                    {"filename": "docs/secret.md", "status": "modified"},
+                    {"filename": "vendor/secret.md", "status": "modified"},
                 ],
                 "metadata": {
                     "number": 12,

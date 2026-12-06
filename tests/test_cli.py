@@ -32,8 +32,9 @@ NORMALIZED_CONFIG = {
     "github": {
         "post_mode": "review",
         "human_reviewers": [],
-        # Deliberate: the default exclude list grew (#113).
-        "paths": {"include": [], "exclude": list(PathSettings().exclude)},
+        # Deliberate: the default exclude list grew (#113), and docs review with code (#169).
+        "paths": {"include": [], "exclude": list(PathSettings().exclude),
+                  "review_docs_with_code": True},
     },
 }
 
