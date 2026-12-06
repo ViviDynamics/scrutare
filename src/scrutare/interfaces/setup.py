@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import yaml
 
-from scrutare.config import ConfigError, parse_config
+from scrutare.config import ConfigError, parse_repository_config
 from scrutare.engine.github import GitHubError, resolve_pr
 
 
@@ -26,7 +26,7 @@ def setup_review(pr: str, config: Path, model: str | None, provider: str,
             if base_url:
                 rail["base_url"] = base_url
             contents = yaml.safe_dump({"models": {"default": rail}}).encode()
-            parse_config(contents)
+            parse_repository_config(contents)
             # Publish complete bytes exclusively. A concurrent setup or user's file wins.
             with NamedTemporaryFile(dir=config.parent) as new:
                 new.write(contents)
@@ -37,7 +37,7 @@ def setup_review(pr: str, config: Path, model: str | None, provider: str,
                     pass
         if not config.is_file():
             raise ValueError("provide a regular configuration file")
-        parse_config(config.read_bytes())
+        parse_repository_config(config.read_bytes())
         nare = shutil.which("nare")
         if nare is None:
             raise ValueError("cannot find nare. Run the release installer and use its launcher")

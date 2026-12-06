@@ -10,7 +10,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from scrutare import __version__
-from scrutare.config import ConfigError, explain_config, parse_config
+from scrutare.config import (
+    STRATEGIES,
+    ConfigError,
+    apply_operator_defaults,
+    explain_config,
+    parse_config,
+)
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef, resolve_pr
 from scrutare.engine.preflight import PreflightError, not_started, run_preflight
 from scrutare.engine.review import (
@@ -64,6 +70,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     review.add_argument("--skip-preflight", action="store_true",
                         help="the caller already ran the configured models.preflight "
                              "checks (the App worker does)")
+    review.add_argument("--operator-default-strategy", choices=STRATEGIES,
+                        help="the strategy for a configuration that names none, recorded as "
+                             "operator_defaults (the App worker passes its operator's default)")
     replay = commands.add_parser(
         "replay", help="audit a stored verdict offline; no model or network",
         description="Recompute a stored verdict and compare saved and recorded posted identity.",
@@ -101,6 +110,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     config_bytes = _read_config(args.config)
     if config_bytes is None:
+        return 1
+    try:
+        # A repository's file may not claim an operator default; only the caller adds one.
+        config_bytes = apply_operator_defaults(
+            config_bytes, getattr(args, "operator_default_strategy", None))
+    except ConfigError as exc:
+        print(f"scrutare: {exc}", file=sys.stderr)
         return 1
     if args.command == "config":
         try:

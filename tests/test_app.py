@@ -991,9 +991,11 @@ class ConfigCLI(ReviewCLI):
     def __init__(self, client):
         super().__init__(client)
         self.configs = []
+        self.argvs = []
 
     def __call__(self, argv, **kwargs):
         self.configs.append(Path(argv[argv.index("--config") + 1]).read_bytes())
+        self.argvs.append(argv)
         return super().__call__(argv, **kwargs)
 
 
@@ -1016,14 +1018,19 @@ def test_without_an_operator_default_the_repository_configuration_is_used_unchan
     job, cli = review_with(tmp_path, client, settings(tmp_path))
     assert job["status"] == "posted"
     assert cli.configs == [client.config]
+    assert "--operator-default-strategy" not in cli.argvs[0]
 
 
 def test_an_operator_default_strategy_applies_when_the_repository_names_none(tmp_path):
-    from scrutare.config import parse_config
+    from scrutare.config import apply_operator_defaults, parse_config
     client = HoldClient()
     job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
     assert job["status"] == "posted"
-    config = parse_config(cli.configs[0])
+    # The repository's file is handed over as it reads; the CLI fills the default (#171).
+    assert cli.configs == [client.config]
+    argv = cli.argvs[0]
+    assert argv[argv.index("--operator-default-strategy") + 1] == "iterative"
+    config = parse_config(apply_operator_defaults(cli.configs[0], "iterative"))
     assert (config.strategy, config.default_strategy) == ("iterative", "iterative")
     # What the CLI records as the run's resolved configuration (config.json).
     assert config.to_dict()["operator_defaults"] == {"strategy": "iterative"}
@@ -1044,6 +1051,15 @@ def test_a_default_the_repository_settings_refuse_is_not_applied(tmp_path):
     job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
     assert job["status"] == "posted"
     assert cli.configs == [client.config]
+
+
+def test_an_operator_default_does_not_opt_a_repository_into_replies(tmp_path):
+    """replies.enabled needs the repository itself to name strategy iterative (#171)."""
+    client = HoldClient(b"replies: {enabled: true}\n")
+    job, cli = review_with(tmp_path, client, defaulted(tmp_path, "iterative"))
+    assert cli.configs == []
+    assert job["status"] == "failed"
+    assert "replies.enabled: requires strategy iterative" in job["result"]["error"]
 
 
 def test_a_repository_cannot_claim_an_operator_default(tmp_path):

@@ -595,11 +595,13 @@ def recover_jobs(settings: AppSettings, store: JobStore) -> int:
     return len(orphans)
 
 
-def _configuration(api: Any, settings: AppSettings, repository: str, token: str) -> bytes:
-    """The repository's scrutare.yaml, with the operator's default strategy (#110) filled in
-    when it names none. The CLI copies these bytes into the run, which records the default."""
-    return apply_operator_defaults(api.configuration(repository, token),
-                                   settings.default_strategy)
+def _configuration(api: Any, settings: AppSettings, repository: str,
+                   token: str) -> tuple[bytes, bytes]:
+    """The repository's scrutare.yaml as it reads, and with the operator's default strategy
+    (#110) filled in when it names none. The CLI is handed the first with the default and
+    fills it the same way (#171), so the repository's file never carries the record."""
+    original = api.configuration(repository, token)
+    return original, apply_operator_defaults(original, settings.default_strategy)
 
 
 def work_once(settings: AppSettings, store: JobStore, *, client: Any = None,
@@ -652,6 +654,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
         token = api.installation_token(job["repository"], job["installation"])
         reply = job["delivery"].startswith(REPLY_DELIVERY)
         raw: bytes | None = None
+        original = b""
         if not reply and not job["delivery"].startswith("api:"):
             # A late or redelivered event must not re-review a head already reviewed.
             prior = store.reviewed(job["repository"], job["number"],
@@ -660,7 +663,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
                 # Replies may have been coalesced into this job. Where the repository
                 # answers them, it still runs, and posts only for a trusted contest.
                 try:
-                    raw = _configuration(api, settings, job["repository"], token)
+                    original, raw = _configuration(api, settings, job["repository"], token)
                     reply = parse_config(raw).replies.enabled
                 except (AppError, ConfigError):
                     reply = False
@@ -668,7 +671,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
                     store.finish(job["id"], "superseded", {"superseded_by": prior})
                     return
         if raw is None:
-            raw = _configuration(api, settings, job["repository"], token)
+            original, raw = _configuration(api, settings, job["repository"], token)
         config = parse_config(raw)
         if reply and not config.replies.enabled:
             # Opt-in: without the setting a reply starts no review and spends nothing.
@@ -714,7 +717,7 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
                     return
                 checked = True
         config_path = root / "scrutare.yaml"
-        config_path.write_bytes(raw)
+        config_path.write_bytes(original)
         environment = worker_environment(token)
         environment["HOME"] = str(root)
         token_file = root / TOKEN_FILE
@@ -728,6 +731,8 @@ def run_job(settings: AppSettings, store: JobStore, job: dict[str, Any], *,
             argv.append("--replies-only")
         if checked:
             argv.append("--skip-preflight")
+        if settings.default_strategy is not None:
+            argv.extend(("--operator-default-strategy", settings.default_strategy))
         if settings.whole_review_retry:
             argv.extend(("--whole-review-retry", "--expected-head",
                          api.head(job["repository"], job["number"], token)))

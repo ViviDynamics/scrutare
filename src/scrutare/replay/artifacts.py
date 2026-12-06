@@ -216,7 +216,7 @@ def parse_policy(data: object) -> CapturedPolicy:
         # Recorded only when the App operator's default filled the strategy (#110).
         recorded = document["operator_defaults"]
         if (not isinstance(recorded, dict) or set(recorded) != {"strategy"}
-                or recorded["strategy"] != strategy):
+                or strategy is None or recorded["strategy"] != strategy):
             raise ReplayError("config.operator_defaults: expected the strategy the run applied")
         default = strategy
     return CapturedPolicy(settings, strategy, round_limit, document, default)

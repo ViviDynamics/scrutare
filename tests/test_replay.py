@@ -354,3 +354,36 @@ def test_an_operator_default_the_run_did_not_apply_is_refused(tmp_path, recorded
                                                       **config}))
     with pytest.raises(ReplayError, match="config.operator_defaults"):
         replay_run(tmp_path)
+
+
+@pytest.mark.parametrize(("yaml_text", "field"), [
+    # A default fills only a file that names no strategy (#171).
+    ("strategy: debate\noperator_defaults: {strategy: debate}\n", "config.yaml.strategy"),
+    ("strategy: debate\n", "config.yaml.strategy"),
+    # The run's file carries the record whenever the resolved configuration does.
+    ("rounds: {max: 3}\n", "config.yaml.operator_defaults.strategy"),
+])
+def test_a_recorded_operator_default_must_match_the_run_file(tmp_path, yaml_text, field):
+    from scrutare.replay import replay_run
+
+    bundle(tmp_path)
+    config = json.loads((tmp_path / "config.json").read_bytes())
+    config["strategy"] = "debate"
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"operator_defaults": {"strategy": "debate"}, **config}))
+    (tmp_path / "config.yaml").write_text(yaml_text)
+    result = replay_run(tmp_path)
+    assert result.exit_code == 1
+    assert AuditIssue("config_snapshots_disagree", field, "difference") in result.issues
+
+
+def test_an_operator_default_without_a_strategy_is_refused(tmp_path):
+    from scrutare.replay import ReplayError, replay_run
+
+    bundle(tmp_path)
+    config = json.loads((tmp_path / "config.json").read_bytes())
+    config.pop("strategy", None)
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"operator_defaults": {"strategy": None}, **config}))
+    with pytest.raises(ReplayError, match="config.operator_defaults"):
+        replay_run(tmp_path)

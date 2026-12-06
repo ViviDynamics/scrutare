@@ -1150,21 +1150,38 @@ _PROFILE_CONDITIONS: dict[str, Callable[["ReviewConfig"], bool]] = {
 
 
 def parse_config(data: bytes | str) -> ReviewConfig:
-    """Validate safe YAML and resolve defaults without any external requests."""
+    """Validate safe YAML and resolve defaults without any external requests.
+
+    This reads any configuration, including a run's own ``config.yaml`` and ``config.json``,
+    which may record ``operator_defaults``. A repository's file is read with
+    :func:`parse_repository_config` instead, which refuses that record.
+    """
     raw = _mapping(_load_yaml(data), "", _SECTIONS)
     if "profile" not in raw:
         return _parse(raw)
     return _resolve_profile(raw)[0]
 
 
+def parse_repository_config(data: bytes | str) -> ReviewConfig:
+    """A repository's configuration file, which may not claim an operator default (#171)."""
+    return parse_config(apply_operator_defaults(
+        data.encode("utf-8") if isinstance(data, str) else data, None))
+
+
 def apply_operator_defaults(data: bytes, strategy: Strategy | None) -> bytes:
     """A repository file with the App operator's default strategy filled in (#110).
 
-    The file comes back unchanged when there is no default, when it names a strategy, or
-    when its other settings refuse the default (or it does not parse), so it reads exactly as
-    it did. Otherwise its settings are written again with ``operator_defaults.strategy``,
-    which sets the strategy and is recorded in the run's resolved configuration. A
-    repository may not write that record itself.
+    A file that contains ``operator_defaults`` is refused: only the operator supplies it,
+    after the file is read (#171). Otherwise the file comes back unchanged when there is no
+    default, when it names a strategy, when it is refused on its own, or when its settings
+    refuse the default, so a default never changes whether a file is accepted. Otherwise
+    ``operator_defaults: {strategy: ...}`` is added, which sets the strategy and is recorded
+    in the run's resolved configuration.
+
+    The record is added in front of the file's own text, so nothing else is written again.
+    The result must load as exactly the file's own settings plus that record. When it does
+    not (a flow mapping or a document marker, say), a YAML rewrite is tried under the same
+    check, and when neither holds the file comes back unchanged.
     """
     try:
         raw = _mapping(_load_yaml(data), "", _SECTIONS)
@@ -1174,13 +1191,44 @@ def apply_operator_defaults(data: bytes, strategy: Strategy | None) -> bytes:
         raise ConfigError("operator_defaults: set by the App operator, not the repository")
     if strategy is None or "strategy" in raw:
         return data
-    filled = {"operator_defaults": {"strategy": strategy}, **raw}
-    written = yaml.safe_dump(filled, sort_keys=False, allow_unicode=True).encode("utf-8")
     try:
-        parse_config(written)
+        parse_config(data)
     except ConfigError:
+        # A default must not make a refused file valid: replies.enabled, for one, needs
+        # the repository itself to name strategy iterative.
         return data
-    return written
+    expected = {"operator_defaults": {"strategy": strategy}, **raw}
+    candidates = []
+    try:
+        candidates.append(f"operator_defaults: {{strategy: {strategy}}}\n"
+                          + data.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        pass  # Another encoding YAML accepts; only the rewrite can carry it.
+    candidates.append(yaml.safe_dump(expected, sort_keys=False, allow_unicode=True))
+    for candidate in candidates:
+        try:
+            # Compared as loaded values, so a rewrite that alters any setting is refused.
+            if not _same_value(_load_yaml(candidate), expected):
+                continue
+            parse_config(candidate)
+        except ConfigError:
+            continue
+        return candidate.encode("utf-8")
+    return data
+
+
+def _same_value(left: object, right: object) -> bool:
+    """Equal and of the same types throughout, so ``1`` never stands in for ``true``."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        assert isinstance(right, dict)
+        return left.keys() == right.keys() and all(
+            _same_value(value, right[key]) for key, value in left.items())
+    if isinstance(left, list):
+        assert isinstance(right, list)
+        return len(left) == len(right) and all(map(_same_value, left, right))
+    return left == right
 
 
 def explain_config(data: bytes | str) -> dict[str, Any]:

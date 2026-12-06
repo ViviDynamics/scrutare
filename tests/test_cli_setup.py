@@ -47,3 +47,16 @@ def test_missing_model_or_invalid_existing_config_is_diagnosed_privately(
     assert not captured.out
     assert "credential-shaped-private-value" not in captured.err
     assert config.read_bytes() == b"credential-shaped-private-value: ["
+
+
+def test_setup_refuses_a_file_that_claims_an_operator_default(tmp_path, monkeypatch, capsys):
+    """The App would fail such a file, so setup does too (#171)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "nare").touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    config = tmp_path / "scrutare.yaml"
+    config.write_bytes(b"models: {default: {model: m}}\noperator_defaults: {strategy: debate}\n")
+    assert main(["setup", "--pr", URL]) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "invalid configuration" in captured.err

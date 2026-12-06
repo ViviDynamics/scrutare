@@ -88,6 +88,16 @@ def test_config_failure_is_tool_error_and_server_survives(tmp_path, monkeypatch)
     assert "result" in call(request("tools/list"))
 
 
+def test_a_file_that_claims_an_operator_default_is_a_tool_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(
+        b"models: {default: {model: m}}\noperator_defaults: {strategy: debate}\n")
+    response = call(request("tools/call", {"name": "review", "arguments": {"pr": "1"}}))
+    assert response["result"]["isError"] is True
+    assert "operator_defaults" in response["result"]["content"][0]["text"]
+    assert not (tmp_path / ".scrutare").exists()
+
+
 def test_stdio_module_outputs_only_json_and_handles_final_unterminated_line():
     process = subprocess.run([sys.executable, "-m", "scrutare.interfaces.mcp"],
                              input=request("initialize") + "\n" + request("tools/list", id=2),
