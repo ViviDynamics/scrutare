@@ -109,6 +109,32 @@ def test_relocate_blank_must_be_a_boolean(value):
         payload(finding(2, citation(1, 4)), relocate_blank=value)
 
 
+def test_left_anchor_in_a_renamed_file_matches_its_base_path_citation():
+    from scrutare.poster import build_review_payload
+
+    renamed = (
+        "diff --git a/old.py b/new.py\n"
+        "similarity index 50%\n"
+        "rename from old.py\n"
+        "rename to new.py\n"
+        "--- a/old.py\n"
+        "+++ b/new.py\n"
+        "@@ -1,3 +1,1 @@\n"
+        "-first\n"
+        "-\n"
+        "-third\n"
+        "+only\n"
+    )
+    source = Finding(Anchor("new.py", 2, "LEFT"), "correctness", "Dropped", "Lost lines",
+                     "senior-dev", EvidenceV2("Load", (), "a", "b", "c", (
+                         Citation("base", "b" * 40, "old.py", 2, 3, "c" * 64,
+                                  validation="valid"),)), "c0003")
+    verdict = derive_verdict(dedupe_findings([source]), VerdictSettings())
+    result = build_review_payload(verdict, renamed, head_sha=SHA, strategy="panel",
+                                  post_mode="review", run_id=RUN_ID)
+    assert [comment.anchor for comment in result.comments] == [Anchor("new.py", 3, "LEFT")]
+
+
 def _run(tmp_path, comments=None):
     if comments is not None:
         (tmp_path / "posting.json").write_text("{}")
