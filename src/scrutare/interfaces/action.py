@@ -43,7 +43,7 @@ class MissingConfigError(ActionError):
         )
 
 
-def scalar(value: object, name: str = "scalar") -> str:
+def scalar(value: object, name: str) -> str:
     # Messages name the field, never its value: a value can carry anything.
     if (
         not isinstance(value, str)
@@ -61,14 +61,14 @@ def release_version(value: object) -> str:
     return value
 
 
-def repository(value: object, name: str = "repository") -> str:
+def repository(value: object, name: str) -> str:
     text = scalar(value, name)
     if REPOSITORY.fullmatch(text) is None or any(part in {".", ".."} for part in text.split("/")):
         raise ActionError(f"invalid {name}")
     return text
 
 
-def relative_path(value: object, name: str = "relative path") -> Path:
+def relative_path(value: object, name: str) -> Path:
     text = scalar(value, name)
     if (
         text.startswith("/")
@@ -79,7 +79,7 @@ def relative_path(value: object, name: str = "relative path") -> Path:
     return Path(text)
 
 
-def absolute_path(value: object, name: str = "runner path") -> Path:
+def absolute_path(value: object, name: str) -> Path:
     text = scalar(value, name)
     path = Path(text)
     if not path.is_absolute() or ":" in text or "\\" in text or ".." in path.parts:
@@ -122,13 +122,13 @@ def document(raw: bytes, name: str) -> dict[str, object]:
     return cast("dict[str, object]", value)
 
 
-def mapping(value: object, name: str = "event object") -> dict[str, object]:
+def mapping(value: object, name: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ActionError(f"invalid {name}")
     return cast("dict[str, object]", value)
 
 
-def positive_number(value: object, name: str = "PR number") -> int:
+def positive_number(value: object, name: str) -> int:
     if type(value) is not int or value <= 0:
         raise ActionError(f"a positive {name} is required")
     return value
@@ -156,8 +156,8 @@ def prepare() -> int:
     }:
         raise ActionError("unsupported PR action")
     pr = mapping(event.get("pull_request"), "event pull_request")
-    number = positive_number(pr.get("number"))
-    if positive_number(event.get("number")) != number:
+    number = positive_number(pr.get("number"), "event pull_request.number")
+    if positive_number(event.get("number"), "event number") != number:
         raise ActionError("inconsistent PR number")
     repo = repository(os.environ["GITHUB_REPOSITORY"], "GITHUB_REPOSITORY")
     base = mapping(pr.get("base"), "event pull_request.base")
@@ -249,14 +249,14 @@ def validate_success(
     """Validate the producer's success envelope without recomputing its verdict."""
     if result.get("accounting_complete") is not True:
         raise ActionError("successful accounting must be complete")
-    if scalar(result.get("panel_status")) not in {"complete", "partial"}:
+    if scalar(result.get("panel_status"), "result panel_status") not in {"complete", "partial"}:
         raise ActionError("invalid successful panel status")
     rules = {
         "approve": "no_blocking_findings",
         "changes_requested": "any_blocking_finding",
         "escalated": "rounds_exhausted_without_convergence",
     }
-    rule = scalar(result.get("rule"))
+    rule = scalar(result.get("rule"), "result rule")
     # An opt-in phase overrun fallback escalates under its own rule and names its record.
     fallback = (verdict == "escalated" and rule == "phase_overrun_fallback"
                 and isinstance(result.get("degraded"), dict))
@@ -264,7 +264,7 @@ def validate_success(
     unresolved = verdict == "escalated" and rule == "unresolved_semantic_assessment"
     if rule != rules[verdict] and not fallback and not unresolved:
         raise ActionError("invalid recorded verdict rule")
-    usage = mapping(result.get("usage"))
+    usage = mapping(result.get("usage"), "result usage")
     counters: list[int] = []
     for field in ("input", "output", "cache_read", "cache_write", "total"):
         value = usage.get(field)
@@ -273,24 +273,26 @@ def validate_success(
         counters.append(value)
     if sum(counters[:4]) != counters[4]:
         raise ActionError("inconsistent successful token total")
-    receipt = mapping(result.get("review"))
-    review_id = positive_number(receipt.get("review_id"))
+    receipt = mapping(result.get("review"), "result review receipt")
+    review_id = positive_number(receipt.get("review_id"), "result review_id")
     expected_url = (
         rf"https://github\.com/(?i:{re.escape(repo)})/pull/{pr}"
         f"#pullrequestreview-{review_id}"
     )
+    html_url = scalar(receipt.get("html_url"), "result review html_url")
     if (
-        re.fullmatch(expected_url, scalar(receipt.get("html_url"))) is None
+        re.fullmatch(expected_url, html_url) is None
         or receipt.get("commit_id") != head
     ):
         raise ActionError("review receipt does not bind this PR and captured head")
-    if not isinstance(receipt.get("body"), str) or scalar(receipt.get("state")) not in {
+    state = scalar(receipt.get("state"), "result review state")
+    if not isinstance(receipt.get("body"), str) or state not in {
         "APPROVED",
         "CHANGES_REQUESTED",
         "COMMENTED",
     }:
         raise ActionError("invalid review receipt content")
-    login = scalar(receipt.get("login"))
+    login = scalar(receipt.get("login"), "result review login")
     if (
         len(login.removesuffix("[bot]")) > 39
         or re.fullmatch(
@@ -329,7 +331,7 @@ def review() -> int:
     repo = repository(state.get("repository"), "state repository")
     if repo != repository(os.environ["GITHUB_REPOSITORY"], "GITHUB_REPOSITORY"):
         raise ActionError("state belongs to another repository")
-    number = positive_number(state.get("pr"))
+    number = positive_number(state.get("pr"), "state PR number")
     config_relative = relative_path(state.get("config"), "config input")
     base_sha = scalar(state.get("base_sha"), "state base SHA")
     if SHA.fullmatch(base_sha) is None:

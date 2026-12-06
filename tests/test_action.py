@@ -751,6 +751,21 @@ def test_review_reports_an_invalid_cli_result_by_name(runner, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "scenario,message",
+    [
+        ({"record": {"usage": None}}, "invalid result usage"),
+        ({"receipt": {"review_id": 0}}, "a positive result review_id is required"),
+        ({"receipt": {"login": ""}}, "invalid result review login"),
+    ],
+)
+def test_review_blames_the_cli_result_field_not_the_event(runner, tmp_path, scenario, message):
+    env, _, _, _ = review_context(runner, tmp_path, scenario)
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert result.stderr.decode() == f"scrutare action: {message}\n"
+
+
+@pytest.mark.parametrize(
     "change,message",
     [
         ({"drop": "GITHUB_RUN_ID"}, "required environment variable 'GITHUB_RUN_ID' is not set"),
