@@ -112,6 +112,10 @@ class Verdict:
                 or any(not isinstance(entry, MissingPersona) for entry in self.missing)
                 or len({entry.persona for entry in self.missing}) != len(self.missing)):
             raise FindingError("incomplete_coverage: expected distinct MissingPersona values")
+        if self.missing and self.exhaustion is not None:
+            # Only a single panel pass records missing personas; an exhausted escalation
+            # would render without them.
+            raise FindingError("incomplete_coverage: cannot combine with exhaustion")
         if not isinstance(self.findings, tuple) or any(
             not isinstance(finding, MergedFinding) for finding in self.findings
         ):

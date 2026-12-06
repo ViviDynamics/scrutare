@@ -104,6 +104,14 @@ def test_the_posted_review_names_who_did_not_finish():
             "come from the personas that did. It is not an approval.") in payload.body
 
 
+def test_missing_personas_never_combine_with_exhaustion():
+    from scrutare.findings import Exhaustion, FindingError
+
+    with pytest.raises(FindingError, match="exhaustion"):
+        derive_verdict((), VerdictSettings(), missing=MISSING,
+                       exhaustion=Exhaustion("panel", 1, 1))
+
+
 def test_a_clean_partial_review_is_an_escalation_not_an_approval():
     verdict = derive_verdict((), VerdictSettings(), missing=MISSING)
     assert verdict.verdict == "escalated" and verdict.rule == "incomplete_coverage"
