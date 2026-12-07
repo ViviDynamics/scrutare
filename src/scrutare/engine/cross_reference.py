@@ -197,7 +197,7 @@ def extract_names(diff: bytes, *, limit: int, added: frozenset[str] = frozenset(
                         # A packaged file and its target path share one base name.
                         key = (kind, term if kind == "packaged_file" and term else token)
                         if (term is None or token in existing[kind] or key in seen
-                                or not distinct - {term}):
+                                or len(distinct) <= (term in distinct)):
                             continue
                         seen.add(key)
                         if len(names) == limit:
