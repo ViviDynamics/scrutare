@@ -252,6 +252,8 @@ the check still runs: an advisory flag is listed on the usual "Nothing to review
 comment, and a blocking one makes the review request changes (in `review` post
 mode), with a body that says nothing was read and that the check flagged a
 blocking file.
+A replies-only run still posts that blocking review when the captured reviews
+hold no Scrutare review of the head; otherwise it posts nothing more, as before.
 
 Under the iterative strategy, a head reviewed before this check existed has a
 saved verdict without check findings. If that head commits a flagged file, the

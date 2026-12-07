@@ -335,3 +335,38 @@ def test_a_review_of_nothing_with_a_blocking_flag_requests_changes(tmp_path, mon
     assert "not an approval" not in posted.body
     assert "(consistency, blocking)" in posted.body
     assert replay_run(result.run_dir).exit_code == 0
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch, reviewed):
+    class NodeModulesClient(CaptureClient):
+        def get_diff(self, ref):
+            return ("diff --git a/web/node_modules/pkg/index.js b/web/node_modules/pkg/index.js\n"
+                    "new file mode 100644\n--- /dev/null\n+++ b/web/node_modules/pkg/index.js\n"
+                    "@@ -0,0 +1 @@\n+x\n")
+
+        def get_files(self, ref):
+            return [{"filename": "web/node_modules/pkg/index.js", "status": "added"}]
+
+        def get_reviews(self, ref):
+            return [{"id": 7, "commit_id": SHA, "state": "COMMENTED",
+                     "body": "Scrutare review\n\n<!-- scrutare-run:" + "0" * 32 + " -->"}
+                    ] if reviewed else []
+
+    module = service()
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("a review of nothing must not start a session")
+
+    monkeypatch.setattr(module, "run_review", no_session)
+    raw = RAW + (b"strategy: iterative\nreplies: {enabled: true}\n"
+                 b"verdict: {blocking_categories: [correctness, security, regression, "
+                 b"consistency], advisory_categories: [style, docs]}\n")
+    poster = FakePoster()
+    result = asyncio.run(module.review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=NodeModulesClient(),
+        review_client=poster, replies_only=True))
+    assert result.verdict == "changes_requested"
+    assert [posted.event for posted in poster.creates] == ([] if reviewed
+                                                           else ["REQUEST_CHANGES"])

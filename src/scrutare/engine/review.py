@@ -180,6 +180,18 @@ def _noop(run_dir: Path) -> dict[str, Any] | None:
     return record
 
 
+def _scrutare_reviewed(run_dir: Path, head: str) -> bool:
+    """Whether the captured reviews hold a Scrutare review of this head."""
+    try:
+        reviews = json.loads((run_dir / "reviews.json").read_bytes())
+    except (OSError, ValueError):
+        return True  # Unreadable: keep the earlier rule and post nothing more.
+    return not isinstance(reviews, list) or any(
+        isinstance(review, dict) and review.get("commit_id") == head
+        and isinstance(review.get("body"), str) and "<!-- scrutare-run:" in review["body"]
+        for review in reviews)
+
+
 def _covers_some(panel: PanelResult) -> bool:
     """A verdict that names the personas that did not finish, covering the rest.
 
@@ -238,8 +250,12 @@ async def review_pr(
             verdict = derive_verdict((), config.verdict, evidence_version=2 if (
                 config.findings.evidence == "v2") else 1,
                 checks=record_artifact_check(run_dir, config))
-            posted = None if replies_only else post_review(run_dir, verdict,
-                                                           client=review_client)
+            # A replies-only run posts no second comment for a head already reviewed, but
+            # a blocking artifact finding on a head with no Scrutare review yet is posted.
+            posted = None if replies_only and (
+                verdict.verdict != "changes_requested"
+                or _scrutare_reviewed(run_dir, noop["head_sha"])) else post_review(
+                    run_dir, verdict, client=review_client)
             confirmed = posted is not None
             delivered = (post_replies(run_dir, config, client=review_client)
                          if config.replies.enabled else None)
