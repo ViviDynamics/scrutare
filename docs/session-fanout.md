@@ -115,8 +115,11 @@ Where the runtime lists it (nare 2026.12.1), every invocation also sets
 `off`; correction turns and the route preflight always send `off`. nare's
 command-line default for the option is 0.85, and a run that answers on that
 final turn ends `done` with stop reason `budget_wrapup`, which Scrutare records
-as `partial`, reason `stopped_early`, never `complete`. Replay checks that each
-recorded session sent the configured value once and each correction sent `off`.
+as `partial`, reason `stopped_early`, never `complete`. Inspection refuses a
+runtime from 2026.12.1 on that does not list the option. Replay checks, by the
+release each session recorded rather than by the flag itself, that every session
+on such a runtime sent the configured value once, that none on an earlier
+runtime sent it, and that each correction sent `off`.
 `--budget-cache-read-weight` is not sent.
 
 Nare's additive wire `usage.total` is checked against the four disjoint counters

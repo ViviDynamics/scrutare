@@ -480,6 +480,12 @@ async def inspect_nare_runtime(runtime: NareRuntime) -> NareCapability:
                     "contract: expected supported contract 1, 2, 3 or 4 and matching release")
             # Contracts 1 and 2 keep their release-number rules, whatever they advertise.
             flags = _flags(contract) if modern_contract(contract["contract"]) else None
+            if (_release(version) >= WRAPUP_RELEASE
+                    and not any(flag.name == "--budget-wrapup" and flag.takes_value
+                                for flag in flags or ())):
+                # Every release from 2026.12.1 has the final answer turn on by default, so
+                # one that does not list the option could not be told the configured share.
+                raise SessionRuntimeError("contract: expected advertised run flags")
             modes, providers, by_provider = _structured_output(contract, flags)
             return NareCapability(
                 version, contract["contract"], modes, _proxy_num_retries(contract, flags),
@@ -956,6 +962,13 @@ def _unasked_capacity(sent: list[str], *, queued: bool, limited: bool) -> bool:
 
 # What --budget-wrapup is sent when an invocation takes no final answer turn.
 WRAPUP_OFF = "off"
+# The first nare release with the final answer turn; every later one lists the option.
+WRAPUP_RELEASE = (2026, 12, 1)
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """A checked release's CalVer numbers, for ordering."""
+    return tuple(map(int, version.split(".")))
 
 
 def wrapup_value(share: float | None) -> str:

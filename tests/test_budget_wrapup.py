@@ -8,11 +8,12 @@ from scrutare.replay.audit import _budget_wrapup_issues
 MINIMAL = "models:\n  default:\n    model: test-model\n"
 
 
-def invocation(run_dir, persona, attempt, *flags):
+def invocation(run_dir, persona, attempt, *flags, version="2026.12.1"):
     path = run_dir / "sessions" / persona / f"attempt-{attempt:04d}"
     path.mkdir(parents=True)
     argv = ["/opt/nare/bin/nare", "run", "Review the captured changes", *flags]
-    (path / "invocation.json").write_text(json.dumps({"argv": argv}))
+    record = {"argv": argv, **({} if version is None else {"nare_version": version})}
+    (path / "invocation.json").write_text(json.dumps(record))
 
 
 def codes(run_dir, document):
@@ -22,14 +23,31 @@ def codes(run_dir, document):
 def test_each_session_sent_the_default_share_once(tmp_path):
     document = parse_config(MINIMAL).to_dict()
     invocation(tmp_path, "security", 1, "--budget-wrapup", "0.85")
-    # A runtime before 2026.12.1 lists no option: nothing sent, nothing audited.
-    invocation(tmp_path, "devops", 1, "--budget-tokens", "100")
+    # A runtime before 2026.12.1 lists no option: nothing sent, nothing to audit.
+    invocation(tmp_path, "devops", 1, "--budget-tokens", "100", version="2026.11.135")
     assert codes(tmp_path, document) == []
     invocation(tmp_path, "senior-dev", 1, "--budget-wrapup", "off")
     invocation(tmp_path, "junior-dev", 1, "--budget-wrapup", "0.85", "--budget-wrapup=0.85")
     assert codes(tmp_path, document) == [
         ("budget_wrapup_unrecorded", "sessions/junior-dev/attempt-0001/invocation.json"),
         ("budget_wrapup_unrecorded", "sessions/senior-dev/attempt-0001/invocation.json")]
+
+
+def test_the_runtime_release_not_the_flag_decides_whether_it_was_owed(tmp_path):
+    document = parse_config(MINIMAL + "budgets: {wrapup: false}\n").to_dict()
+    # Left out on a 2026.12.1 session, nare would have applied its own 0.85.
+    invocation(tmp_path, "security", 1, "--budget-tokens", "100")
+    invocation(tmp_path, "devops", 1, "--budget-tokens", "100", version="2026.12.7")
+    # Sent to a runtime from before the option existed, which would have refused it.
+    invocation(tmp_path, "senior-dev", 1, "--budget-wrapup", "off", version="2026.11.135")
+    # No recorded release: only a flag that is there is checked.
+    invocation(tmp_path, "junior-dev", 1, "--budget-tokens", "100", version=None)
+    invocation(tmp_path, "testing", 1, "--budget-wrapup", "0.85", version=None)
+    assert codes(tmp_path, document) == [
+        ("budget_wrapup_unrecorded", "sessions/devops/attempt-0001/invocation.json"),
+        ("budget_wrapup_unrecorded", "sessions/security/attempt-0001/invocation.json"),
+        ("budget_wrapup_unrecorded", "sessions/senior-dev/attempt-0001/invocation.json"),
+        ("budget_wrapup_unrecorded", "sessions/testing/attempt-0001/invocation.json")]
 
 
 def test_a_configured_share_or_off_is_what_each_session_must_send(tmp_path):

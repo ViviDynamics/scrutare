@@ -1061,12 +1061,15 @@ def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIs
 def _budget_wrapup_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ...]:
     """Bind each session's --budget-wrapup to the configured final answer turn.
 
-    A runtime that offers the option (nare 2026.12.1) is always sent it, once, with the
-    configured share or ``off``. Sessions launched without it ran on a runtime that has no
-    final turn, as every earlier bundle did, and are not audited.
+    A runtime from the release that introduced the option (nare 2026.12.1) on is always sent
+    it, once, with the configured share or ``off``: left out, nare would apply its own
+    default. Whether a session's runtime had it comes from the release the session recorded
+    (bound to its retained runtime identity by the native recovery audit), never from the
+    flag's own presence. An earlier runtime has no final turn and is sent none, as every
+    earlier bundle shows.
     """
     from scrutare.config import BUDGET_WRAPUP
-    from scrutare.engine.nare_session import wrapup_value
+    from scrutare.engine.nare_session import WRAPUP_RELEASE, wrapup_value
 
     budgets = config_data.get("budgets") if isinstance(config_data, dict) else None
     share = budgets.get("wrapup", BUDGET_WRAPUP) if isinstance(budgets, dict) else BUDGET_WRAPUP
@@ -1074,10 +1077,25 @@ def _budget_wrapup_issues(run_dir: Path, config_data: object) -> tuple[AuditIssu
                 if type(share) in (int, float) else None)
     issues = []
     for attempt, document in _invocations(_session_records(run_dir)):
-        argv = document.get("argv") if isinstance(document, dict) else None
-        if not isinstance(argv, list) or "--budget-wrapup" not in _names(argv):
+        record = document if isinstance(document, dict) else {}
+        argv, version = record.get("argv"), record.get("nare_version")
+        names = _names(argv) if isinstance(argv, list) else []
+        release = (tuple(map(int, version.split(".")))
+                   if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                   else None)
+        if release is None:
+            # No release to judge by: a flag that is there must still be the configured one.
+            offered = "--budget-wrapup" in names
+        else:
+            offered = release >= WRAPUP_RELEASE
+        if not offered:
+            if "--budget-wrapup" in names:
+                issues.append(AuditIssue(
+                    "budget_wrapup_unrecorded",
+                    attempt.relative_to(run_dir).as_posix() + "/invocation.json", "invalid"))
             continue
-        if (expected is None or _names(argv).count("--budget-wrapup") != 1
+        if (expected is None or not isinstance(argv, list)
+                or names.count("--budget-wrapup") != 1
                 or _flag(argv, "--budget-wrapup") != expected):
             issues.append(AuditIssue(
                 "budget_wrapup_unrecorded",
