@@ -317,6 +317,284 @@ def validate_success(
         raise ActionError("invalid review receipt identity")
 
 
+# A failed CLI run is otherwise visible only inside the evidence artifact, and a caller
+# that sets continue-on-error sees a green job. These limits bound what the log repeats.
+TAIL_BYTES = 64 * 1024
+TAIL_LINES = 20
+LINE_CHARS = 500
+EVIDENCE_BYTES = 4 * 1024 * 1024
+# Environment variables whose values never reach the log, plus any name that looks secret.
+SECRET_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"})
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|(?:^|_)KEY(?:$|_)|APIKEY")
+# Docker writes image pull progress to stderr before the CLI starts.
+PULL_NOISE = re.compile(
+    r"Unable to find image .* locally"
+    r"|\S+: Pulling from .*"
+    r"|[0-9a-f]{12}: (?:Pulling fs layer|Waiting|Downloading|Verifying Checksum"
+    r"|Download complete|Extracting|Pull complete|Already exists|Retrying).*"
+    r"|Digest: sha256:[0-9a-f]+"
+    r"|Status: (?:Downloaded newer image|Image is up to date) for .*"
+)
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+PROVIDER_KINDS = {
+    "connection": "provider connection error",
+    "auth": "provider refused the credentials",
+    "server": "provider server error",
+}
+
+
+def secret_values() -> list[str]:
+    """Every credential value, whatever its length, and each form normalization can leave.
+
+    A value is matched whole in the raw text, then as its lines, stripped and without
+    control characters, so splitting or cleaning a line cannot hide any part of it.
+    """
+    values: set[str] = set()
+    for name, value in os.environ.items():
+        if name not in SECRET_NAMES and not SECRET_NAME.search(name.upper()):
+            continue
+        values.add(value)
+        for part in re.split(r"[\r\n]+", value):
+            values.add(part)
+            values.add(part.strip())
+            values.add("".join(c for c in part if unicodedata.category(c) != "Cc").strip())
+    values.discard("")
+    # Longest first, so a secret containing another is replaced whole.
+    return sorted(values, key=len, reverse=True)
+
+
+def redact(text: str, secrets: Sequence[str]) -> str:
+    for value in secrets:
+        text = text.replace(value, "***")
+    return text
+
+
+def owned_bytes(path: Path, limit: int, *, tail: bool = False) -> tuple[bytes, bool] | None:
+    """Read a regular file this user owns without following a symlink, or None.
+
+    Returns the bytes and whether they are only the file's tail.
+    """
+    try:
+        checked_path(path, regular=True)
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except (ActionError, OSError):
+        return None
+    with os.fdopen(descriptor, "rb") as stream:
+        status = os.fstat(stream.fileno())
+        if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid():
+            return None
+        if status.st_size <= limit:
+            return stream.read(limit), False
+        if not tail:
+            return None
+        stream.seek(status.st_size - limit)
+        return stream.read(limit), True
+
+
+def owned_directory(path: Path) -> bool:
+    try:
+        checked_path(path)
+        status = path.lstat()
+    except (ActionError, OSError):
+        return False
+    return stat.S_ISDIR(status.st_mode) and status.st_uid == os.getuid()
+
+
+def stderr_tail(path: Path, secrets: Sequence[str]) -> list[str]:
+    """The CLI's final stderr lines, redacted and without Docker pull progress."""
+    read = owned_bytes(path, TAIL_BYTES, tail=True)
+    if read is None:
+        return []
+    raw, cut = read
+    # Redact whole values first, before splitting or cleaning can break one apart.
+    decoded = redact(raw.decode("utf-8", errors="replace"), secrets)
+    lines = decoded.replace("\r", "\n").split("\n")
+    if cut:
+        lines = lines[1:]  # The first line may begin mid-line, even mid-secret.
+    kept: list[str] = []
+    for line in lines:
+        text = ANSI.sub("", line)
+        text = "".join(char for char in text if unicodedata.category(char) != "Cc").strip()
+        if not text or PULL_NOISE.fullmatch(text):
+            continue
+        # Again after cleaning, and before shortening, so no cut leaves part of a secret.
+        text = redact(text, secrets)
+        if len(text) > LINE_CHARS:
+            text = text[:LINE_CHARS] + "..."
+        kept.append(text)
+    return kept[-TAIL_LINES:]
+
+
+def provider_kind(record: dict[str, object]) -> str | None:
+    """The kind of a nare result record's failed request: connection, auth or server."""
+    failure = record.get("failure")
+    if isinstance(failure, dict):
+        status, reason = failure.get("status"), failure.get("reason")
+        if type(status) is int and status in (401, 403):
+            return "auth"
+        if (type(status) is int and 500 <= status <= 599) or reason == "overloaded":
+            return "server"
+        if reason == "connection" and status is None:
+            return "connection"
+        return None
+    # A runtime without nare's failure record names the failure only in its error text,
+    # which is classified here and never repeated.
+    error = record.get("error")
+    if not isinstance(error, str):
+        return None
+    if re.search(r"ConnectError|ConnectTimeout|connection attempts failed", error):
+        return "connection"
+    if re.search(r"AuthenticationError|PermissionDenied|Unauthorized|\b40[13]\b", error):
+        return "auth"
+    if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|\b5[0-9]{2}\b", error):
+        return "server"
+    return None
+
+
+def session_kind(run: Path, outcome: dict[str, object]) -> str | None:
+    """Classify a persona session's terminal nare record, read only inside this run."""
+    directory = outcome.get("artifact_directory")
+    if not isinstance(directory, str) or not directory:
+        return None
+    path = Path(directory)
+    if not path.is_absolute():
+        path = run / path
+    sessions = run / "sessions"
+    if ".." in path.parts or not path.is_relative_to(sessions) or path == sessions:
+        return None
+    if not owned_directory(sessions) or not owned_directory(path):
+        return None
+    read = owned_bytes(path / "stdout.jsonl", TAIL_BYTES, tail=True)
+    if read is None:
+        return None
+    lines = [line for line in read[0].split(b"\n") if line.strip()]
+    if not lines:
+        return None
+    try:
+        record = document(lines[-1], "session result")
+    except (ActionError, RecursionError):
+        return None
+    return provider_kind(record) if record.get("type") == "result" else None
+
+
+def run_outcomes(run: Path) -> list[dict[str, object]] | None:
+    """The initial persona outcomes a saved run's panel, or its fan-out, recorded."""
+    for name, keys in (("panel.json", ("initial", "result")), ("fanout.json", ("result",))):
+        read = owned_bytes(run / name, EVIDENCE_BYTES)
+        if read is None:
+            continue
+        try:
+            value: object = document(read[0], name)
+            for key in keys:
+                value = mapping(value, name).get(key)
+            outcomes = mapping(value, name).get("outcomes")
+        except (ActionError, RecursionError):
+            continue
+        if isinstance(outcomes, list) and outcomes and all(
+            isinstance(outcome, dict) for outcome in outcomes
+        ):
+            return cast("list[dict[str, object]]", outcomes)
+    return None
+
+
+def provider_diagnosis(work: Path) -> str | None:
+    """Name a shared provider failure when every persona of the latest saved run hit one."""
+    runs = work / ".scrutare" / "runs"
+    if not all(owned_directory(path) for path in (work, work / ".scrutare", runs)):
+        return None
+    dated: list[tuple[int, str, Path]] = []
+    for name in os.listdir(runs):
+        run = runs / name
+        if os.path.lexists(run / "posting.json"):
+            return None  # A posting attempt exists, so its delivery must be checked instead.
+        if owned_directory(run):
+            dated.append((run.lstat().st_mtime_ns, name, run))
+    # Latest first: a retry directory is created after the attempt it retries.
+    for _, _, run in sorted(dated, reverse=True):
+        outcomes = run_outcomes(run)
+        if outcomes is None:
+            continue
+        if any(
+            outcome.get("reason") != "provider"
+            or outcome.get("status") in ("complete", "partial")
+            for outcome in outcomes
+        ):
+            return None
+        kinds = {session_kind(run, outcome) for outcome in outcomes}
+        only = kinds.pop() if len(kinds) == 1 else None
+        kind = PROVIDER_KINDS[only] if only is not None else "provider error"
+        return f"all {len(outcomes)} personas failed: {kind}; check the model endpoint and key"
+    return None
+
+
+def command_value(text: str) -> str:
+    """Escape a workflow command message so it can neither end the command nor add one."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def neutral(text: str) -> str:
+    """A repeated log line that the runner cannot read as a workflow command."""
+    return "  | " + text.replace("::", ":​:").replace("##[", "#​#[")
+
+
+def report_failure(code: int, stderr_path: Path, work: Path) -> None:
+    """Repeat a failed CLI run's final error in the step log, an annotation and summary."""
+    secrets = secret_values()
+    lines = stderr_tail(stderr_path, secrets)
+    try:
+        diagnosis = provider_diagnosis(work)
+    except (ActionError, OSError, ValueError, RecursionError):
+        diagnosis = None
+    reason = next(
+        (line for line in reversed(lines) if line.startswith("scrutare:")),
+        lines[-1] if lines else f"the review CLI exited with code {code}",
+    )
+    summary = reason if diagnosis is None else f"{diagnosis} ({reason})"
+    # Only a run whose every persona failed, with no posting attempt, certainly posted
+    # nothing. Any other failure may follow a delivered or uncertain POST, which must be
+    # checked on the pull request before a rerun.
+    title = "Scrutare review not posted" if diagnosis is not None else "Scrutare review failed"
+    caution = (
+        "" if diagnosis is not None
+        else "A failed run does not prove no review was posted; check the pull request "
+        "before rerunning. "
+    )
+    if lines:
+        print(f"scrutare action: the review CLI exited with code {code}; its final stderr:",
+              file=sys.stderr)
+        for line in lines:
+            print(neutral(line), file=sys.stderr)
+    else:
+        print(f"scrutare action: the review CLI exited with code {code} and wrote no stderr",
+              file=sys.stderr)
+    if diagnosis is not None:
+        print(f"scrutare action: {diagnosis}", file=sys.stderr)
+    print("scrutare action: the uploaded evidence artifact holds the full run", file=sys.stderr)
+    sys.stderr.flush()
+    print(f"::warning title={title}::{command_value(summary)}", flush=True)
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not target:
+        return
+    longest = max([0, *(len(match) for match in re.findall(r"`+", "\n".join(lines)))])
+    fence = "`" * max(3, longest + 1)
+    body = [
+        f"### {title}",
+        "",
+        f"The review CLI exited with code {code}. "
+        + (f"**{diagnosis}.** " if diagnosis is not None else "")
+        + caution
+        + "The uploaded evidence artifact holds the full run.",
+        "",
+    ]
+    if lines:
+        body += [fence, *lines, fence, ""]
+    try:
+        with Path(target).open("a", encoding="utf-8") as stream:
+            stream.write("\n".join(body) + "\n")
+    except OSError:
+        print("scrutare action: cannot append to GITHUB_STEP_SUMMARY", file=sys.stderr)
+
+
 def review() -> int:
     state_file = checked_path(
         absolute_path(os.environ["SCRUTARE_ACTION_STATE_FILE"], "SCRUTARE_ACTION_STATE_FILE"),
@@ -439,6 +717,7 @@ def review() -> int:
         emit({"held": "draft", "head-sha": head})
         return 0
     if code != 0:
+        report_failure(code, stderr_path, work)
         return code if code > 0 else 128 - code
     raw = stdout_path.read_bytes()
     result = document(raw, "CLI result")

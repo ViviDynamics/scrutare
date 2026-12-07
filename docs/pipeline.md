@@ -112,6 +112,33 @@ fails rather than passing: a mistyped `with.config` must not look like a
 completed review. A caller that wants the rollout pull request to stay green can
 mark the job `continue-on-error: true`.
 
+A failed CLI run is reported in the job as well as in the evidence artifact,
+because under `continue-on-error: true` the job still looks green. When the CLI
+exits nonzero, the step log repeats its final stderr lines (at most 20 lines of
+500 characters each, from the last 64 KiB, without Docker image pull progress),
+and the Action emits a `Scrutare review failed` warning annotation naming the
+CLI's last `scrutare:` error line. A failed run can follow a delivered or
+uncertain POST, so unless the saved run proves otherwise (below) the annotation
+does not claim nothing was posted; check the pull request before rerunning. When `GITHUB_STEP_SUMMARY` is set, the same
+summary is appended to the job summary. The exit code is unchanged. Repeated
+lines are prefixed so the runner cannot read them as workflow commands, and the
+value of any credential in the environment (`GH_TOKEN`, `GITHUB_TOKEN`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or any variable whose name looks like a
+token, key, secret or password) is replaced with `***`, whatever its length,
+including each line of a multiline value.
+
+When the latest saved run shows every persona failed with a provider error and
+no run holds a `posting.json`, nothing was posted: the annotation is titled
+`Scrutare review not posted` and names a model endpoint problem rather than a
+review problem, for
+example `all 4 personas failed: provider connection error; check the model
+endpoint and key`. A connection that never opened, a 401 or 403, and a 5xx or
+overloaded provider are named apart when every persona's nare result record
+agrees; otherwise the report says `provider error`. The diagnosis reads only
+`panel.json` (or `fanout.json`) and each session's `stdout.jsonl` inside this
+invocation's own `.scrutare/runs`, refusing symlinks and files owned by another
+user, and it never repeats provider error text.
+
 ## Evidence, costs and posting recovery
 
 A unique `scrutare-<run-id>-<attempt>-<invocation>` artifact retains only this
