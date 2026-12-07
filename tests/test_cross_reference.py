@@ -330,3 +330,30 @@ def test_the_search_and_the_capture_share_one_tree_budget(tmp_path):
     assert record(small)["scan"]["truncated"]
     assert json.loads((small / "repository-context" / "repository-context.json")
                       .read_bytes())["tree_requests"] <= 2
+
+
+def test_names_past_the_limit_are_only_counted():
+    import time
+    count = 20000
+    diff = (b"diff --git a/conf/app.yaml b/conf/app.yaml\n--- a/conf/app.yaml\n"
+            b"+++ b/conf/app.yaml\n@@ -1,1 +1,%d @@\n top_level: 1\n" % (count + 1)
+            + b"".join(b"+setting_number_%d: 1\n" % i for i in range(count)))
+    started = time.monotonic()
+    names, omitted = extract_names(diff, limit=12)
+    assert time.monotonic() - started < 10
+    assert len(names) == 12 and omitted == count - 12
+
+
+def test_shared_subtrees_cannot_multiply_the_listing(tmp_path):
+    # Directories with equal contents are one Git tree, read once but expanded per path.
+    from itertools import product
+    head = dict(ENV_HEAD)
+    for path in ("/".join(f"d{i}" for i in parts) for parts in product(range(6), repeat=4)):
+        head[f"shared/{path}/env.py"] = ALLOWLIST
+    config = CONFIG.replace(b"context: {enabled: true,",
+                            b"context: {enabled: true, max_tree_requests: 40,")
+    run, parsed = run_dir(tmp_path, ENV_DIFF, head, ["agent/entrypoint.sh"], config)
+    scan = record(run)["scan"]
+    assert scan["truncated"] and scan["tree_requests"] <= 40
+    assert scan["listed_files"] < 40 * 6
+    prepare_review_inputs(run, parsed)

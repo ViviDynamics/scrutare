@@ -129,12 +129,15 @@ name without the extension. A command-line flag is a `--long-flag`. A name is ne
 when no removed or context line of the diff has it. Its siblings are the names of
 the same kind nearest to it in the hunk that adds it, at most eight; a name
 without siblings is dropped, since nothing would show where its kind is listed.
-Names past `max_names` are counted, not kept.
+Names past `max_names` are counted, not kept, and no sibling list is built
+for them.
 
 The search lists the head tree with the tree reads context already uses, out of
 the same `max_tree_requests` budget and cache: the capture reuses the trees the
 search read, and the manifest's `tree_requests` counts both (the record's
-`scan.tree_requests` counts the search's own). It skips directories of dependencies, build output, caches
+`scan.tree_requests` counts the search's own). Directories that share one subtree
+are read once, but every directory the search expands counts against the same
+budget, and listing stops at 50,000 candidate files. It skips directories of dependencies, build output, caches
 and version control, sensitive file names and `context.exclude`, honors
 `context.include`, and reads unchanged text files of at most `max_file_bytes`.
 Files that share a directory name with a changed file are read first, then

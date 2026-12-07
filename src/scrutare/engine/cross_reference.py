@@ -43,6 +43,8 @@ LINE_CHARACTERS = 200
 WINDOW = 2
 # The siblings searched for one name: the nearest ones in its hunk.
 MAX_SIBLINGS = 8
+# Directory listings stop at this many candidate files.
+MAX_LISTED = 50000
 # The record reviewers read never exceeds this; the last-ranked files are dropped first.
 MAX_RECORD_BYTES = 98304
 
@@ -185,6 +187,7 @@ def extract_names(diff: bytes, *, limit: int, added: frozenset[str] = frozenset(
                 found = [(index, term) for index, line in enumerate(hunk)
                          for token in _tokens(kind, line[1:], section.file)
                          if (term := _terms(kind, token)) is not None]
+                distinct = {term for _, term in found}
                 for index, line in enumerate(hunk):
                     if line[0] != "+" or (kind == "environment_variable"
                                           and _ENV_CONTEXT.search(line[1:]) is None):
@@ -193,7 +196,13 @@ def extract_names(diff: bytes, *, limit: int, added: frozenset[str] = frozenset(
                         term = _terms(kind, token)
                         # A packaged file and its target path share one base name.
                         key = (kind, term if kind == "packaged_file" and term else token)
-                        if term is None or token in existing[kind] or key in seen:
+                        if (term is None or token in existing[kind] or key in seen
+                                or not distinct - {term}):
+                            continue
+                        seen.add(key)
+                        if len(names) == limit:
+                            # Counted only: no sibling list is built past the limit.
+                            omitted += 1
                             continue
                         nearest: list[str] = []
                         for _, other in sorted(found, key=lambda item: (
@@ -202,12 +211,6 @@ def extract_names(diff: bytes, *, limit: int, added: frozenset[str] = frozenset(
                                 nearest.append(other)
                             if len(nearest) == MAX_SIBLINGS:
                                 break
-                        if not nearest:
-                            continue
-                        seen.add(key)
-                        if len(names) == limit:
-                            omitted += 1
-                            continue
                         names.append({"kind": kind, "name": token, "file": section.file,
                                       "terms": [term], "siblings": sorted(nearest)})
     return names, omitted
@@ -335,9 +338,15 @@ def capture_cross_reference(client: Any, run: Path, config: ReviewConfig,
         assert repository is not None
         blobs: list[tuple[str, str, int]] = []
         queue = [("", client.get_commit(repository, revision))]
+        expansions = 0
         while queue:
             prefix, tree = queue.pop(0)
             key = repository, tree
+            # Directories may share one subtree, so expansions are bounded as well as reads.
+            expansions += 1
+            if expansions > config.context.max_tree_requests or len(blobs) >= MAX_LISTED:
+                scan["truncated"] = True
+                break
             if key not in trees:
                 if len(trees) >= config.context.max_tree_requests:
                     scan["truncated"] = True
