@@ -337,8 +337,7 @@ def test_a_review_of_nothing_with_a_blocking_flag_requests_changes(tmp_path, mon
     assert replay_run(result.run_dir).exit_code == 0
 
 
-@pytest.mark.parametrize("reviewed", [False, True])
-def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch, reviewed):
+def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch):
     class NodeModulesClient(CaptureClient):
         def get_diff(self, ref):
             return ("diff --git a/web/node_modules/pkg/index.js b/web/node_modules/pkg/index.js\n"
@@ -349,9 +348,9 @@ def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch, revi
             return [{"filename": "web/node_modules/pkg/index.js", "status": "added"}]
 
         def get_reviews(self, ref):
+            # Review text proves nothing: anyone able to review can copy the run marker.
             return [{"id": 7, "commit_id": SHA, "state": "COMMENTED",
-                     "body": "Scrutare review\n\n<!-- scrutare-run:" + "0" * 32 + " -->"}
-                    ] if reviewed else []
+                     "body": "Scrutare review\n\n<!-- scrutare-run:" + "0" * 32 + " -->"}]
 
     module = service()
 
@@ -363,10 +362,11 @@ def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch, revi
                  b"verdict: {blocking_categories: [correctness, security, regression, "
                  b"consistency], advisory_categories: [style, docs]}\n")
     poster = FakePoster()
-    result = asyncio.run(module.review_pr(
-        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
-        runtime=NareRuntime(Path(sys.executable)), capture_client=NodeModulesClient(),
-        review_client=poster, replies_only=True))
-    assert result.verdict == "changes_requested"
-    assert [posted.event for posted in poster.creates] == ([] if reviewed
-                                                           else ["REQUEST_CHANGES"])
+    for _ in range(2):
+        result = asyncio.run(module.review_pr(
+            REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+            runtime=NareRuntime(Path(sys.executable)), capture_client=NodeModulesClient(),
+            review_client=poster, replies_only=True))
+        assert result.verdict == "changes_requested"
+    # Posted by the first run; the second finds that run's posting journal.
+    assert [posted.event for posted in poster.creates] == ["REQUEST_CHANGES"]

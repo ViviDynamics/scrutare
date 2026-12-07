@@ -180,16 +180,30 @@ def _noop(run_dir: Path) -> dict[str, Any] | None:
     return record
 
 
-def _scrutare_reviewed(run_dir: Path, head: str) -> bool:
-    """Whether the captured reviews hold a Scrutare review of this head."""
-    try:
-        reviews = json.loads((run_dir / "reviews.json").read_bytes())
-    except (OSError, ValueError):
-        return True  # Unreadable: keep the earlier rule and post nothing more.
-    return not isinstance(reviews, list) or any(
-        isinstance(review, dict) and review.get("commit_id") == head
-        and isinstance(review.get("body"), str) and "<!-- scrutare-run:" in review["body"]
-        for review in reviews)
+def _delivered(run_dir: Path, verdict: Verdict) -> bool:
+    """Whether an earlier local run posted, or may have posted, this verdict for this head.
+
+    Only Scrutare's own posting journals count, never review text on the pull request,
+    which anyone able to review can write.
+    """
+    from hashlib import sha256
+    metadata = json.loads((run_dir / "metadata.json").read_bytes())
+    digest = sha256(verdict.to_bytes()).hexdigest()
+    for sibling in sorted(run_dir.parent.iterdir()):
+        path = sibling / "posting.json"
+        if sibling == run_dir or sibling.is_symlink() or path.is_symlink():
+            continue
+        try:
+            journal = json.loads(path.read_bytes())
+            if (journal["pr_number"] == metadata["pr_number"]
+                    and journal["repository"].lower() == metadata["repository"].lower()
+                    and journal["status"] not in ("prepared", "rejected")
+                    and journal["head_sha"] == metadata["head_sha"]
+                    and journal["verdict_sha256"] == digest):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def _covers_some(panel: PanelResult) -> bool:
@@ -251,10 +265,10 @@ async def review_pr(
                 config.findings.evidence == "v2") else 1,
                 checks=record_artifact_check(run_dir, config))
             # A replies-only run posts no second comment for a head already reviewed, but
-            # a blocking artifact finding on a head with no Scrutare review yet is posted.
+            # a blocking artifact verdict no earlier run delivered for this head is posted.
             posted = None if replies_only and (
                 verdict.verdict != "changes_requested"
-                or _scrutare_reviewed(run_dir, noop["head_sha"])) else post_review(
+                or _delivered(run_dir, verdict)) else post_review(
                     run_dir, verdict, client=review_client)
             confirmed = posted is not None
             delivered = (post_replies(run_dir, config, client=review_client)
