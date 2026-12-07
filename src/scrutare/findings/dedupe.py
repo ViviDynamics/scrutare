@@ -12,11 +12,14 @@ from scrutare.findings.models import Anchor, Finding, FindingError, _text, findi
 # problem. ``concurring`` also merges the same claim raised a few lines apart in other words.
 # ``concurring_v2`` adds the paraphrase rule for identical anchors. ``concurring_v3`` adds the
 # opposite-claim guard (polarity pairs, differing numbers, wider negations, normalized
-# contractions). The panel uses the newest; a verdict records which rule grouped it, so
-# replay of an older run regroups by the rule that produced it.
-Grouping = Literal["exact", "concurring", "concurring_v2", "concurring_v3"]
-GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring", "concurring_v2", "concurring_v3")
-_CONCURRING: tuple[Grouping, ...] = ("concurring", "concurring_v2", "concurring_v3")
+# contractions). ``concurring_v4`` also merges one claim anchored on different lines or
+# files when the evidence links the anchors (see findings_concur). The panel uses the
+# newest; a verdict records which rule grouped it, so replay of an older run regroups by
+# the rule that produced it.
+Grouping = Literal["exact", "concurring", "concurring_v2", "concurring_v3", "concurring_v4"]
+GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring", "concurring_v2", "concurring_v3",
+                                   "concurring_v4")
+_CONCURRING: tuple[Grouping, ...] = GROUPINGS[1:]
 
 # Concurring claims sit on the same file and side within this many lines of each other,
 CONCURRING_LINE_WINDOW = 3
@@ -34,6 +37,9 @@ CONCURRING_SIMILARITY = 0.6
 # alone cannot tell a claim from its opposite ("released before" against "released after"
 # shares every other word), so ``concurring_v3`` also refuses opposed pairs; see _opposed.
 PARAPHRASE_SIMILARITY = 0.75
+# A citation links two anchors only when it spans fewer lines than this (endpoints
+# inclusive): a citation of a long file or function would link every claim in it.
+LINKED_CITATION_SPAN = 40
 # Words that reverse or qualify a claim: a problem that adds one is a different claim.
 _NEGATIONS = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "cannot",
                         "nor", "unless"))
@@ -239,7 +245,7 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     ``grouping`` names the recorded rule, so a saved verdict regroups exactly.
     """
     if grouping not in _CONCURRING:
-        raise FindingError("grouping: expected concurring, concurring_v2 or concurring_v3")
+        raise FindingError("grouping: expected a concurring rule")
     (left_anchor, left_problem), (right_anchor, right_problem) = left, right
     if (left_anchor == right_anchor
             and _normalized_problem(left_problem) == _normalized_problem(right_problem)):
@@ -247,7 +253,9 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     if (left_anchor.file != right_anchor.file or left_anchor.side != right_anchor.side
             or abs(left_anchor.line - right_anchor.line) > CONCURRING_LINE_WINDOW):
         return False
-    v3 = grouping == "concurring_v3"
+    # concurring_v4 compares two anchored problems exactly as v3 does; only evidence, which
+    # findings_concur reads, can link anchors further apart.
+    v3 = grouping in ("concurring_v3", "concurring_v4")
     if v3:
         left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
         if not left_words or not right_words or _opposed(left_problem, right_problem):
@@ -265,6 +273,86 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
         return True
     return (grouping != "concurring" and left_anchor == right_anchor
             and _jaccard(left_words, right_words) >= PARAPHRASE_SIMILARITY)
+
+
+def _cited_ranges(finding: Finding) -> tuple[tuple[str, str, int, int], ...]:
+    # (path, anchor side, first line, last line) of every citation that can link anchors:
+    # mechanically refuted citations and long spans never do.
+    if finding.evidence is None:
+        return ()
+    return tuple(
+        (citation.path, "RIGHT" if citation.side == "head" else "LEFT",
+         citation.start_line, citation.end_line)
+        for citation in finding.evidence.citations
+        if citation.validation != "unsupported"
+        and citation.end_line - citation.start_line + 1 < LINKED_CITATION_SPAN
+    )
+
+
+def evidence_linked(left: Finding, right: Finding) -> bool:
+    """Whether the findings' v2 citations tie their anchors to the same code.
+
+    Either one finding cites a range that contains the other's anchor (same file and
+    side), or every citation of each finding overlaps a citation of the other (same file
+    and side). One overlapping pair is not enough: two call sites that both cite the
+    helper they call, each also citing its own lines, are two defects. Citing the same
+    file in disjoint places is no link either.
+    """
+    left_ranges, right_ranges = _cited_ranges(left), _cited_ranges(right)
+    for ranges, anchor in ((left_ranges, right.anchor), (right_ranges, left.anchor)):
+        if any(path == anchor.file and side == anchor.side and start <= anchor.line <= end
+               for path, side, start, end in ranges):
+            return True
+    # A long citation can link nothing but still counts as evidence the other side lacks,
+    # so a finding with one never links through overlap.
+    if (not left_ranges or len(left_ranges) != _unrefuted(left)
+            or len(right_ranges) != _unrefuted(right)):
+        return False
+    return (_all_overlap(left_ranges, right_ranges)
+            and _all_overlap(right_ranges, left_ranges))
+
+
+def _unrefuted(finding: Finding) -> int:
+    if finding.evidence is None:
+        return 0
+    return sum(citation.validation != "unsupported" for citation in finding.evidence.citations)
+
+
+def _all_overlap(ranges: tuple[tuple[str, str, int, int], ...],
+                 others: tuple[tuple[str, str, int, int], ...]) -> bool:
+    # Every range overlaps some range of the other finding in the same file and side.
+    return all(
+        any(path == other_path and side == other_side and start <= other_end
+            and other_start <= end
+            for other_path, other_side, other_start, other_end in others)
+        for path, side, start, end in ranges
+    )
+
+
+def _contains_claim(left_problem: str, right_problem: str) -> bool:
+    # The concurring_v3 containment rule without its anchor window: one problem's words
+    # contain the other's at CONCURRING_SIMILARITY, and neither is the other's opposite.
+    left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
+    if not left_words or not right_words or _opposed(left_problem, right_problem):
+        return False
+    smaller, larger = sorted((left_words, right_words), key=len)
+    return smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY
+
+
+def findings_concur(left: Finding, right: Finding, *,
+                    grouping: Grouping = "concurring_v4") -> bool:
+    """Whether two findings make the same claim under the recorded rule.
+
+    Every rule first compares the anchored problems with ``concurs``. ``concurring_v4``
+    also merges two findings on the same side whose anchors are farther apart, even in
+    different files, when ``evidence_linked`` ties them and one problem's words contain
+    the other's (the containment rule, opposite-claim guard included). The looser
+    paraphrase rule stays for identical anchors only.
+    """
+    if concurs((left.anchor, left.problem), (right.anchor, right.problem), grouping=grouping):
+        return True
+    return (grouping == "concurring_v4" and left.anchor.side == right.anchor.side
+            and evidence_linked(left, right) and _contains_claim(left.problem, right.problem))
 
 
 def _citations(finding: Finding) -> int:
@@ -293,8 +381,7 @@ class MergedFinding:
         if len({source.evidence is None for source in self.sources}) != 1:
             raise FindingError("sources: mixed evidence versions")
         if self.grouping not in GROUPINGS:
-            raise FindingError(
-                "grouping: expected exact, concurring, concurring_v2 or concurring_v3")
+            raise FindingError("grouping: expected exact or a concurring rule")
         if self.grouping == "exact":
             normalized = _normalized_problem(self.problem)
             if any(source.anchor != self.anchor
@@ -302,6 +389,13 @@ class MergedFinding:
                    for source in self.sources):
                 raise FindingError(
                     "sources: anchors and normalized problems must match the group")
+        elif self.grouping == "concurring_v4":
+            # Evidence links sources, so the lead source itself stands for the group.
+            lead = next((source for source in self.sources if source.anchor == self.anchor
+                         and source.problem == self.problem), None)
+            if lead is None or any(not findings_concur(lead, source, grouping=self.grouping)
+                                   for source in self.sources):
+                raise FindingError("sources: every source must make the group's claim")
         elif any(not concurs((self.anchor, self.problem), (source.anchor, source.problem),
                              grouping=self.grouping)
                  for source in self.sources):
@@ -346,10 +440,8 @@ def _concurring_groups(findings: tuple[Finding, ...],
     # which replay relies on.
     groups: list[list[Finding]] = []
     for finding in findings:
-        claim = (finding.anchor, finding.problem)
         for group in groups:
-            if all(concurs(claim, (member.anchor, member.problem), grouping=grouping)
-                   for member in group):
+            if all(findings_concur(finding, member, grouping=grouping) for member in group):
                 group.append(finding)
                 break
         else:
@@ -369,12 +461,12 @@ def dedupe_findings(findings: Iterable[Finding], *,
     and wording stay significant. ``concurring`` also merges findings that ``concurs``
     with every other member of their group, led by the best-evidenced source;
     ``concurring_v2`` does the same with the identical-anchor paraphrase rule, and
-    ``concurring_v3`` adds the opposite-claim guard.
+    ``concurring_v3`` adds the opposite-claim guard, and ``concurring_v4`` merges claims
+    on evidence-linked anchors (see ``findings_concur``).
     Equal duplicates and category conflicts survive as sources either way.
     """
     if grouping not in GROUPINGS:
-        raise FindingError(
-            "grouping: expected exact, concurring, concurring_v2 or concurring_v3")
+        raise FindingError("grouping: expected exact or a concurring rule")
     collected = []
     for finding in findings:
         if not isinstance(finding, Finding):

@@ -79,7 +79,7 @@ input order, including equal duplicates.
 
 ### Concurring grouping (panel)
 
-`dedupe_findings(findings, grouping="concurring_v3")` also merges one claim that
+`dedupe_findings(findings, grouping="concurring_v4")` also merges one claim that
 independent personas raised in their own words. The panel strategy uses it; debate,
 iterative and the focused discussion keep exact grouping. Two findings concur when
 they share file and side, sit at most `CONCURRING_LINE_WINDOW` (3) lines apart, one
@@ -137,9 +137,51 @@ released before the write completes" and "... after ..." on the same line, or "N
 of the callers handle the error" and "All of the callers ...", stay separate findings.
 The guard only blocks merges, so its cost is an occasional extra comment.
 
-`grouping="concurring_v2"` is the rule without that guard and with contractions read
-as written, and `grouping="concurring"` the earlier rule without the identical-anchor
-path either. Both stay so that replay of a verdict recorded with them regroups exactly
+#### Evidence-linked anchors
+
+Personas often anchor one claim in different places: the helper that builds a
+field in one file and the guard that skips it in another, a loop's closing brace
+and the `if` one line below, or lines 83 and 88 of one function. Under
+`concurring_v4` two findings on the same side whose anchors are farther apart,
+even in different files, also concur when their evidence links the anchors and
+one problem's words contain the other's at `CONCURRING_SIMILARITY` (the
+containment rule above, opposite-claim guard included). The looser paraphrase rule
+stays for identical anchors only: a citation of an enclosing function would
+otherwise let "null check on the user lookup result" at line 83 merge with "... order
+lookup result" at line 110. Evidence links the anchors when, counting only v2
+citations the mechanical check did not refute and that span fewer than
+`LINKED_CITATION_SPAN` (40) lines:
+
+- one finding cites a range that contains the other's anchor (same path, and a
+  `head` citation for a `RIGHT` anchor or a `base` citation for a `LEFT` one); or
+- every citation of each finding overlaps a citation of the other (same path and
+  side). One overlapping pair is not enough, and a finding with a citation too long
+  to link never links this way, since that citation is evidence the other lacks.
+
+Citing the same file in disjoint places is no link, so the same wording in two
+functions stays two findings when their citations stay inside each function. Nor is
+a shared helper: two call sites that both cite the helper they call, each also
+citing its own lines (in the same file or another), stay two findings. The span limit counts both endpoints, so a
+citation of lines 1 to 40 links nothing. Dedupe does not know file lengths, so a
+citation of an entire file shorter than 40 lines still links: two claims in such a
+file can merge when one's words contain the other's, and the posted comment then
+shows each source's wording and line. Paths compare as written, so a `base`
+citation of a renamed file's old path does not link a `LEFT` anchor on its new path.
+
+The remaining cost is missed merges, never wrong ones: a paraphrase on another line
+(neither problem's words containing the other's) stays a separate comment even when
+the evidence links it, as do links across a rename. Findings without v2 evidence
+group exactly as under `concurring_v3`. Complete linkage still applies: every pair
+in a group must concur, directly or through linked evidence.
+
+The best-evidenced source leads the group and supplies the posted anchor. Every
+source keeps its wording, and a source anchored elsewhere shows its line, and its
+file when that differs, in the posted comment.
+
+`grouping="concurring_v3"` is the rule without evidence links,
+`grouping="concurring_v2"` also lacks the opposite-claim guard and reads
+contractions as written, and `grouping="concurring"` also lacks the identical-anchor
+path. All three stay so that replay of a verdict recorded with them regroups exactly
 as it was grouped.
 
 Grouping uses complete linkage: a finding joins the first group whose every member
@@ -149,12 +191,12 @@ the group's anchor and problem. Sources stay in input order. Every source is sti
 every concurring persona and any blocking source still blocks. Grouping the
 flattened sources again reproduces the groups exactly, which is what lets replay
 recompute them. Pass the same rule to the verdict, so it records
-`"grouping": "concurring_v3"` (absent for exact grouping, so earlier verdicts keep
+`"grouping": "concurring_v4"` (absent for exact grouping, so earlier verdicts keep
 their bytes) and replay regroups the same way:
 
 ```python
-groups = dedupe_findings(result.accepted, grouping="concurring_v3")
-verdict = derive_verdict(groups, config.verdict, grouping="concurring_v3")
+groups = dedupe_findings(result.accepted, grouping="concurring_v4")
+verdict = derive_verdict(groups, config.verdict, grouping="concurring_v4")
 ```
 
 The posted comment adds a `Raised by` line when more than one persona concurs and
@@ -164,7 +206,8 @@ counts the group once.
 `MergedFinding(anchor, problem, sources, grouping="exact")` is frozen and validates
 a nonempty tuple of findings with matching anchors and normalized problems; with
 `grouping="concurring"`, `"concurring_v2"` or `"concurring_v3"` each source must instead concur with the
-group's anchor and problem under that rule. Replay parses recorded groups with the grouping their verdict records, so
+group's anchor and problem under that rule; with `"concurring_v4"` each source must
+concur with the lead source, the one whose anchor and problem the group carries. Replay parses recorded groups with the grouping their verdict records, so
 an exact artifact keeps the strict check. Its `categories`
 tuple includes every source category in `CATEGORIES` order; `personas` and
 `reasons` contain unique exact values in first-seen order. An advisory duplicate

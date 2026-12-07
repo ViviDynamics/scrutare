@@ -384,7 +384,7 @@ def test_installed_review_pipeline(
         assert set(canonical) == {"schema_version", "verdict", "rule", "config", "findings"} | (
             {"grouping"} if panel_grouping else set()) | (
             {"incomplete_coverage"} if case in ("mixed", "missing") else set())
-        assert canonical.get("grouping") == ("concurring_v3" if panel_grouping else None)
+        assert canonical.get("grouping") == ("concurring_v4" if panel_grouping else None)
         if case in ("mixed", "missing"):
             assert canonical["rule"] == "incomplete_coverage"
             assert canonical["incomplete_coverage"] == coverage

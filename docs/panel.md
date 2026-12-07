@@ -112,8 +112,9 @@ count, including an explicitly empty `corrections` array. Failed, protocol-inval
 or uncertain correction execution fails the panel without a verdict.
 
 Code groups survivors with [concurring grouping](findings.md#concurring-grouping-panel):
-the same claim from several personas within three lines (or a close paraphrase on the
-same line, unless one wording is the opposite of the other) becomes one finding led by
+the same claim from several personas within three lines, or farther apart and in
+other files when their citations link the anchors (or a close paraphrase on the same
+line), unless one wording is the opposite of the other, becomes one finding led by
 its best-evidenced source, posted as one comment that names every concurring
 persona and counted once. Every source occurrence is retained, including equal
 duplicates and conflicting categories. Any configured blocking
