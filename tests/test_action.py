@@ -240,6 +240,10 @@ def install_docker(tmp_path, env, scenario):
         "    target.write_bytes(saved)\n"
         "    result.unlink()\n"
         "    result.symlink_to(target)\n"
+        'for relative, text in scenario.get("run_files", {}).items():\n'
+        "    target = run / relative\n"
+        "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+        '    target.write_text(text.replace("{run}", str(run)))\n'
         "sys.stdout.buffer.write(raw)\n"
         'sys.stderr.buffer.write(scenario.get("stderr", "").encode())\n'
         'sys.exit(scenario.get("exit", 0))\n',
@@ -796,3 +800,198 @@ def test_prepare_failures_name_the_input_without_echoing_values(runner, tmp_path
     assert "invalid input or unavailable owned evidence" not in stderr
     assert "secret" not in stderr
     assert "Traceback" not in stderr
+
+
+PANEL_FAILED = "scrutare: Panel failed to produce a usable verdict; inspect the saved run.\n"
+PULL_PROGRESS = (
+    "Unable to find image 'ghcr.io/vividynamics/scrutare:2026.10.2' locally\n"
+    "2026.10.2: Pulling from vividynamics/scrutare\n"
+    "0123456789ab: Pulling fs layer\n"
+    "0123456789ab: Download complete\n"
+    "Digest: sha256:" + "0" * 64 + "\n"
+    "Status: Downloaded newer image for ghcr.io/vividynamics/scrutare:2026.10.2\n"
+)
+CONNECTION = {"failure": {"reason": "connection", "status": None}}
+
+
+def failed_panel(personas, failures, *, reason="provider"):
+    """A saved run whose every persona failed, with one nare result record each."""
+    files = {}
+    outcomes = []
+    for persona, failure in zip(personas, failures):
+        outcomes.append({
+            "persona": persona, "status": "failed", "reason": reason,
+            "artifact_directory": "{run}/sessions/" + persona,
+        })
+        record = {"type": "result", "status": "error", "stop_reason": None, **failure}
+        files[f"sessions/{persona}/stdout.jsonl"] = json.dumps(record) + "\n"
+    files["panel.json"] = json.dumps({
+        "strategy": "panel", "status": "failed", "reason": "initial",
+        "initial": {"purpose": "review", "result": {"outcomes": outcomes}},
+    })
+    return files
+
+
+def failed_review(runner, tmp_path, **scenario):
+    env, prepared, _, _ = review_context(
+        runner, tmp_path, {"exit": 1, "stdout": "", "stderr": PANEL_FAILED, **scenario}
+    )
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
+    result = invoke(env, "review")
+    return env, prepared, result
+
+
+def test_failed_cli_run_reaches_the_step_log_annotation_and_summary(runner, tmp_path):
+    env, prepared, result = failed_review(
+        runner, tmp_path, stderr=PULL_PROGRESS + "first detail\n" + PANEL_FAILED
+    )
+    assert result.returncode == 1  # The CLI's exit code is kept.
+    assert outputs(env) == {}
+    stderr = result.stderr.decode()
+    assert "the review CLI exited with code 1" in stderr
+    assert "  | first detail\n" in stderr
+    assert "  | " + PANEL_FAILED in stderr
+    assert "Pulling" not in stderr and "Digest" not in stderr
+    assert result.stdout.decode() == (
+        "::warning title=Scrutare review not posted::" + PANEL_FAILED.rstrip("\n") + "\n"
+    )
+    summary = Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+    assert summary.startswith("### Scrutare review not posted\n")
+    assert "exited with code 1" in summary
+    assert PANEL_FAILED in summary
+    evidence = Path(prepared["evidence-root"])
+    assert (evidence / "cli-stderr.bin").read_bytes().endswith(PANEL_FAILED.encode())
+
+
+def test_failure_report_cannot_inject_workflow_commands(runner, tmp_path):
+    hostile = ("::set-output name=verdict::approve\n::error::forged\n##[group]x\n"
+               "scrutare: 50% done\r::add-mask::x\n")
+    env, _, result = failed_review(runner, tmp_path, stderr=hostile)
+    assert result.returncode == 1
+    assert outputs(env) == {}
+    assert result.stdout.decode() == (
+        "::warning title=Scrutare review not posted::scrutare: 50%25 done\n"
+    )
+    for line in result.stderr.decode().splitlines():
+        assert not line.lstrip().startswith("::")
+        assert "##[" not in line
+
+
+def test_annotation_message_escapes_workflow_command_characters():
+    from scrutare.interfaces.action import command_value
+
+    assert command_value("50% a\r\nb") == "50%25 a%0D%0Ab"
+
+
+def test_failure_report_never_prints_secret_values(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner,
+        tmp_path,
+        {
+            "exit": 1,
+            "stdout": "",
+            "stderr": "auth header synthetic-github-secret rejected\n"
+            "key=synthetic-openai-secret anthropic=synthetic-anthropic-secret\n"
+            "scrutare: failed with synthetic-other-token-value\n",
+        },
+    )
+    env["GH_TOKEN"] = "synthetic-github-secret"
+    env["OPENAI_API_KEY"] = "synthetic-openai-secret"
+    env["ANTHROPIC_API_KEY"] = "synthetic-anthropic-secret"
+    env["DEPLOY_TOKEN"] = "synthetic-other-token-value"
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    shown = result.stdout.decode() + result.stderr.decode()
+    shown += Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+    assert "synthetic-" not in shown
+    assert "auth header *** rejected" in shown
+    assert "scrutare: failed with ***" in result.stdout.decode()
+
+
+def test_failure_report_caps_lines_and_drops_a_partial_first_line(runner, tmp_path):
+    noise = "x" * 70_000 + "synthetic-github-secret\n"
+    lines = "".join(f"line {index}\n" for index in range(40))
+    env, _, _, _ = review_context(
+        runner, tmp_path, {"exit": 2, "stdout": "", "stderr": noise + lines + "y" * 900 + "\n"}
+    )
+    env["GH_TOKEN"] = "unrelated-value"
+    result = invoke(env, "review")
+    assert result.returncode == 2
+    stderr = result.stderr.decode()
+    repeated = [line for line in stderr.splitlines() if line.startswith("  | ")]
+    assert len(repeated) == 20
+    assert repeated[-1] == "  | " + "y" * 500 + "..."
+    assert "line 20\n" not in stderr and "line 39\n" in stderr
+    assert "x" * 100 not in stderr
+
+
+@pytest.mark.parametrize(
+    "failure,message",
+    [
+        (CONNECTION, "provider connection error"),
+        ({"failure": {"reason": "http", "status": 401}}, "provider refused the credentials"),
+        ({"failure": {"reason": "http", "status": 502}}, "provider server error"),
+        ({"error": "ConnectError: All connection attempts failed"}, "provider connection error"),
+    ],
+)
+def test_failure_names_a_provider_failure_shared_by_every_persona(
+    runner, tmp_path, failure, message
+):
+    personas = ["security", "correctness", "design", "tests"]
+    env, _, result = failed_review(
+        runner, tmp_path, run_files=failed_panel(personas, [failure] * 4)
+    )
+    assert result.returncode == 1
+    expected = f"all 4 personas failed: {message}; check the model endpoint and key"
+    assert f"scrutare action: {expected}\n" in result.stderr.decode()
+    assert result.stdout.decode().startswith(
+        f"::warning title=Scrutare review not posted::{expected} (scrutare: Panel failed"
+    )
+    assert expected in Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+
+
+def test_failure_names_mixed_provider_failures_generically(runner, tmp_path):
+    failures = [CONNECTION, {"failure": {"reason": "http", "status": 401}}]
+    _, _, result = failed_review(runner, tmp_path, run_files=failed_panel(["a", "b"], failures))
+    assert ("all 2 personas failed: provider error; check the model endpoint and key"
+            in result.stderr.decode())
+
+
+def test_failure_does_not_blame_the_provider_when_a_persona_failed_otherwise(runner, tmp_path):
+    files = failed_panel(["a", "b"], [CONNECTION] * 2)
+    panel = json.loads(files["panel.json"])
+    panel["initial"]["result"]["outcomes"][1]["reason"] = "output_cap"
+    files["panel.json"] = json.dumps(panel)
+    _, _, result = failed_review(runner, tmp_path, run_files=files)
+    assert result.returncode == 1
+    assert "personas failed" not in result.stderr.decode() + result.stdout.decode()
+
+
+def test_failure_diagnosis_reads_no_session_outside_the_run(runner, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "stdout.jsonl").write_text(json.dumps({"type": "result", **CONNECTION}) + "\n")
+    files = failed_panel(["a"], [{"failure": {"reason": "http", "status": 401}}])
+    panel = json.loads(files["panel.json"])
+    panel["initial"]["result"]["outcomes"][0]["artifact_directory"] = str(outside)
+    files["panel.json"] = json.dumps(panel)
+    _, _, result = failed_review(runner, tmp_path, run_files=files)
+    stderr = result.stderr.decode()
+    assert "all 1 personas failed: provider error;" in stderr
+    assert "connection" not in stderr
+
+
+def test_failure_diagnosis_refuses_a_symlinked_panel(runner, tmp_path):
+    env, _, _, docker = review_context(runner, tmp_path, {"exit": 1, "stdout": ""})
+    target = tmp_path / "panel-outside.json"
+    target.write_text(failed_panel(["a"], [CONNECTION])["panel.json"])
+    docker.write_text(docker.read_text().replace(
+        "sys.stdout.buffer.write(raw)\n",
+        f"(run / 'panel.json').symlink_to({str(target)!r})\nsys.stdout.buffer.write(raw)\n",
+    ))
+    result = invoke(env, "review")
+    stderr = result.stderr.decode()
+    assert result.returncode == 1
+    assert "personas failed" not in stderr
+    assert "exited with code 1 and wrote no stderr" in stderr
