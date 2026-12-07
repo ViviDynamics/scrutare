@@ -344,11 +344,21 @@ PROVIDER_KINDS = {
 
 
 def secret_values() -> list[str]:
-    values = {
-        value
-        for name, value in os.environ.items()
-        if (name in SECRET_NAMES or SECRET_NAME.search(name.upper())) and len(value) >= 6
-    }
+    """Every credential value, whatever its length, and each form normalization can leave.
+
+    A value is matched whole in the raw text, then as its lines, stripped and without
+    control characters, so splitting or cleaning a line cannot hide any part of it.
+    """
+    values: set[str] = set()
+    for name, value in os.environ.items():
+        if name not in SECRET_NAMES and not SECRET_NAME.search(name.upper()):
+            continue
+        values.add(value)
+        for part in re.split(r"[\r\n]+", value):
+            values.add(part)
+            values.add(part.strip())
+            values.add("".join(c for c in part if unicodedata.category(c) != "Cc").strip())
+    values.discard("")
     # Longest first, so a secret containing another is replaced whole.
     return sorted(values, key=len, reverse=True)
 
@@ -396,7 +406,9 @@ def stderr_tail(path: Path, secrets: Sequence[str]) -> list[str]:
     if read is None:
         return []
     raw, cut = read
-    lines = raw.decode("utf-8", errors="replace").replace("\r", "\n").split("\n")
+    # Redact whole values first, before splitting or cleaning can break one apart.
+    decoded = redact(raw.decode("utf-8", errors="replace"), secrets)
+    lines = decoded.replace("\r", "\n").split("\n")
     if cut:
         lines = lines[1:]  # The first line may begin mid-line, even mid-secret.
     kept: list[str] = []
@@ -405,7 +417,7 @@ def stderr_tail(path: Path, secrets: Sequence[str]) -> list[str]:
         text = "".join(char for char in text if unicodedata.category(char) != "Cc").strip()
         if not text or PULL_NOISE.fullmatch(text):
             continue
-        # Redact before shortening, so no cut can leave part of a secret behind.
+        # Again after cleaning, and before shortening, so no cut leaves part of a secret.
         text = redact(text, secrets)
         if len(text) > LINE_CHARS:
             text = text[:LINE_CHARS] + "..."
@@ -493,6 +505,8 @@ def provider_diagnosis(work: Path) -> str | None:
     dated: list[tuple[int, str, Path]] = []
     for name in os.listdir(runs):
         run = runs / name
+        if os.path.lexists(run / "posting.json"):
+            return None  # A posting attempt exists, so its delivery must be checked instead.
         if owned_directory(run):
             dated.append((run.lstat().st_mtime_ns, name, run))
     # Latest first: a retry directory is created after the attempt it retries.
@@ -536,6 +550,15 @@ def report_failure(code: int, stderr_path: Path, work: Path) -> None:
         lines[-1] if lines else f"the review CLI exited with code {code}",
     )
     summary = reason if diagnosis is None else f"{diagnosis} ({reason})"
+    # Only a run whose every persona failed, with no posting attempt, certainly posted
+    # nothing. Any other failure may follow a delivered or uncertain POST, which must be
+    # checked on the pull request before a rerun.
+    title = "Scrutare review not posted" if diagnosis is not None else "Scrutare review failed"
+    caution = (
+        "" if diagnosis is not None
+        else "A failed run does not prove no review was posted; check the pull request "
+        "before rerunning. "
+    )
     if lines:
         print(f"scrutare action: the review CLI exited with code {code}; its final stderr:",
               file=sys.stderr)
@@ -548,17 +571,18 @@ def report_failure(code: int, stderr_path: Path, work: Path) -> None:
         print(f"scrutare action: {diagnosis}", file=sys.stderr)
     print("scrutare action: the uploaded evidence artifact holds the full run", file=sys.stderr)
     sys.stderr.flush()
-    print(f"::warning title=Scrutare review not posted::{command_value(summary)}", flush=True)
+    print(f"::warning title={title}::{command_value(summary)}", flush=True)
     target = os.environ.get("GITHUB_STEP_SUMMARY")
     if not target:
         return
     longest = max([0, *(len(match) for match in re.findall(r"`+", "\n".join(lines)))])
     fence = "`" * max(3, longest + 1)
     body = [
-        "### Scrutare review not posted",
+        f"### {title}",
         "",
         f"The review CLI exited with code {code}. "
         + (f"**{diagnosis}.** " if diagnosis is not None else "")
+        + caution
         + "The uploaded evidence artifact holds the full run.",
         "",
     ]

@@ -853,10 +853,10 @@ def test_failed_cli_run_reaches_the_step_log_annotation_and_summary(runner, tmp_
     assert "  | " + PANEL_FAILED in stderr
     assert "Pulling" not in stderr and "Digest" not in stderr
     assert result.stdout.decode() == (
-        "::warning title=Scrutare review not posted::" + PANEL_FAILED.rstrip("\n") + "\n"
+        "::warning title=Scrutare review failed::" + PANEL_FAILED.rstrip("\n") + "\n"
     )
     summary = Path(env["GITHUB_STEP_SUMMARY"]).read_text()
-    assert summary.startswith("### Scrutare review not posted\n")
+    assert summary.startswith("### Scrutare review failed\n")
     assert "exited with code 1" in summary
     assert PANEL_FAILED in summary
     evidence = Path(prepared["evidence-root"])
@@ -870,7 +870,7 @@ def test_failure_report_cannot_inject_workflow_commands(runner, tmp_path):
     assert result.returncode == 1
     assert outputs(env) == {}
     assert result.stdout.decode() == (
-        "::warning title=Scrutare review not posted::scrutare: 50%25 done\n"
+        "::warning title=Scrutare review failed::scrutare: 50%25 done\n"
     )
     for line in result.stderr.decode().splitlines():
         assert not line.lstrip().startswith("::")
@@ -907,6 +907,42 @@ def test_failure_report_never_prints_secret_values(runner, tmp_path):
     assert "synthetic-" not in shown
     assert "auth header *** rejected" in shown
     assert "scrutare: failed with ***" in result.stdout.decode()
+
+
+def test_failure_report_redacts_short_and_multiline_secret_values(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner,
+        tmp_path,
+        {
+            "exit": 1,
+            "stdout": "",
+            "stderr": "short key qz9 refused\nmultiline part-one-value\npart-two-value\n"
+            "tabbed tab\tsplit-value\n",
+        },
+    )
+    env["OPENAI_API_KEY"] = "qz9"
+    env["GH_TOKEN"] = "part-one-value\npart-two-value\n"
+    env["ANTHROPIC_API_KEY"] = "tab\tsplit-value"
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    shown = result.stdout.decode() + result.stderr.decode()
+    shown += Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+    for fragment in ("qz9", "part-one", "part-two", "split-value", "tabsplit"):
+        assert fragment not in shown
+    assert "short key *** refused" in shown
+
+
+def test_failure_after_a_posting_attempt_never_claims_nothing_was_posted(runner, tmp_path):
+    files = failed_panel(["a", "b"], [CONNECTION] * 2)
+    files["posting.json"] = "{}"
+    env, _, result = failed_review(runner, tmp_path, run_files=files)
+    assert result.returncode == 1
+    shown = result.stdout.decode() + result.stderr.decode()
+    assert "not posted" not in shown and "personas failed" not in shown
+    assert result.stdout.decode().startswith("::warning title=Scrutare review failed::")
+    summary = Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+    assert "check the pull request before rerunning" in summary
 
 
 def test_failure_report_caps_lines_and_drops_a_partial_first_line(runner, tmp_path):
