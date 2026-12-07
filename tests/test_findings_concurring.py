@@ -597,6 +597,11 @@ def test_a_contained_claim_in_another_file_merges_but_a_paraphrase_does_not():
                cited("a.py", 3, 8), cited("utils.py", 10, 20)),
      evidenced("a.py", 300, "Handler passes None to parse_config which dereferences it", "b",
                cited("a.py", 295, 305), cited("utils.py", 10, 20))),
+    # One file: each call site cites its own lines and both cite a helper elsewhere in it.
+    (evidenced("a.py", 5, "Handler passes None to parse_config which dereferences it", "a",
+               cited("a.py", 3, 8), cited("a.py", 100, 110)),
+     evidenced("a.py", 300, "Handler passes None to parse_config which dereferences it", "b",
+               cited("a.py", 295, 305), cited("a.py", 100, 110))),
     # The same, with long citations of each caller: they cannot link anything, but they
     # still count as files only one side cites.
     (evidenced("a.py", 5, "Handler passes None to parse_config which dereferences it", "a",

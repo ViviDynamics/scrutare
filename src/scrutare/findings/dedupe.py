@@ -289,40 +289,43 @@ def _cited_ranges(finding: Finding) -> tuple[tuple[str, str, int, int], ...]:
     )
 
 
-def _cited_files(finding: Finding) -> frozenset[tuple[str, str]]:
-    # (path, anchor side) of every citation the mechanical check did not refute.
-    if finding.evidence is None:
-        return frozenset()
-    return frozenset((citation.path, "RIGHT" if citation.side == "head" else "LEFT")
-                     for citation in finding.evidence.citations
-                     if citation.validation != "unsupported")
-
-
 def evidence_linked(left: Finding, right: Finding) -> bool:
     """Whether the findings' v2 citations tie their anchors to the same code.
 
     Either one finding cites a range that contains the other's anchor (same file and
-    side), or both cite exactly the same files (counting long citations too) and, in
-    every one of them, some pair of their short ranges overlaps. Citing the same file in
-    disjoint places is no link, and neither is one shared file (a helper both call)
-    beside files only one side cites.
+    side), or every citation of each finding overlaps a citation of the other (same file
+    and side). One overlapping pair is not enough: two call sites that both cite the
+    helper they call, each also citing its own lines, are two defects. Citing the same
+    file in disjoint places is no link either.
     """
     left_ranges, right_ranges = _cited_ranges(left), _cited_ranges(right)
     for ranges, anchor in ((left_ranges, right.anchor), (right_ranges, left.anchor)):
         if any(path == anchor.file and side == anchor.side and start <= anchor.line <= end
                for path, side, start, end in ranges):
             return True
-    # The file sets compare every unrefuted citation, long ones included, so a long
-    # citation of a finding's own file cannot drop out and leave only a shared helper.
-    left_files = _cited_files(left)
-    if not left_files or left_files != _cited_files(right):
+    # A long citation can link nothing but still counts as evidence the other side lacks,
+    # so a finding with one never links through overlap.
+    if (not left_ranges or len(left_ranges) != _unrefuted(left)
+            or len(right_ranges) != _unrefuted(right)):
         return False
+    return (_all_overlap(left_ranges, right_ranges)
+            and _all_overlap(right_ranges, left_ranges))
+
+
+def _unrefuted(finding: Finding) -> int:
+    if finding.evidence is None:
+        return 0
+    return sum(citation.validation != "unsupported" for citation in finding.evidence.citations)
+
+
+def _all_overlap(ranges: tuple[tuple[str, str, int, int], ...],
+                 others: tuple[tuple[str, str, int, int], ...]) -> bool:
+    # Every range overlaps some range of the other finding in the same file and side.
     return all(
-        any(left_start <= right_end and right_start <= left_end
-            for path, side, left_start, left_end in left_ranges if (path, side) == key
-            for other_path, other_side, right_start, right_end in right_ranges
-            if (other_path, other_side) == key)
-        for key in left_files
+        any(path == other_path and side == other_side and start <= other_end
+            and other_start <= end
+            for other_path, other_side, other_start, other_end in others)
+        for path, side, start, end in ranges
     )
 
 

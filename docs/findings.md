@@ -154,14 +154,14 @@ citations the mechanical check did not refute and that span fewer than
 
 - one finding cites a range that contains the other's anchor (same path, and a
   `head` citation for a `RIGHT` anchor or a `base` citation for a `LEFT` one); or
-- both cite exactly the same files and, in every one of them, some pair of their
-  ranges overlaps. The file sets count every unrefuted citation, long ones included,
-  so a long citation of a finding's own file still keeps the sets apart.
+- every citation of each finding overlaps a citation of the other (same path and
+  side). One overlapping pair is not enough, and a finding with a citation too long
+  to link never links this way, since that citation is evidence the other lacks.
 
 Citing the same file in disjoint places is no link, so the same wording in two
 functions stays two findings when their citations stay inside each function. Nor is
-one shared file: two call sites that both cite the helper they call, each also
-citing its own file, stay two findings. The span limit counts both endpoints, so a
+a shared helper: two call sites that both cite the helper they call, each also
+citing its own lines (in the same file or another), stay two findings. The span limit counts both endpoints, so a
 citation of lines 1 to 40 links nothing. Dedupe does not know file lengths, so a
 citation of an entire file shorter than 40 lines still links: two claims in such a
 file can merge when one's words contain the other's, and the posted comment then
