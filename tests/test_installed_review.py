@@ -129,7 +129,8 @@ def test_installed_review_pipeline(
         f"personas: {json.dumps(personas)}\r\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\r\n"
-        f"budgets: {{review_max_tokens: {limit * len(personas)}, per_persona_tokens: {limit}}}\r\n"
+        "budgets: {wrapup: false, "
+        f"review_max_tokens: {limit * len(personas)}, per_persona_tokens: {limit}}}\r\n"
         f"strategy: {case if case in ('iterative', 'debate') else 'panel'}\r\n"
         f"github: {{post_mode: {'comment' if case == 'comment' else 'review'}}}\r\n"
     ).encode()

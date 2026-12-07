@@ -33,7 +33,8 @@ def declared(root, *, fork='pilot/fork'):
 
 def context_config():
     return parse_config(b'models: {default: {provider: openai, model: frozen-v1}}\n'
-                        b'budgets: {review_max_tokens: 400, per_persona_tokens: 100}\n'
+                        b'budgets: {wrapup: false, '
+                        b'review_max_tokens: 400, per_persona_tokens: 100}\n'
                         b'context: {enabled: true, related_paths: [caller.py]}\n')
 
 
@@ -174,7 +175,8 @@ def test_native_context_reads_declared_fork_source_without_corpus_access(
     monkeypatch.setenv('GH_FORBIDDEN', str(tmp_path / 'github-called'))
     conf = parse_config(b'models: {default: {provider: openai, model: offline-model, '
                         b'base_url: "https://offline.invalid/v1"}}\n'
-                        b'budgets: {review_max_tokens: 500, per_persona_tokens: 100}\n'
+                        b'budgets: {wrapup: false, '
+                        b'review_max_tokens: 500, per_persona_tokens: 100}\n'
                         b'context: {enabled: true, related_paths: [caller.py]}\n')
     result = asyncio.run(run_experiment(cases, conf, tmp_path / 'experiment',
                                        runtime=runtime, evidence_kind='offline'))

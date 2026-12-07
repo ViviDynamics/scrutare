@@ -108,7 +108,9 @@ def test_no_persona_finishing_posts_a_review_that_says_so(capture, monkeypatch, 
     assert result.verdict.rule == "incomplete_coverage"
     assert result.verdict.findings == () and result.verdict.none_finished
     saved = json.loads((capture / "verdict.json").read_bytes())
-    assert saved["findings"] == []
+    # No persona finding; the capture's binary file is the deterministic check's (#195).
+    assert [(entry["file"], entry["personas"]) for entry in saved["findings"]] == [
+        ("image.bin", ["check:artifacts"])]
     assert saved["incomplete_coverage"] == {"none_finished": True, "personas": [
         {"persona": "security", "status": security[0], "reason": security[1]},
         {"persona": "devops", "status": "partial", "reason": "budget"}]}

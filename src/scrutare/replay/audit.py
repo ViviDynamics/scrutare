@@ -1058,6 +1058,54 @@ def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIs
     return tuple(issues)
 
 
+def _budget_wrapup_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ...]:
+    """Bind each session's --budget-wrapup to the configured final answer turn.
+
+    A runtime from the release that introduced the option (nare 2026.12.1) on is always sent
+    it, once: the configured share on a panel discovery session without assessment, ``off``
+    on every other session (``wrapup_share``). Left out, nare would apply its own default.
+    Whether a session's runtime had it comes from the release the session recorded (bound
+    to its retained runtime identity by the native recovery audit), never from the flag's
+    own presence. An earlier runtime has no final turn and is sent none, as every earlier
+    bundle shows. A bundle an earlier Scrutare recorded with a 2026.12.1 runtime sent no
+    option and is reported (docs/replay.md).
+    """
+    from scrutare.engine.nare_session import WRAPUP_RELEASE, wrapup_share, wrapup_value
+
+    try:
+        config: ReviewConfig | None = parse_config(json.dumps(config_data))
+    except (ConfigError, TypeError, ValueError, RecursionError):
+        config = None
+    issues = []
+    for attempt, document in _invocations(_session_records(run_dir)):
+        record = document if isinstance(document, dict) else {}
+        expected = None if config is None else wrapup_value(
+            wrapup_share(config, reanchor=record.get("purpose") == "reanchor"))
+        argv, version = record.get("argv"), record.get("nare_version")
+        names = _names(argv) if isinstance(argv, list) else []
+        release = (tuple(map(int, version.split(".")))
+                   if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                   else None)
+        if release is None:
+            # No release to judge by: a flag that is there must still be the configured one.
+            offered = "--budget-wrapup" in names
+        else:
+            offered = release >= WRAPUP_RELEASE
+        if not offered:
+            if "--budget-wrapup" in names:
+                issues.append(AuditIssue(
+                    "budget_wrapup_unrecorded",
+                    attempt.relative_to(run_dir).as_posix() + "/invocation.json", "invalid"))
+            continue
+        if (expected is None or not isinstance(argv, list)
+                or names.count("--budget-wrapup") != 1
+                or _flag(argv, "--budget-wrapup") != expected):
+            issues.append(AuditIssue(
+                "budget_wrapup_unrecorded",
+                attempt.relative_to(run_dir).as_posix() + "/invocation.json", "invalid"))
+    return tuple(issues)
+
+
 def _native_recovery_issues(run_dir: Path) -> tuple[AuditIssue, ...]:
     """Bind contract 3 and later recovery controls to all retained runtime identities."""
     from scrutare.engine.nare_session import modern_contract, release_contract
@@ -1344,6 +1392,9 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                  and ("--stream" in argv) == ("--stream" in first_argv)
                  # Exactly the session's own flags, plus the resume: nothing added or dropped.
                  and sorted(_names(argv)) == sorted([*_names(first_argv), "--resume"])
+                 # The correction is one tool-free answer turn and takes no final turn.
+                 and _flag(argv, "--budget-wrapup") == (
+                     "off" if "--budget-wrapup" in _names(first_argv) else None)
                  and _flag(argv, "--resume") == str(Path(namespace) / "session.json")
                  and _flag(argv, "--session") == str(Path(namespace) / "correction-session.json")
                  and _flag(argv, "--schema")
@@ -1621,6 +1672,32 @@ def _assessment_fallback(run_dir: Path, config: ReviewConfig, assessment: dict[s
     return degradation
 
 
+def _artifact_checks(run_dir: Path, config_data: object
+                     ) -> tuple[tuple[MergedFinding, ...], tuple[AuditIssue, ...]]:
+    """The artifact check's findings, rebuilt from the capture and its recorded patterns.
+
+    A run without the record had no check (it was off, or predates it), so no findings.
+    """
+    from scrutare.engine.artifact_check import (
+        ARTIFACT_CHECK_FILE,
+        ArtifactCheckError,
+        verify_artifact_check,
+    )
+    record = run_dir / ARTIFACT_CHECK_FILE
+    if not record.exists() and not record.is_symlink():
+        return (), ()
+    try:
+        config = parse_config(json.dumps(config_data))
+    except ConfigError:
+        return (), (AuditIssue("artifact_check_unverifiable", "artifact-check.json",
+                               "incomplete"),)
+    try:
+        return verify_artifact_check(run_dir, config), ()
+    except ArtifactCheckError:
+        return (), (AuditIssue("artifact_check_disagrees", "artifact-check.json",
+                               "incomplete"),)
+
+
 def replay_run(run_dir: Path) -> ReplayResult:
     """Recompute captured findings with captured policy, never executing the review."""
     findings_data = decode_artifact(
@@ -1665,6 +1742,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
               + _capacity_issues(run_dir, config_data)
               + _timing_issues(run_dir)
               + _native_recovery_issues(run_dir)
+              + _budget_wrapup_issues(run_dir, config_data)
               + _citation_check_issues(run_dir, config_data)
               + _prompt_input_issues(run_dir)
               + _citation_correction_issues(run_dir, config_data)
@@ -1747,11 +1825,13 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 pass
             except (OSError, ValueError, TypeError, KeyError):
                 raise ReplayError("assessment: captured policy or evidence disagrees") from None
+    checks, check_issues = _artifact_checks(run_dir, config_data)
+    issues += check_issues
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
                              degradation=degradation, missing=saved.missing,
                              none_finished=saved.none_finished,
-                             grouping=grouping)
+                             grouping=grouping, checks=checks)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes
     differences = diff_verdicts(saved.document, verdict.to_dict())

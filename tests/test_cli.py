@@ -145,6 +145,7 @@ def test_review_snapshots_config_and_reports_persisted_delivery(
         "review_comments.json",
         "effective-files.json",
         "attributes.json",
+        "artifact-check.json",
         "review-inputs",
         "sessions", "fanout.json", "panel.json", "findings.json", "verdict.json",
         "posting.json", "review-payload.json", ".posting.lock", "result.json", "artifacts.json",

@@ -202,7 +202,7 @@ def test_actual_action_container(tmp_path, candidate_image, case, initial, exit_
         "# exact trusted bytes: café\r\npersonas: [senior-dev]\r\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\r\n"
-        "budgets: {review_max_tokens: 100, per_persona_tokens: 100}\r\n"
+        "budgets: {review_max_tokens: 100, per_persona_tokens: 100, wrapup: false}\r\n"
     ).encode()
     (checkout / "scrutare.yaml").write_bytes(config)
     # Host acquisition shim: leave all adapter arguments intact; replace only registry

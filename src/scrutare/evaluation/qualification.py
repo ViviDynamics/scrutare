@@ -256,7 +256,8 @@ def inspect_rule_a(root: Any, gate: dict[str, Any], ledger: dict[str, Any]) -> d
                 verdict = read(directory / 'verdict.json')
                 sources = [source for finding in verdict['findings']
                            for source in finding['sources']]
-                if sources != row['findings']:
+                # verdict.json lists the artifact check's findings first (#195).
+                if sources != row.get('checks', []) + row['findings']:
                     evidence_valid = False
             if (directory / 'assessment.json').exists():
                 assessment = read(directory / 'assessment.json')
