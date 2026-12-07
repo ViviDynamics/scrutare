@@ -43,7 +43,8 @@ def test_unset_reservation_keeps_the_one_fifth_default():
                                      ('focused', ('assessed', 'focused1', 'focused3'))):
         variants = comparison_configs(config(), comparison_set=comparison_set)
         for name, variant in variants.items():
-            assert variant.budgets == BudgetSettings(100, 400)
+            # Every arm keeps the configured final answer turn (off in this corpus config).
+            assert variant.budgets == BudgetSettings(100, 400, None)
             assert variant.findings.assessment.enabled == (name in assessed)
             if name in assessed:
                 assert variant.findings.assessment.tokens == 80

@@ -158,10 +158,12 @@ class FakeProvider:
     async def context_window(self):
         return None
 
-    async def turn(self, messages, tools, *, response_schema=None):
+    async def turn(self, messages, tools, *, response_schema=None, tool_choice=None):
+        # nare sends tool_choice "none" on its final answer turn before a budget.
         observations["calls"].append(
             {"messages": [asdict(m) for m in messages], "tools": tools, "start": time.monotonic(),
-             **({"response_schema": response_schema} if response_schema is not None else {})}
+             **({"response_schema": response_schema} if response_schema is not None else {}),
+             **({"tool_choice": tool_choice} if tool_choice is not None else {})}
         )
         if len(observations["calls"]) == 1:
             (artifact / "transport-ready.json").write_text(json.dumps({"pid": os.getpid()}))

@@ -142,6 +142,8 @@ def _comparison_configs(config: ReviewConfig, *, comparison_set: str = 'baseline
     if config.models.overrides:
         raise ValueError('comparison requires a single fixed model rail without overrides')
     total = config.budgets.review_max_tokens
+    # Every arm keeps the configured final answer turn, so arms differ only where compared.
+    wrapup = config.budgets.wrapup
     if total < 5:
         raise ValueError('comparison total ceiling must support five participants')
     roster = ('senior-dev', 'junior-dev', 'security', 'devops')
@@ -155,7 +157,7 @@ def _comparison_configs(config: ReviewConfig, *, comparison_set: str = 'baseline
                          'positive integer that leaves every reviewer a grant')
     if comparison_set in ('architectures', 'focused'):
         base = replace(config, strategy='panel', personas=roster,
-            budgets=BudgetSettings((total + 3) // 4, total),
+            budgets=BudgetSettings((total + 3) // 4, total, wrapup),
             context=replace(config.context, enabled=False),
             findings=FindingSettings(), inspection=InspectionSettings(),
             analysis=AnalysisSettings(), routing=replace(config.routing, enabled=False))
@@ -187,17 +189,17 @@ def _comparison_configs(config: ReviewConfig, *, comparison_set: str = 'baseline
     if comparison_set == 'procedures':
         return {name: replace(config, strategy='panel', personas=names,
                     inspection=InspectionSettings(cast(Literal['baseline', 'v1'], profile)),
-                    budgets=BudgetSettings(total // len(names), total))
+                    budgets=BudgetSettings(total // len(names), total, wrapup))
                 for name, names, profile in (
                     ('current4', roster, 'baseline'), ('revised4', roster, 'v1'),
                     ('revised5', (*roster, 'testing-verification'), 'v1'))}
     return {
         'senior': replace(config, strategy='panel', personas=('senior-dev',),
-                          budgets=BudgetSettings(total, total)),
+                          budgets=BudgetSettings(total, total, wrapup)),
         'panel': replace(config, strategy='panel', personas=roster,
-                         budgets=BudgetSettings(total // 4, total)),
+                         budgets=BudgetSettings(total // 4, total, wrapup)),
         'debate': replace(config, strategy='debate', personas=roster,
-                          budgets=BudgetSettings(total // 5, total)),
+                          budgets=BudgetSettings(total // 5, total, wrapup)),
     }
 
 

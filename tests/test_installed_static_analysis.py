@@ -73,7 +73,7 @@ def test_installed_static_analysis_data_only_and_replay_tamper(
         f"strategy: {strategy}\nrounds: {{max: 2}}\npersonas: [senior-dev]\n"
         "models: {default: {provider: openai, model: offline-model, "
         'base_url: "https://offline.invalid/v1"}}\n'
-        "budgets: {per_persona_tokens: 400, review_max_tokens: 1200}\n"
+        "budgets: {wrapup: false, per_persona_tokens: 400, review_max_tokens: 1200}\n"
         "context: {enabled: true, related_paths: [src/caller.py, tests/test_caller.py]}\n"
         "analysis: {enabled: true}\n"
         + ("findings: {evidence: v2, assessment: {enabled: true, tokens: 200}}\n"

@@ -974,3 +974,25 @@ def test_a_default_never_makes_a_refused_file_valid():
         parse_config(apply_operator_defaults(replies, "iterative"))
     chosen = b"strategy: iterative\n" + replies
     assert parse_config(apply_operator_defaults(chosen, "iterative")).replies.enabled
+
+
+
+@pytest.mark.parametrize(("budgets", "share", "record"), [
+    ("{}", 0.85, None), ("{wrapup: 0.85}", 0.85, None), ("{wrapup: 0.5}", 0.5, 0.5),
+    ("{wrapup: 1}", 1.0, 1.0), ("{wrapup: false}", None, False), ("{wrapup: off}", None, False),
+])
+def test_budget_wrapup_share_parses_and_records_only_a_change(budgets, share, record):
+    import json
+
+    config = parse_config(MINIMAL + f"budgets: {budgets}\n")
+    assert config.budgets.wrapup == share
+    recorded = config.to_dict()["budgets"]
+    assert recorded.get("wrapup") == record and ("wrapup" in recorded) is (record is not None)
+    # The record parses back to the same settings.
+    assert parse_config(json.dumps(config.to_dict())).budgets == config.budgets
+
+
+@pytest.mark.parametrize("value", ["0", "-0.1", "1.5", "true", "'0.85'", ".nan", "null"])
+def test_budget_wrapup_rejects_values_outside_its_share(value):
+    with pytest.raises(ConfigError, match="^budgets.wrapup: "):
+        parse_config(MINIMAL + f"budgets: {{wrapup: {value}}}\n")

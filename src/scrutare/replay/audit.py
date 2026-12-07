@@ -1058,6 +1058,33 @@ def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIs
     return tuple(issues)
 
 
+def _budget_wrapup_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ...]:
+    """Bind each session's --budget-wrapup to the configured final answer turn.
+
+    A runtime that offers the option (nare 2026.12.1) is always sent it, once, with the
+    configured share or ``off``. Sessions launched without it ran on a runtime that has no
+    final turn, as every earlier bundle did, and are not audited.
+    """
+    from scrutare.config import BUDGET_WRAPUP
+    from scrutare.engine.nare_session import wrapup_value
+
+    budgets = config_data.get("budgets") if isinstance(config_data, dict) else None
+    share = budgets.get("wrapup", BUDGET_WRAPUP) if isinstance(budgets, dict) else BUDGET_WRAPUP
+    expected = (wrapup_value(None) if share is False else wrapup_value(share)
+                if type(share) in (int, float) else None)
+    issues = []
+    for attempt, document in _invocations(_session_records(run_dir)):
+        argv = document.get("argv") if isinstance(document, dict) else None
+        if not isinstance(argv, list) or "--budget-wrapup" not in _names(argv):
+            continue
+        if (expected is None or _names(argv).count("--budget-wrapup") != 1
+                or _flag(argv, "--budget-wrapup") != expected):
+            issues.append(AuditIssue(
+                "budget_wrapup_unrecorded",
+                attempt.relative_to(run_dir).as_posix() + "/invocation.json", "invalid"))
+    return tuple(issues)
+
+
 def _native_recovery_issues(run_dir: Path) -> tuple[AuditIssue, ...]:
     """Bind contract 3 and later recovery controls to all retained runtime identities."""
     from scrutare.engine.nare_session import modern_contract, release_contract
@@ -1344,6 +1371,9 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                  and ("--stream" in argv) == ("--stream" in first_argv)
                  # Exactly the session's own flags, plus the resume: nothing added or dropped.
                  and sorted(_names(argv)) == sorted([*_names(first_argv), "--resume"])
+                 # The correction is one tool-free answer turn and takes no final turn.
+                 and _flag(argv, "--budget-wrapup") == (
+                     "off" if "--budget-wrapup" in _names(first_argv) else None)
                  and _flag(argv, "--resume") == str(Path(namespace) / "session.json")
                  and _flag(argv, "--session") == str(Path(namespace) / "correction-session.json")
                  and _flag(argv, "--schema")
@@ -1666,6 +1696,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
               + _capacity_issues(run_dir, config_data)
               + _timing_issues(run_dir)
               + _native_recovery_issues(run_dir)
+              + _budget_wrapup_issues(run_dir, config_data)
               + _citation_check_issues(run_dir, config_data)
               + _prompt_input_issues(run_dir)
               + _citation_correction_issues(run_dir, config_data)

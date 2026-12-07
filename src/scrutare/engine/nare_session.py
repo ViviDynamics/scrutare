@@ -954,8 +954,25 @@ def _unasked_capacity(sent: list[str], *, queued: bool, limited: bool) -> bool:
     return limited and "--capacity-adaptive" not in sent
 
 
+# What --budget-wrapup is sent when an invocation takes no final answer turn.
+WRAPUP_OFF = "off"
+
+
+def wrapup_value(share: float | None) -> str:
+    """The --budget-wrapup value for a configured share, or ``off`` for none."""
+    return WRAPUP_OFF if share is None else repr(float(share))
+
+
 def _rail_argv(rail: ModelRail, capability: NareCapability,
-               capacity: list[str] | None = None, corrections: int = 1) -> list[str]:
+               capacity: list[str] | None = None, corrections: int = 1,
+               wrapup: float | None = None) -> list[str]:
+    """The rail and Scrutare's pinned recovery policy, as explicit nare options.
+
+    ``wrapup`` is the share of the budget at which a runtime that offers it (nare 2026.12.1)
+    makes its next turn the final answer turn; None sends ``off``. It is always sent to such
+    a runtime, so nare's command-line default (0.85) never decides, and never to one that
+    does not list the option, which has no final turn at all.
+    """
     argv = ["--provider", rail.provider, "--model=" + rail.model]
     if rail.provider == "openai" and _streams(capability):
         argv.append("--stream")
@@ -980,6 +997,8 @@ def _rail_argv(rail: ModelRail, capability: NareCapability,
         if (capability.advertises("--compaction-trigger", "0.8")
                 and capability.advertises("--compaction-target", "0.6")):
             argv.extend(("--compaction-trigger", "0.8", "--compaction-target", "0.6"))
+        if capability.advertises("--budget-wrapup", WRAPUP_OFF):
+            argv.extend(("--budget-wrapup", wrapup_value(wrapup)))
     # Capacity queueing is not a retry: --request-retries keeps its meaning beside it.
     argv.extend(capacity or ())
     if rail.base_url is not None:
@@ -1036,7 +1055,10 @@ async def _correct_citations(
               else (prompt,)),
             "--tools", "none", "--root", str(root),
             *(("--system-file", str(artifact_directory / SYSTEM_FILE)) if system_file
-              else ("--system=" + system,)), *_rail_argv(rail, capability, capacity),
+              else ("--system=" + system,)),
+            # The correction is already one tool-free answer turn: no final turn replaces it,
+            # so its stop reason stays the one an ordinary answer gives.
+            *_rail_argv(rail, capability, capacity, wrapup=None),
             "--jsonl", "--yes", "--contract", str(capability.contract),
             "--schema", str(artifact_directory / (stem + ".schema.json")),
             "--budget-tokens", str(lease.limit_tokens),
@@ -1232,7 +1254,8 @@ async def _run_session(
                     *(("--system-file", str(artifact_directory / SYSTEM_FILE)) if system_file
                       else ("--system=" + system,)),
                     *_rail_argv(rail, capability, capacity,
-                                run_config.findings.session_corrections if checked else 1)]
+                                run_config.findings.session_corrections if checked else 1,
+                                wrapup=run_config.budgets.wrapup)]
             if prompt_file:
                 _new_text(directory, PROMPT_FILE, input_args[0])
             if system_file:

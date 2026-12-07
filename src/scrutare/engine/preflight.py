@@ -205,7 +205,8 @@ def request_argv(executable: Path, rail: ModelRail, capability: NareCapability,
             *(("--prompt-file", str(directory / "prompt.txt")) if prompt_file
               else (REQUEST_PROMPT,)),
             "--system=" + REQUEST_SYSTEM, "--tools", "none", "--root", str(directory / "cwd"),
-            *_rail_argv(rail, capability),
+            # No final answer turn: the probe is one tiny tool-free answer already.
+            *_rail_argv(rail, capability, wrapup=None),
             "--jsonl", "--yes", "--contract", str(capability.contract),
             "--schema", str(directory / "preflight.schema.json"),
             "--budget-tokens", str(REQUEST_BUDGET_TOKENS),

@@ -9,12 +9,11 @@ import asyncio
 import json
 
 import pytest
-from test_fanout import configure
 from test_installed_citation_correction import first_answer, fixed, review
 from test_installed_request_retries import FINAL, READ, events, http_review
 from test_installed_review import wheel_cli as wheel_cli
+from test_nare_cli_integration import configure, load, observations, offline_runtime
 from test_nare_cli_integration import installed as installed
-from test_nare_cli_integration import load, observations, offline_runtime
 from test_review_inputs import capture as capture
 
 from scrutare.config import parse_config

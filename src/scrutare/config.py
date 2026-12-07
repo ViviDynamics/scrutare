@@ -63,10 +63,27 @@ class RoundSettings:
     max: int = 3
 
 
+# The share of a session's token budget at which nare (2026.12.1 and later) makes its next
+# turn the final answer turn, tools disabled, so a persona near its budget answers with what
+# it found instead of stopping with nothing (#194). nare's own command-line default, sent
+# explicitly so a later default change cannot move it.
+BUDGET_WRAPUP = 0.85
+
+
 @dataclass(frozen=True)
 class BudgetSettings:
     per_persona_tokens: int = 100000
     review_max_tokens: int = 500000
+    # The final answer turn's share of each session budget, or None for no final turn.
+    wrapup: float | None = BUDGET_WRAPUP
+
+    def record(self) -> dict[str, Any]:
+        """The normalized record; the share appears only when it differs from the default."""
+        result: dict[str, Any] = {"per_persona_tokens": self.per_persona_tokens,
+                                  "review_max_tokens": self.review_max_tokens}
+        if self.wrapup != BUDGET_WRAPUP:
+            result["wrapup"] = False if self.wrapup is None else self.wrapup
+        return result
 
 
 # With repository context on, a persona reads related files as well as the diff, and every
@@ -678,7 +695,7 @@ class ReviewConfig:
             "personas": [
                 asdict(p) if isinstance(p, PersonaDefinition) else p for p in self.personas
             ],
-            "budgets": asdict(self.budgets),
+            "budgets": self.budgets.record(),
             "models": self.models.record(rail_fields,
                                          preflight="models.preflight.route" in covered),
             "verdict": {
@@ -838,6 +855,16 @@ def _positive(value: object, path: str) -> int:
     if type(value) is not int or value <= 0:
         raise ConfigError(f"{path}: expected a positive integer")
     return value
+
+
+def _wrapup(value: object, path: str) -> float | None:
+    """A share above 0 and at most 1, or ``false`` (YAML ``off`` reads the same) for none."""
+    if value is False:
+        return None
+    if (type(value) not in (int, float) or not math.isfinite(cast(float, value))
+            or not 0 < cast(float, value) <= 1):
+        raise ConfigError(f"{path}: expected a number above 0 and at most 1, or false")
+    return float(cast(float, value))
 
 
 def _list(value: object, path: str) -> list[Any]:
@@ -1352,7 +1379,7 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
     )
     rounds = _mapping(raw.get("rounds", {}), "rounds", ("max",))
     budgets = _mapping(
-        raw.get("budgets", {}), "budgets", ("per_persona_tokens", "review_max_tokens")
+        raw.get("budgets", {}), "budgets", ("per_persona_tokens", "review_max_tokens", "wrapup")
     )
     personas = _personas(raw.get("personas", list(DEFAULT_PERSONA_NAMES)))
     inspection = _mapping(raw.get("inspection", {}), "inspection", ("procedures",))
@@ -1367,6 +1394,7 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
                       "budgets.per_persona_tokens"),
             _positive(budgets.get("review_max_tokens", budget_defaults.review_max_tokens),
                       "budgets.review_max_tokens"),
+            _wrapup(budgets.get("wrapup", BUDGET_WRAPUP), "budgets.wrapup"),
         ),
         _models(raw.get("models", {}), personas),
         _verdict(raw.get("verdict", {})),

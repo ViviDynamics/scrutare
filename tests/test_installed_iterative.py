@@ -34,7 +34,7 @@ def test_installed_iterative_cross_push_review(tmp_path, installed, wheel_cli):
         "strategy: iterative\nrounds: {max: 2}\npersonas: [senior-dev]\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\n"
-        "budgets: {per_persona_tokens: 100, review_max_tokens: 100}\n")
+        "budgets: {wrapup: false, per_persona_tokens: 100, review_max_tokens: 100}\n")
     history = []
     for index, (head, patch, findings, verdict, sessions) in enumerate((
         ("a" * 40, SOURCE, FINDING, "changes_requested", 1),
@@ -101,7 +101,7 @@ def test_installed_reply_without_a_push_is_answered_once_in_its_thread(
         "strategy: iterative\nrounds: {max: 3}\npersonas: [senior-dev]\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\n"
-        "budgets: {per_persona_tokens: 100, review_max_tokens: 100}\n"
+        "budgets: {wrapup: false, per_persona_tokens: 100, review_max_tokens: 100}\n"
         "replies: {enabled: true}\n")
     head = "a" * 40
 

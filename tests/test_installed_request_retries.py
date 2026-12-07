@@ -9,11 +9,17 @@ import json
 from dataclasses import replace
 
 import pytest
-from test_fanout import configure
 from test_installed_citation_correction import first_answer, fixed, review
 from test_installed_review import wheel_cli as wheel_cli
 from test_installed_structured_output import answer
-from test_nare_cli_integration import FINDING, load, observations, offline_runtime, sse_choice
+from test_nare_cli_integration import (
+    FINDING,
+    configure,
+    load,
+    observations,
+    offline_runtime,
+    sse_choice,
+)
 from test_nare_cli_integration import installed as installed
 from test_review_inputs import capture as capture
 

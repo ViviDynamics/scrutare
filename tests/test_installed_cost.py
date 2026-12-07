@@ -4,10 +4,9 @@ import asyncio
 import json
 from pathlib import Path
 
-from test_fanout import configure
 from test_installed_request_retries import FINAL, READ, http_review
+from test_nare_cli_integration import configure, load, offline_runtime, single, text, tool
 from test_nare_cli_integration import installed as installed
-from test_nare_cli_integration import load, offline_runtime, single, text, tool
 from test_review_inputs import capture as capture
 
 from scrutare.config import parse_config
