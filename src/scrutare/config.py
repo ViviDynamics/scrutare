@@ -433,6 +433,29 @@ class GitHubSettings:
 
 
 @dataclass(frozen=True)
+class CrossReferenceSettings:
+    """Opt-in excerpts of unchanged files that enumerate a new name's siblings (#195)."""
+
+    enabled: bool = False
+    # Names taken from added lines, unchanged files excerpted, head blobs searched (and
+    # their total bytes), and lines quoted per excerpted file.
+    max_names: int = 12
+    max_files: int = 6
+    max_scan_files: int = 200
+    max_scan_bytes: int = 4194304
+    max_excerpt_lines: int = 30
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ConfigError("context.cross_reference.enabled: expected a boolean")
+        for name in ("max_names", "max_files", "max_scan_files", "max_scan_bytes",
+                     "max_excerpt_lines"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ConfigError(f"context.cross_reference.{name}: expected a positive integer")
+
+
+@dataclass(frozen=True)
 class ContextSettings:
     enabled: bool = False
     include: tuple[str, ...] = ()
@@ -443,12 +466,19 @@ class ContextSettings:
     max_files: int = 128
     max_tree_requests: int = 256
     line_counts: bool = False
+    cross_reference: CrossReferenceSettings = CrossReferenceSettings()
+
+    def __post_init__(self) -> None:
+        if self.cross_reference.enabled and not self.enabled:
+            raise ConfigError("context.cross_reference.enabled: requires context.enabled")
 
     def record(self) -> dict[str, Any]:
-        """Settings as persisted; the opt-in line-count key exists only when chosen."""
+        """Settings as persisted; opt-in keys exist only when chosen."""
         result = asdict(self)
         if not self.line_counts:
             del result["line_counts"]
+        if self.cross_reference == CrossReferenceSettings():
+            del result["cross_reference"]
         return result
 
 
@@ -853,9 +883,12 @@ def _context_settings(value: object) -> ContextSettings:
     line_counts = fields.get("line_counts", False)
     if type(line_counts) is not bool:
         raise ConfigError("context.line_counts: expected a boolean")
+    cross = _mapping(fields.get("cross_reference", {}), "context.cross_reference",
+                     tuple(CrossReferenceSettings.__dataclass_fields__))
     return ContextSettings(enabled, paths["include"], paths["exclude"], paths["related_paths"],
                            limits["max_file_bytes"], limits["max_total_bytes"],
-                           limits["max_files"], limits["max_tree_requests"], line_counts)
+                           limits["max_files"], limits["max_tree_requests"], line_counts,
+                           CrossReferenceSettings(**cross))
 
 
 

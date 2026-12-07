@@ -16,6 +16,7 @@ from typing import Any
 
 from scrutare.config import ReviewConfig
 from scrutare.engine.attributes import ATTRIBUTES_FILE
+from scrutare.engine.cross_reference import CROSS_REFERENCE_FILE
 from scrutare.engine.panel import PanelResult, run_panel
 from scrutare.engine.panel_artifacts import encode_panel, preflight_panel, publish_panel
 from scrutare.engine.recovery import frozen_history, record_history_input, remember_history
@@ -160,6 +161,9 @@ def _project(run: Path, config: ReviewConfig, patches: dict[str, bytes]) -> Path
         for name, data in contents.items():
             (directory / name).write_bytes(data)
         shutil.copyfile(run / "files.json", child / "context-source-files.json")
+        if config.context.cross_reference.enabled:
+            # The round's context candidates include the parent's cross-reference files.
+            shutil.copyfile(run / CROSS_REFERENCE_FILE, child / CROSS_REFERENCE_FILE)
     if config.analysis.enabled:
         static_analysis_contents(run, config)
         source = run / "static-analysis/source.json"
