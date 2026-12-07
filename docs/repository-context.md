@@ -90,3 +90,69 @@ revision labels do not prove hosted commit authenticity. The evaluator loads sou
 outside the model root and must keep adjudication labels separate. Hosted captures
 record `github` source provenance. The production preparation/strategy interfaces
 are the same for both sources.
+
+## Cross-reference context for new names
+
+`context.cross_reference` is opt-in (default off) and requires `context.enabled`,
+because it searches the same pinned head tree:
+
+```yaml
+context:
+  enabled: true
+  cross_reference:
+    enabled: true
+    max_names: 12          # new names taken from added lines
+    max_files: 6           # unchanged files excerpted, in total
+    max_scan_files: 200    # head blobs read while searching
+    max_scan_bytes: 4194304
+    max_excerpt_lines: 30  # lines quoted per excerpted file
+```
+
+A change that adds an environment variable, a configuration key, a packaged file
+or a command-line flag is often incomplete in a file it did not touch: a module
+that builds child environments from an allowlist, a release script that stages an
+older file pattern, a schema list or a documentation table. The diff cannot show
+that file, so reviewers are given it.
+
+Names come from added diff lines by fixed rules. An environment variable is an
+upper-case name with an underscore on an added line that reads or sets the
+environment (`environ`, `getenv`, `export`, `ENV`, `$NAME`, a quoted name or a
+`NAME=` assignment). A configuration key is a mapping key on an added line of a
+YAML, TOML, JSON, INI or CFG file. A packaged file is a path on an added line of
+`pyproject.toml`, `setup.cfg`, `setup.py` or `MANIFEST.in`, matched by its base
+name without the extension. A command-line flag is a `--long-flag`. A name is new
+when no removed or context line of the diff has it. Its siblings are the names of
+the same kind on the other lines of the hunk that adds it; a name without
+siblings is dropped, since nothing would show where its kind is listed.
+
+The search lists the head tree with the bounded tree reads context already uses
+(`max_tree_requests`), skips directories of dependencies, build output, caches
+and version control, sensitive file names and `context.exclude`, honors
+`context.include`, and reads unchanged text files of at most `max_file_bytes`.
+Files that share a directory name with a changed file are read first, then
+shallower files, then by path; reading stops at `max_scan_files` or
+`max_scan_bytes`, and the record says it was truncated. A file qualifies for a
+name when it mentions at least two of the name's siblings (one for a packaged
+file, or every sibling when there are fewer) and never mentions the name. Files
+are ranked by the number of siblings they mention, then by path, and at most
+`max_files` are kept. Each keeps the lines that mention a sibling with two lines
+either side, merged and cut at `max_excerpt_lines`, each line cut at 300
+characters.
+
+The run records `cross-reference.json`: the settings, the head revision, the
+names with their siblings, how many names the limit left out, the scan's counts
+and status (`complete`, `truncated`, `no_names` or `unavailable` for a fork
+without a head repository) and each excerpted file with its blob and content
+hashes. The excerpted files join the context candidates with reason
+`cross_reference`, so they are captured whole at both revisions (subject to the
+usual limits) and reviewers may read and cite them. Preparation copies the record
+into the read root after recomputing the names from the captured diff and
+checking every excerpt against the captured head content; a record that disagrees
+is refused. An iterative round keeps the parent's record with its context.
+
+Reviewers are told to check whether each excerpted file must also handle the new
+name and, if it must and does not, to report it anchored on the added line that
+introduces the name, naming the unchanged file. A listed file is a lead, not
+proof: many sibling lists rightly omit a new name. It is off by default because,
+like the rest of repository context, it costs tokens and API reads and its
+benefit is a hypothesis to measure before any default changes.

@@ -81,6 +81,15 @@ def _candidates(files_data: object, config: ReviewConfig, run: Path) -> list[dic
                 result.append({"side": side, "path": path, "changed_path": None,
                                "reason": "explicit_related", "eligible": False, "absent": False})
                 seen.add((side, path))
+    from scrutare.engine.cross_reference import recorded_paths
+    for path in recorded_paths(run, config):
+        # Unchanged files that list a new name's siblings, read whole at both revisions.
+        for side in ("base", "head"):
+            if (side, path) not in seen:
+                result.append({"side": side, "path": path, "changed_path": None,
+                               "reason": "cross_reference", "eligible": False,
+                               "absent": False})
+                seen.add((side, path))
     for candidate in result:
         _path(candidate["path"])
         if "\\" in candidate["path"]:
@@ -117,8 +126,11 @@ def _capture_repository_context(client: RepositoryObjectClient, run: Path, confi
     if not config.context.enabled:
         return
     metadata = _json(run / "metadata.json")
-    candidates = _candidates(_json(run / "files.json"), config, run)
     revisions = {side: _revision(metadata["pull_request"], side) for side in ("base", "head")}
+    from scrutare.engine.cross_reference import capture_cross_reference
+    # Opt-in: search the head tree first, so the files it excerpts are captured whole.
+    capture_cross_reference(client, run, config, revisions["head"])
+    candidates = _candidates(_json(run / "files.json"), config, run)
     trees: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {}
     roots: dict[str, str | None] = {}
     for side, (repository, sha) in revisions.items():
