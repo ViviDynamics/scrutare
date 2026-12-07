@@ -29,6 +29,7 @@ from scrutare.config import (
     FindingSettings,
     ModelRail,
     ModelSettings,
+    ReviewConfig,
 )
 from scrutare.engine.assessment_inputs import AssessmentInput
 from scrutare.engine.budgets import BudgetLease, ReviewBudgetLedger
@@ -480,6 +481,12 @@ async def inspect_nare_runtime(runtime: NareRuntime) -> NareCapability:
                     "contract: expected supported contract 1, 2, 3 or 4 and matching release")
             # Contracts 1 and 2 keep their release-number rules, whatever they advertise.
             flags = _flags(contract) if modern_contract(contract["contract"]) else None
+            if (_release(version) >= WRAPUP_RELEASE
+                    and not any(flag.name == "--budget-wrapup" and flag.takes_value
+                                for flag in flags or ())):
+                # Every release from 2026.12.1 has the final answer turn on by default, so
+                # one that does not list the option could not be told the configured share.
+                raise SessionRuntimeError("contract: expected advertised run flags")
             modes, providers, by_provider = _structured_output(contract, flags)
             return NareCapability(
                 version, contract["contract"], modes, _proxy_num_retries(contract, flags),
@@ -954,8 +961,47 @@ def _unasked_capacity(sent: list[str], *, queued: bool, limited: bool) -> bool:
     return limited and "--capacity-adaptive" not in sent
 
 
+# What --budget-wrapup is sent when an invocation takes no final answer turn.
+WRAPUP_OFF = "off"
+# The first nare release with the final answer turn; every later one lists the option.
+WRAPUP_RELEASE = (2026, 12, 1)
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """A checked release's CalVer numbers, for ordering."""
+    return tuple(map(int, version.split(".")))
+
+
+def wrapup_share(config: ReviewConfig, *, reanchor: bool) -> float | None:
+    """The final answer turn's share for one session of this review, or None for none.
+
+    A session that answers on the final turn ends ``partial``, reason ``stopped_early``.
+    Only the panel strategy's discovery sessions without assessment use such an answer:
+    the panel keeps its findings and names the persona as stopped early (#194). Every
+    other consumer (a re-anchor correction, an assessor, a debate or discussion position,
+    an iterative round, a panel with assessment) still needs a session that finished, so
+    it is sent ``off`` and stops at its budget exactly as it did before the option existed.
+    """
+    if reanchor or config.strategy != "panel" or config.findings.assessment.enabled:
+        return None
+    return config.budgets.wrapup
+
+
+def wrapup_value(share: float | None) -> str:
+    """The --budget-wrapup value for a configured share, or ``off`` for none."""
+    return WRAPUP_OFF if share is None else repr(float(share))
+
+
 def _rail_argv(rail: ModelRail, capability: NareCapability,
-               capacity: list[str] | None = None, corrections: int = 1) -> list[str]:
+               capacity: list[str] | None = None, corrections: int = 1,
+               wrapup: float | None = None) -> list[str]:
+    """The rail and Scrutare's pinned recovery policy, as explicit nare options.
+
+    ``wrapup`` is the share of the budget at which a runtime that offers it (nare 2026.12.1)
+    makes its next turn the final answer turn; None sends ``off``. It is always sent to such
+    a runtime, so nare's command-line default (0.85) never decides, and never to one that
+    does not list the option, which has no final turn at all.
+    """
     argv = ["--provider", rail.provider, "--model=" + rail.model]
     if rail.provider == "openai" and _streams(capability):
         argv.append("--stream")
@@ -980,6 +1026,8 @@ def _rail_argv(rail: ModelRail, capability: NareCapability,
         if (capability.advertises("--compaction-trigger", "0.8")
                 and capability.advertises("--compaction-target", "0.6")):
             argv.extend(("--compaction-trigger", "0.8", "--compaction-target", "0.6"))
+        if capability.advertises("--budget-wrapup", WRAPUP_OFF):
+            argv.extend(("--budget-wrapup", wrapup_value(wrapup)))
     # Capacity queueing is not a retry: --request-retries keeps its meaning beside it.
     argv.extend(capacity or ())
     if rail.base_url is not None:
@@ -1036,7 +1084,10 @@ async def _correct_citations(
               else (prompt,)),
             "--tools", "none", "--root", str(root),
             *(("--system-file", str(artifact_directory / SYSTEM_FILE)) if system_file
-              else ("--system=" + system,)), *_rail_argv(rail, capability, capacity),
+              else ("--system=" + system,)),
+            # The correction is already one tool-free answer turn: no final turn replaces it,
+            # so its stop reason stays the one an ordinary answer gives.
+            *_rail_argv(rail, capability, capacity, wrapup=None),
             "--jsonl", "--yes", "--contract", str(capability.contract),
             "--schema", str(artifact_directory / (stem + ".schema.json")),
             "--budget-tokens", str(lease.limit_tokens),
@@ -1232,7 +1283,9 @@ async def _run_session(
                     *(("--system-file", str(artifact_directory / SYSTEM_FILE)) if system_file
                       else ("--system=" + system,)),
                     *_rail_argv(rail, capability, capacity,
-                                run_config.findings.session_corrections if checked else 1)]
+                                run_config.findings.session_corrections if checked else 1,
+                                wrapup=None if type(descriptor) is not PersonaReviewInput
+                                else wrapup_share(run_config, reanchor=False))]
             if prompt_file:
                 _new_text(directory, PROMPT_FILE, input_args[0])
             if system_file:

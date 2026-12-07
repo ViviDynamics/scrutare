@@ -63,10 +63,27 @@ class RoundSettings:
     max: int = 3
 
 
+# The share of a session's token budget at which nare (2026.12.1 and later) makes its next
+# turn the final answer turn, tools disabled, so a persona near its budget answers with what
+# it found instead of stopping with nothing (#194). nare's own command-line default, sent
+# explicitly so a later default change cannot move it.
+BUDGET_WRAPUP = 0.85
+
+
 @dataclass(frozen=True)
 class BudgetSettings:
     per_persona_tokens: int = 100000
     review_max_tokens: int = 500000
+    # The final answer turn's share of each session budget, or None for no final turn.
+    wrapup: float | None = BUDGET_WRAPUP
+
+    def record(self) -> dict[str, Any]:
+        """The normalized record; the share appears only when it differs from the default."""
+        result: dict[str, Any] = {"per_persona_tokens": self.per_persona_tokens,
+                                  "review_max_tokens": self.review_max_tokens}
+        if self.wrapup != BUDGET_WRAPUP:
+            result["wrapup"] = False if self.wrapup is None else self.wrapup
+        return result
 
 
 # With repository context on, a persona reads related files as well as the diff, and every
@@ -416,6 +433,29 @@ class GitHubSettings:
 
 
 @dataclass(frozen=True)
+class CrossReferenceSettings:
+    """Opt-in excerpts of unchanged files that enumerate a new name's siblings (#195)."""
+
+    enabled: bool = False
+    # Names taken from added lines, unchanged files excerpted, head blobs searched (and
+    # their total bytes), and lines quoted per excerpted file.
+    max_names: int = 12
+    max_files: int = 6
+    max_scan_files: int = 200
+    max_scan_bytes: int = 4194304
+    max_excerpt_lines: int = 30
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ConfigError("context.cross_reference.enabled: expected a boolean")
+        for name in ("max_names", "max_files", "max_scan_files", "max_scan_bytes",
+                     "max_excerpt_lines"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ConfigError(f"context.cross_reference.{name}: expected a positive integer")
+
+
+@dataclass(frozen=True)
 class ContextSettings:
     enabled: bool = False
     include: tuple[str, ...] = ()
@@ -426,12 +466,19 @@ class ContextSettings:
     max_files: int = 128
     max_tree_requests: int = 256
     line_counts: bool = False
+    cross_reference: CrossReferenceSettings = CrossReferenceSettings()
+
+    def __post_init__(self) -> None:
+        if self.cross_reference.enabled and not self.enabled:
+            raise ConfigError("context.cross_reference.enabled: requires context.enabled")
 
     def record(self) -> dict[str, Any]:
-        """Settings as persisted; the opt-in line-count key exists only when chosen."""
+        """Settings as persisted; opt-in keys exist only when chosen."""
         result = asdict(self)
         if not self.line_counts:
             del result["line_counts"]
+        if self.cross_reference == CrossReferenceSettings():
+            del result["cross_reference"]
         return result
 
 
@@ -504,6 +551,33 @@ class DiscussionSettings:
         return result
 
 
+@dataclass(frozen=True)
+class ArtifactSettings:
+    """The deterministic check for committed binaries, generated output and runtime state.
+
+    On by default: it runs no model and spends no tokens. `allow` lists path patterns
+    (the github.paths pattern rules) for files that are meant to be committed.
+    """
+
+    enabled: bool = True
+    allow: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ConfigError("findings.artifacts.enabled: expected boolean")
+        if not isinstance(self.allow, tuple) or len(set(self.allow)) != len(self.allow):
+            raise ConfigError("findings.artifacts.allow: expected unique patterns")
+        for pattern in self.allow:
+            if (not isinstance(pattern, str) or not pattern.strip() or pattern.startswith("/")
+                    or "\\" in pattern or "\x00" in pattern
+                    or any(part in ("", ".", "..") for part in pattern.split("/"))):
+                raise ConfigError(
+                    "findings.artifacts.allow: expected safe repository-relative patterns")
+
+    def record(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "allow": list(self.allow)}
+
+
 # nare's correction budget for a discovery session carrying the citation check: the schema
 # correction a session always had, plus one for citations; and the most a review may set.
 SESSION_CORRECTIONS = 2
@@ -524,6 +598,8 @@ class FindingSettings:
     citation_check: Literal["post_session", "session"] = "post_session"
     max_corrections: int | None = None
     cited_reads: bool = False
+    # On by default: the deterministic committed-artifact check (#195).
+    artifacts: ArtifactSettings = ArtifactSettings()
 
     @property
     def session_corrections(self) -> int:
@@ -678,7 +754,7 @@ class ReviewConfig:
             "personas": [
                 asdict(p) if isinstance(p, PersonaDefinition) else p for p in self.personas
             ],
-            "budgets": asdict(self.budgets),
+            "budgets": self.budgets.record(),
             "models": self.models.record(rail_fields,
                                          preflight="models.preflight.route" in covered),
             "verdict": {
@@ -735,6 +811,9 @@ class ReviewConfig:
                 result["findings"]["max_corrections"] = self.findings.max_corrections
             if self.findings.cited_reads:
                 result["findings"]["cited_reads"] = True
+            if self.findings.artifacts != ArtifactSettings():
+                # Absent at the default, so every earlier configuration keeps its bytes.
+                result["findings"]["artifacts"] = self.findings.artifacts.record()
         if self.analysis.enabled:
             result["analysis"] = asdict(self.analysis)
         if self.routing != RoutingSettings():
@@ -756,9 +835,11 @@ class ReviewConfig:
 def _finding_settings(value: object) -> FindingSettings:
     fields = _mapping(value, "findings", ("evidence", "assessment", "discussion",
                                           "citation_correction", "protocol_correction",
-                                          "citation_check", "max_corrections", "cited_reads"))
+                                          "citation_check", "max_corrections", "cited_reads",
+                                          "artifacts"))
     assessment = _mapping(fields.get("assessment", {}), "findings.assessment",
                           ("enabled", "tokens", "overrun"))
+    artifacts = _mapping(fields.get("artifacts", {}), "findings.artifacts", ("enabled", "allow"))
     return FindingSettings(cast(Literal["legacy", "v2"], _choice(
         fields.get("evidence", "legacy"), "findings.evidence", ("legacy", "v2"))),
         AssessmentSettings(**assessment), DiscussionSettings(**_mapping(
@@ -766,7 +847,9 @@ def _finding_settings(value: object) -> FindingSettings:
             ("enabled", "tokens", "overrun"))),
         fields.get("citation_correction", False), fields.get("protocol_correction", False),
         fields.get("citation_check", "post_session"), fields.get("max_corrections"),
-        fields.get("cited_reads", False))
+        fields.get("cited_reads", False),
+        ArtifactSettings(artifacts.get("enabled", True),
+                         _strings(artifacts.get("allow", []), "findings.artifacts.allow")))
 
 
 def _analysis_settings(value: object, context: ContextSettings) -> AnalysisSettings:
@@ -800,9 +883,12 @@ def _context_settings(value: object) -> ContextSettings:
     line_counts = fields.get("line_counts", False)
     if type(line_counts) is not bool:
         raise ConfigError("context.line_counts: expected a boolean")
+    cross = _mapping(fields.get("cross_reference", {}), "context.cross_reference",
+                     tuple(CrossReferenceSettings.__dataclass_fields__))
     return ContextSettings(enabled, paths["include"], paths["exclude"], paths["related_paths"],
                            limits["max_file_bytes"], limits["max_total_bytes"],
-                           limits["max_files"], limits["max_tree_requests"], line_counts)
+                           limits["max_files"], limits["max_tree_requests"], line_counts,
+                           CrossReferenceSettings(**cross))
 
 
 
@@ -838,6 +924,16 @@ def _positive(value: object, path: str) -> int:
     if type(value) is not int or value <= 0:
         raise ConfigError(f"{path}: expected a positive integer")
     return value
+
+
+def _wrapup(value: object, path: str) -> float | None:
+    """A share above 0 and at most 1, or ``false`` (YAML ``off`` reads the same) for none."""
+    if value is False:
+        return None
+    if (type(value) not in (int, float) or not math.isfinite(cast(float, value))
+            or not 0 < cast(float, value) <= 1):
+        raise ConfigError(f"{path}: expected a number above 0 and at most 1, or false")
+    return float(cast(float, value))
 
 
 def _list(value: object, path: str) -> list[Any]:
@@ -1352,7 +1448,7 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
     )
     rounds = _mapping(raw.get("rounds", {}), "rounds", ("max",))
     budgets = _mapping(
-        raw.get("budgets", {}), "budgets", ("per_persona_tokens", "review_max_tokens")
+        raw.get("budgets", {}), "budgets", ("per_persona_tokens", "review_max_tokens", "wrapup")
     )
     personas = _personas(raw.get("personas", list(DEFAULT_PERSONA_NAMES)))
     inspection = _mapping(raw.get("inspection", {}), "inspection", ("procedures",))
@@ -1367,6 +1463,7 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
                       "budgets.per_persona_tokens"),
             _positive(budgets.get("review_max_tokens", budget_defaults.review_max_tokens),
                       "budgets.review_max_tokens"),
+            _wrapup(budgets.get("wrapup", BUDGET_WRAPUP), "budgets.wrapup"),
         ),
         _models(raw.get("models", {}), personas),
         _verdict(raw.get("verdict", {})),

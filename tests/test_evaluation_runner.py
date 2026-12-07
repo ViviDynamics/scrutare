@@ -13,7 +13,8 @@ from scrutare.evaluation.runner import comparison_configs, run_experiment
 
 def config():
     return parse_config(b'models: {default: {provider: openai, model: frozen-v1}}\n'
-                        b'budgets: {review_max_tokens: 400, per_persona_tokens: 100}\n')
+                        b'budgets: {wrapup: false, '
+                        b'review_max_tokens: 400, per_persona_tokens: 100}\n')
 
 
 def corpus(tmp_path):

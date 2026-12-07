@@ -5,9 +5,9 @@ import json
 import shutil
 
 import pytest
-from test_fanout import configure
 from test_nare_cli_integration import (
     FINDING,
+    configure,
     installed,
     load,
     observations,

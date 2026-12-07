@@ -16,6 +16,7 @@ from typing import Any
 
 from scrutare.config import ReviewConfig
 from scrutare.engine.attributes import ATTRIBUTES_FILE
+from scrutare.engine.cross_reference import CROSS_REFERENCE_FILE
 from scrutare.engine.panel import PanelResult, run_panel
 from scrutare.engine.panel_artifacts import encode_panel, preflight_panel, publish_panel
 from scrutare.engine.recovery import frozen_history, record_history_input, remember_history
@@ -160,6 +161,9 @@ def _project(run: Path, config: ReviewConfig, patches: dict[str, bytes]) -> Path
         for name, data in contents.items():
             (directory / name).write_bytes(data)
         shutil.copyfile(run / "files.json", child / "context-source-files.json")
+        if config.context.cross_reference.enabled:
+            # The round's context candidates include the parent's cross-reference files.
+            shutil.copyfile(run / CROSS_REFERENCE_FILE, child / CROSS_REFERENCE_FILE)
     if config.analysis.enabled:
         static_analysis_contents(run, config)
         source = run / "static-analysis/source.json"
@@ -432,6 +436,10 @@ async def run_iterative(run_dir: Path, config: ReviewConfig, *,
                                      unresolved_candidates=unresolved,
                                      exhaustion=Exhaustion("iterative", config.rounds.max,
                                                            config.rounds.max))
+        # The artifact check's findings join here, so the hash below names the verdict
+        # that is posted.
+        from scrutare.engine.artifact_check import record_artifact_check, with_checks
+        verdict = with_checks(verdict, record_artifact_check(run, config))
         if reply_document is not None:
             # A new review is needed until the verdict GitHub shows is this one.
             reply_document["review_required"] = delivered_review(

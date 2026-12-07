@@ -90,3 +90,94 @@ revision labels do not prove hosted commit authenticity. The evaluator loads sou
 outside the model root and must keep adjudication labels separate. Hosted captures
 record `github` source provenance. The production preparation/strategy interfaces
 are the same for both sources.
+
+## Cross-reference context for new names
+
+`context.cross_reference` is opt-in (default off) and requires `context.enabled`,
+because it searches the same pinned head tree:
+
+```yaml
+context:
+  enabled: true
+  cross_reference:
+    enabled: true
+    max_names: 12          # new names taken from added lines
+    max_files: 6           # unchanged files excerpted, in total
+    max_scan_files: 200    # head blobs read while searching
+    max_scan_bytes: 4194304
+    max_excerpt_lines: 30  # lines quoted per excerpted file
+```
+
+A change that adds an environment variable, a configuration key, a packaged file
+or a command-line flag is often incomplete in a file it did not touch: a module
+that builds child environments from an allowlist, a release script that stages an
+older file pattern, a schema list or a documentation table. The diff cannot show
+that file, so reviewers are given it.
+
+Names come from added lines of the diff reviewers read (after `github.paths`
+filters and generated-file rules, so an excluded lock file adds no names), by
+fixed rules. An environment variable is an
+upper-case name with an underscore on an added line that reads or sets the
+environment (`environ`, `getenv`, `export`, `ENV`, `$NAME`, a quoted name or a
+`NAME=` assignment). A configuration key is a mapping key on an added line of a
+YAML, TOML, JSON, INI or CFG file that already existed (a new file's keys are its
+own schema), and only a specific key: not a common word such as `name`, `jobs`,
+`steps`, `uses`, `with` or `path`, and compound (`_`, `-`, `.` or camel case) or
+at least ten characters long. Siblings follow the same rule. A packaged file is a path on an added line of
+`pyproject.toml`, `setup.cfg`, `setup.py` or `MANIFEST.in`, matched by its base
+name without the extension. A command-line flag is a `--long-flag`. A name is new
+when no removed or context line of the diff has it. Its siblings are the names of
+the same kind nearest to it in the hunk that adds it, at most eight; a name
+without siblings is dropped, since nothing would show where its kind is listed.
+Names past `max_names` are counted, not kept, and no sibling list is built
+for them. The names part of the record never exceeds 48 KiB: later names are counted
+instead. A key that ends in a file extension (`config.minimal.yaml`) is a
+packaged file, not a configuration key; a dotted key such as `http.backoff` is a
+key. A file entry names the names it qualifies for with their kind
+(`environment_variable:NODE_USE_ENV_PROXY`), since one spelling can be both an
+environment name and a key.
+
+The search lists the head tree with the tree reads context already uses, out of
+the same `max_tree_requests` budget and cache: the capture reuses the trees the
+search read, and the manifest's `tree_requests` counts both (the record's
+`scan.tree_requests` counts the search's own). Directories that share one subtree
+are read once, but every directory the search expands counts against the same
+budget, and listing stops at 50,000 candidate files. It skips directories of dependencies, build output, caches
+and version control, sensitive file names and `context.exclude`, honors
+`context.include`, and reads unchanged text files of at most `max_file_bytes`.
+Files that share a directory name with a changed file are read first, then
+shallower files, then by path; reading stops at `max_scan_files` or
+`max_scan_bytes`, and the record says it was truncated. A file qualifies for a
+name when it mentions at least two of the name's siblings (one for a packaged
+file, or every sibling when there are fewer) and never mentions the name. Files
+are ranked by the number of siblings they mention, then by path, and at most
+`max_files` are kept. Each keeps the lines that mention a sibling with two lines
+either side, merged and cut at `max_excerpt_lines`, each line cut at 200
+characters. The record never exceeds 96 KiB: the last-ranked files are dropped
+first and counted as `scan.trimmed_files`.
+
+The run records `cross-reference.json`: the settings, the head revision, the
+names with their siblings, how many names the limit left out, the scan's counts
+and status (`complete`, `truncated`, `no_names` or `unavailable` for a fork
+without a head repository) and each excerpted file with its blob and content
+hashes. The excerpted files join the context candidates with reason
+`cross_reference`, so they are captured whole at both revisions (subject to the
+usual limits) and reviewers may read and cite them. Preparation validates the
+whole record before copying it into the read root: unknown keys anywhere are
+refused; the settings and head revision must match the capture; the names are
+recomputed from the reviewed diff; the scan's counts must fit the configured caps
+and agree with its status; and each excerpted file's entry (the names it
+qualifies for, the siblings found, the excerpt and whether it was cut) is
+recomputed from the captured head content, in rank order. A record that disagrees
+is refused. What the search read but did not keep cannot be recomputed offline;
+the record keeps only its counts. When context limits leave an excerpted file
+out, its entry cannot be recomputed, so the read root copy withholds the excerpt:
+`excerpt` is empty and `excerpt_withheld` names the omission. An iterative round keeps the parent's
+record with its context.
+
+Reviewers are told to check whether each excerpted file must also handle the new
+name and, if it must and does not, to report it anchored on the added line that
+introduces the name, naming the unchanged file. A listed file is a lead, not
+proof: many sibling lists rightly omit a new name. It is off by default because,
+like the rest of repository context, it costs tokens and API reads and its
+benefit is a hypothesis to measure before any default changes.

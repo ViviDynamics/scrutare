@@ -103,7 +103,7 @@ def review(tmp_path, installed, wheel_cli, *, answer, correction=None, enabled=T
         "personas: [senior-dev]\n"
         "models: {default: {provider: openai, model: offline-model, "
         f'base_url: "https://offline.invalid/v1"{rail}}}{capacity}}}\n'
-        f"budgets: {{per_persona_tokens: {limit}, review_max_tokens: {limit * 2}}}\n"
+        f"budgets: {{wrapup: false, per_persona_tokens: {limit}, review_max_tokens: {limit * 2}}}\n"
         "context: {enabled: true, related_paths: [src/caller.py, tests/test_caller.py]}\n"
         "findings: {evidence: v2" + (f", {policy}: true" if enabled else "")
         + (", assessment: {enabled: true, tokens: 400}" if assessment else "") + findings

@@ -9,6 +9,16 @@ from scrutare.config import Category, Strategy, VerdictSettings
 from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import FindingError
 
+# The attribution of a finding a deterministic check raised before the panel, not a model.
+# The colon keeps it apart from every persona name, which is a lowercase slug.
+CHECK_PERSONA = "check:artifacts"
+
+
+def is_check(group: MergedFinding) -> bool:
+    """Whether a finding group came from the deterministic artifact check."""
+    return all(source.persona == CHECK_PERSONA and source.evidence is None
+               for source in group.sources)
+
 
 @dataclass(frozen=True)
 class Exhaustion:
@@ -120,10 +130,22 @@ class Verdict:
     # No persona finished or returned anything: every persona is missing, there are no
     # findings, and the review says so instead of posting nothing.
     none_finished: bool = False
+    # Findings the deterministic artifact check raised before the panel (#195). Kept apart
+    # from the model findings, so they carry no evidence contract and never reach the
+    # findings.json the panel produced; the verdict records them first in its findings.
+    checks: tuple[MergedFinding, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.checks, tuple) or any(
+                not isinstance(group, MergedFinding) or not is_check(group)
+                for group in self.checks):
+            raise FindingError("checks: expected evidence-free deterministic check findings")
+        if isinstance(self.findings, tuple) and any(
+                source.persona == CHECK_PERSONA for group in self.findings
+                if isinstance(group, MergedFinding) for source in group.sources):
+            raise FindingError("findings: a check finding belongs in checks")
         if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
-            raise FindingError("grouping: expected exact, concurring or concurring_v2")
+            raise FindingError("grouping: expected exact or a concurring rule")
         if (not isinstance(self.missing, tuple)
                 or any(not isinstance(entry, MissingPersona) for entry in self.missing)
                 or len({entry.persona for entry in self.missing}) != len(self.missing)):
@@ -187,7 +209,7 @@ class Verdict:
         """
         if self.exhaustion is not None or self.unresolved_candidates:
             return "escalated"
-        if any(self._blocking_categories(finding) for finding in self.findings):
+        if any(self._blocking_categories(finding) for finding in self.checks + self.findings):
             return "changes_requested"
         if self.degradation is not None or self.missing:
             return "escalated"
@@ -214,7 +236,9 @@ class Verdict:
     def to_dict(self) -> dict[str, Any]:
         """Return fresh artifact data retaining every group and source in order."""
         findings = []
-        for finding in self.findings:
+        # Check findings come first, as the check ran first. A verdict without any keeps
+        # its bytes.
+        for finding in self.checks + self.findings:
             blocking = self._blocking_categories(finding)
             findings.append(
                 finding.to_dict() | {
@@ -270,9 +294,10 @@ def derive_verdict(
     grouping: Grouping = "exact",
     missing: tuple[MissingPersona, ...] = (),
     none_finished: bool = False,
+    checks: tuple[MergedFinding, ...] = (),
 ) -> Verdict:
     """Snapshot already verified, deduplicated findings and apply the category policy."""
     if not isinstance(findings, Iterable) or isinstance(findings, (str, bytes, Mapping)):
         raise FindingError("findings: expected an iterable of MergedFinding values")
     return Verdict(tuple(findings), config, exhaustion, evidence_version, unresolved_candidates,
-                   degradation, grouping, missing, none_finished)
+                   degradation, grouping, missing, none_finished, checks)

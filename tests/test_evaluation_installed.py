@@ -36,7 +36,8 @@ def test_actual_nare_evaluation_never_posts_and_all_runs_account(
     cases = load_corpus(Path(__file__).resolve().parents[1] / 'evaluations/pilot')[:1]
     config = parse_config(b'models: {default: {provider: openai, model: offline-model, '
                           b'base_url: "https://offline.invalid/v1"}}\n'
-                          b'budgets: {review_max_tokens: 500, per_persona_tokens: 100}\n')
+                          b'budgets: {wrapup: false, '
+                          b'review_max_tokens: 500, per_persona_tokens: 100}\n')
     result = asyncio.run(run_experiment(cases, config, tmp_path / 'experiment',
                                        runtime=runtime, evidence_kind='offline',
                                        comparison_set=comparison_set))
@@ -67,7 +68,8 @@ def test_actual_nare_http_500_reruns_the_cell_and_retains_the_failed_attempt(
     cases = load_corpus(Path(__file__).resolve().parents[1] / 'evaluations/pilot')[:1]
     config = parse_config(b'models: {default: {provider: openai, model: offline-model, '
                           b'base_url: "https://offline.invalid/v1"}}\n'
-                          b'budgets: {review_max_tokens: 500, per_persona_tokens: 100}\n')
+                          b'budgets: {wrapup: false, '
+                          b'review_max_tokens: 500, per_persona_tokens: 100}\n')
     result = asyncio.run(run_experiment(cases, config, tmp_path / 'experiment',
                                        runtime=runtime, evidence_kind='offline',
                                        variant_names=('panel',), transient_retries=1))
@@ -98,8 +100,7 @@ def test_actual_nare_http_500_reruns_the_cell_and_retains_the_failed_attempt(
 def test_actual_nare_mid_stream_5xx_is_classified_from_its_own_report(
     tmp_path, installed, capture, message, classified,
 ):
-    from test_fanout import configure
-    from test_nare_cli_integration import sse_choice
+    from test_nare_cli_integration import configure, sse_choice
 
     from scrutare.engine.strategy import run_review
     from scrutare.evaluation.transient import (
