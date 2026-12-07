@@ -114,19 +114,27 @@ that builds child environments from an allowlist, a release script that stages a
 older file pattern, a schema list or a documentation table. The diff cannot show
 that file, so reviewers are given it.
 
-Names come from added diff lines by fixed rules. An environment variable is an
+Names come from added lines of the diff reviewers read (after `github.paths`
+filters and generated-file rules, so an excluded lock file adds no names), by
+fixed rules. An environment variable is an
 upper-case name with an underscore on an added line that reads or sets the
 environment (`environ`, `getenv`, `export`, `ENV`, `$NAME`, a quoted name or a
 `NAME=` assignment). A configuration key is a mapping key on an added line of a
-YAML, TOML, JSON, INI or CFG file. A packaged file is a path on an added line of
+YAML, TOML, JSON, INI or CFG file that already existed (a new file's keys are its
+own schema), and only a specific key: not a common word such as `name`, `jobs`,
+`steps`, `uses`, `with` or `path`, and compound (`_`, `-`, `.` or camel case) or
+at least ten characters long. Siblings follow the same rule. A packaged file is a path on an added line of
 `pyproject.toml`, `setup.cfg`, `setup.py` or `MANIFEST.in`, matched by its base
 name without the extension. A command-line flag is a `--long-flag`. A name is new
 when no removed or context line of the diff has it. Its siblings are the names of
-the same kind on the other lines of the hunk that adds it; a name without
-siblings is dropped, since nothing would show where its kind is listed.
+the same kind nearest to it in the hunk that adds it, at most eight; a name
+without siblings is dropped, since nothing would show where its kind is listed.
+Names past `max_names` are counted, not kept.
 
-The search lists the head tree with the bounded tree reads context already uses
-(`max_tree_requests`), skips directories of dependencies, build output, caches
+The search lists the head tree with the tree reads context already uses, out of
+the same `max_tree_requests` budget and cache: the capture reuses the trees the
+search read, and the manifest's `tree_requests` counts both (the record's
+`scan.tree_requests` counts the search's own). It skips directories of dependencies, build output, caches
 and version control, sensitive file names and `context.exclude`, honors
 `context.include`, and reads unchanged text files of at most `max_file_bytes`.
 Files that share a directory name with a changed file are read first, then
@@ -136,8 +144,9 @@ name when it mentions at least two of the name's siblings (one for a packaged
 file, or every sibling when there are fewer) and never mentions the name. Files
 are ranked by the number of siblings they mention, then by path, and at most
 `max_files` are kept. Each keeps the lines that mention a sibling with two lines
-either side, merged and cut at `max_excerpt_lines`, each line cut at 300
-characters.
+either side, merged and cut at `max_excerpt_lines`, each line cut at 200
+characters. The record never exceeds 96 KiB: the last-ranked files are dropped
+first and counted as `scan.trimmed_files`.
 
 The run records `cross-reference.json`: the settings, the head revision, the
 names with their siblings, how many names the limit left out, the scan's counts
@@ -145,12 +154,17 @@ and status (`complete`, `truncated`, `no_names` or `unavailable` for a fork
 without a head repository) and each excerpted file with its blob and content
 hashes. The excerpted files join the context candidates with reason
 `cross_reference`, so they are captured whole at both revisions (subject to the
-usual limits) and reviewers may read and cite them. Preparation copies the record
-into the read root after recomputing the names from the captured diff and
-checking every excerpt against the captured head content; a record that disagrees
-is refused. When context limits leave an excerpted file out, its excerpt cannot
-be checked, so the read root copy withholds it: `excerpt` is empty and
-`excerpt_withheld` names the omission. An iterative round keeps the parent's
+usual limits) and reviewers may read and cite them. Preparation validates the
+whole record before copying it into the read root: unknown keys anywhere are
+refused; the settings and head revision must match the capture; the names are
+recomputed from the reviewed diff; the scan's counts must fit the configured caps
+and agree with its status; and each excerpted file's entry (the names it
+qualifies for, the siblings found, the excerpt and whether it was cut) is
+recomputed from the captured head content, in rank order. A record that disagrees
+is refused. What the search read but did not keep cannot be recomputed offline;
+the record keeps only its counts. When context limits leave an excerpted file
+out, its entry cannot be recomputed, so the read root copy withholds the excerpt:
+`excerpt` is empty and `excerpt_withheld` names the omission. An iterative round keeps the parent's
 record with its context.
 
 Reviewers are told to check whether each excerpted file must also handle the new

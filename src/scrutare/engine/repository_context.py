@@ -127,11 +127,12 @@ def _capture_repository_context(client: RepositoryObjectClient, run: Path, confi
         return
     metadata = _json(run / "metadata.json")
     revisions = {side: _revision(metadata["pull_request"], side) for side in ("base", "head")}
-    from scrutare.engine.cross_reference import capture_cross_reference
-    # Opt-in: search the head tree first, so the files it excerpts are captured whole.
-    capture_cross_reference(client, run, config, revisions["head"])
-    candidates = _candidates(_json(run / "files.json"), config, run)
     trees: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {}
+    from scrutare.engine.cross_reference import capture_cross_reference
+    # Opt-in: search the head tree first, so the files it excerpts are captured whole. It
+    # reads trees from the same budget and cache, and the manifest counts both.
+    capture_cross_reference(client, run, config, revisions["head"], trees)
+    candidates = _candidates(_json(run / "files.json"), config, run)
     roots: dict[str, str | None] = {}
     for side, (repository, sha) in revisions.items():
         roots[side] = client.get_commit(repository, sha) if repository is not None else None
