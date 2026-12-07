@@ -249,6 +249,11 @@ def test_the_recorded_concurring_rule_keeps_its_original_behavior():
     ("Request handler never closes the database connection after an error",
      "Request handler always closes the database connection after an error"),
     ("Timeout is too short for large uploads", "Timeout is not configurable for large uploads"),
+    # "unless" is checked before stemming would turn it into "unles".
+    ("Cache returns stale user permissions unless the authorization token expires",
+     "Cache returns stale user permissions after the authorization token expires"),
+    ("Lock is released unless the buffered database write fails",
+     "Lock is released after the buffered database write fails"),
     # Different defects at the same spot.
     ("SQL injection through the unescaped name parameter",
      "Unescaped name breaks the HTML rendering"),

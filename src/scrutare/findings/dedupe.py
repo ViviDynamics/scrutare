@@ -57,6 +57,15 @@ def _words(problem: str) -> frozenset[str]:
                      if token not in _STOPWORDS)
 
 
+def _negations(problem: str) -> frozenset[str]:
+    # Read before stemming: trimming a plural ending turns "unless" into "unles", which the
+    # containment rule never checked. The paraphrase rule checks every listed negation.
+    return frozenset(
+        token if token in _NEGATIONS else _word(token)
+        for token in re.findall(r"[a-z0-9]+", problem.lower())
+    ) & _NEGATIONS
+
+
 def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:
     return len(left & right) / len(left | right)
 
@@ -86,6 +95,7 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     if smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY:
         return True
     return (paraphrases and left_anchor == right_anchor
+            and not _negations(left_problem) ^ _negations(right_problem)
             and _jaccard(left_words, right_words) >= PARAPHRASE_SIMILARITY)
 
 

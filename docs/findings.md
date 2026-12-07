@@ -97,7 +97,8 @@ two claims apart however much else they share: "null check on the user lookup" a
 On an identical anchor (same file, side and line) containment is not required:
 two personas describing the same code paraphrase each other, so a Jaccard
 similarity of at least `PARAPHRASE_SIMILARITY` (0.75) merges on its own, provided
-neither problem has a negation the other lacks. "Reject null operator defaults when
+neither problem has a negation the other lacks (read before endings are trimmed, so
+`unless` counts). "Reject null operator defaults when
 the captured strategy is absent" and "Reject null operator-default metadata when
 strategy is absent" on the same line merge. The threshold is where one swapped word
 among seven content words lands, so one swapped word among six (0.71) still keeps
