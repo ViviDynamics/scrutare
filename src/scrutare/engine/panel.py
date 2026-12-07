@@ -256,9 +256,9 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                     # Independent personas often raise one defect each in their own
                     # words: one comment credits them all and counts once.
                     verdict = derive_verdict(
-                        dedupe_findings(accepted, grouping="concurring"), config.verdict,
+                        dedupe_findings(accepted, grouping="concurring_v2"), config.verdict,
                         evidence_version=2 if config.findings.evidence == "v2" else 1,
-                        unresolved_candidates=unresolved, grouping="concurring",
+                        unresolved_candidates=unresolved, grouping="concurring_v2",
                         missing=missing)
                     if degradation is not None:
                         # Default runs keep the established call exactly.

@@ -338,7 +338,7 @@ def build_review_payload(
     unresolved = []
     for finding in verdict.findings:
         fields = _evidence_fields(finding, escalated=escalated,
-                                  concurring=verdict.grouping == "concurring")
+                                  concurring=verdict.grouping != "exact")
         text = "\n\n".join(fields)
         target = posted_anchor(finding, lines, base_paths) if relocate_blank else finding.anchor
         if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
