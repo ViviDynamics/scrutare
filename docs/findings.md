@@ -79,7 +79,7 @@ input order, including equal duplicates.
 
 ### Concurring grouping (panel)
 
-`dedupe_findings(findings, grouping="concurring_v2")` also merges one claim that
+`dedupe_findings(findings, grouping="concurring_v3")` also merges one claim that
 independent personas raised in their own words. The panel strategy uses it; debate,
 iterative and the focused discussion keep exact grouping. Two findings concur when
 they share file and side, sit at most `CONCURRING_LINE_WINDOW` (3) lines apart, one
@@ -90,16 +90,16 @@ few plural or tense endings trimmed; a hyphenated word counts as its parts, so
 "operator-default" reads as "operator default". Equal anchors with equal normalized
 problems always concur. The rule is deliberately strict: a missed merge costs one extra
 comment, a wrong merge would hide a defect. Containment means one swapped word keeps
-two claims apart however much else they share: "null check on the user lookup" and
-"null check on the order lookup", "limit too low" and "limit too high", or
-"liveness probe" and "readiness probe" stay separate findings.
+two claims apart on anchors a few lines apart: "null check on the user lookup" and
+"null check on the order lookup", or "liveness probe" and "readiness probe" stay
+separate findings.
 
 On an identical anchor (same file, side and line) containment is not required:
 two personas describing the same code paraphrase each other, so a Jaccard
 similarity of at least `PARAPHRASE_SIMILARITY` (0.75) merges on its own, provided
-neither problem has a negation the other lacks. Under `concurring_v2` negations are
-read before endings are trimmed (so `unless` counts) and a contraction such as
-`doesn't` reads as `not`, on this path and the containment path alike. "Reject null operator defaults when
+neither problem has a negation the other lacks and the two are not opposed (see
+below). Negations are read before endings are trimmed (so `unless` counts), on this
+path and the containment path alike. "Reject null operator defaults when
 the captured strategy is absent" and "Reject null operator-default metadata when
 strategy is absent" on the same line merge. The threshold is where one swapped word
 among seven content words lands, so one swapped word among six (0.71) still keeps
@@ -110,9 +110,32 @@ merge on an identical anchor. The posted comment still shows each source's own
 wording, so neither claim is hidden. Anchors a few lines apart keep the containment
 rule.
 
-`grouping="concurring"` is the earlier rule without the identical-anchor path. It
-stays so that replay of a verdict recorded with it regroups exactly as it was
-grouped.
+A claim and its opposite usually differ by one antonym rather than a negation word,
+so similarity alone would merge them. Under `concurring_v3` two problems never concur,
+on either path, when:
+
+- one has a negation the other lacks: `not`, `no`, `never`, `without`, `nor`,
+  `unless`, `neither`, `none`, `nobody`, `nothing`, `nowhere`, `absent`, `missing`,
+  `lacks` and `fails` (with their other endings, so `misses` and `failed` count);
+- both name numbers and the numbers differ ("30 seconds" against "300 seconds");
+- the words one has and the other lacks form a known polarity pair: before/after,
+  low/high, min/max, minimum/maximum, enable/disable, allow/deny, add/remove,
+  open/close, start/stop, all/none, either/neither, encode/decode, read/write,
+  first/last and similar (`_POLARITY_PAIRS`), matched with their endings;
+- one word is the other behind a negating prefix: escaped/unescaped, valid/invalid,
+  secure/insecure, allowed/disallowed (`un`, `dis`, `non`, `in`, `im`, `ir`, `il`, each
+  only on a root long enough that "inline" against "line" does not count).
+
+Contractions are read as their words, with or without the apostrophe, so `can't`,
+`cant` and `cannot` all read as "can not", and `doesnt` as "does not". "Lock is
+released before the write completes" and "... after ..." on the same line, or "None
+of the callers handle the error" and "All of the callers ...", stay separate findings.
+The guard only blocks merges, so its cost is an occasional extra comment.
+
+`grouping="concurring_v2"` is the rule without that guard and with contractions read
+as written, and `grouping="concurring"` the earlier rule without the identical-anchor
+path either. Both stay so that replay of a verdict recorded with them regroups exactly
+as it was grouped.
 
 Grouping uses complete linkage: a finding joins the first group whose every member
 it concurs with, so a chain of small steps cannot merge two different claims. The
@@ -121,12 +144,12 @@ the group's anchor and problem. Sources stay in input order. Every source is sti
 every concurring persona and any blocking source still blocks. Grouping the
 flattened sources again reproduces the groups exactly, which is what lets replay
 recompute them. Pass the same rule to the verdict, so it records
-`"grouping": "concurring_v2"` (absent for exact grouping, so earlier verdicts keep
+`"grouping": "concurring_v3"` (absent for exact grouping, so earlier verdicts keep
 their bytes) and replay regroups the same way:
 
 ```python
-groups = dedupe_findings(result.accepted, grouping="concurring_v2")
-verdict = derive_verdict(groups, config.verdict, grouping="concurring_v2")
+groups = dedupe_findings(result.accepted, grouping="concurring_v3")
+verdict = derive_verdict(groups, config.verdict, grouping="concurring_v3")
 ```
 
 The posted comment adds a `Raised by` line when more than one persona concurs and
@@ -135,7 +158,7 @@ counts the group once.
 
 `MergedFinding(anchor, problem, sources, grouping="exact")` is frozen and validates
 a nonempty tuple of findings with matching anchors and normalized problems; with
-`grouping="concurring"` or `"concurring_v2"` each source must instead concur with the
+`grouping="concurring"`, `"concurring_v2"` or `"concurring_v3"` each source must instead concur with the
 group's anchor and problem under that rule. Replay parses recorded groups with the grouping their verdict records, so
 an exact artifact keeps the strict check. Its `categories`
 tuple includes every source category in `CATEGORIES` order; `personas` and

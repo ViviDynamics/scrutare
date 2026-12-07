@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from scrutare.config import CATEGORIES, Category, ConfigError, Strategy, VerdictSettings
-from scrutare.findings.dedupe import Grouping, MergedFinding
+from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import Anchor, FindingError, Side, parse_finding
 from scrutare.findings.verdict import Degradation, Exhaustion, MissingPersona
 from scrutare.replay.models import AuditIssue, CapturedPolicy, ReplayError, SavedVerdict
@@ -248,9 +248,9 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         fields += ("degraded",)
     if "grouping" in document:
         fields += ("grouping",)
-        if document["grouping"] not in ("concurring", "concurring_v2"):
-            raise ReplayError(
-                "verdict.grouping: expected concurring or concurring_v2 when recorded")
+        if document["grouping"] not in GROUPINGS[1:]:
+            raise ReplayError("verdict.grouping: expected concurring, concurring_v2 or "
+                              "concurring_v3 when recorded")
     if "incomplete_coverage" in document:
         fields += ("incomplete_coverage",)
     _mapping(document, "verdict", fields)

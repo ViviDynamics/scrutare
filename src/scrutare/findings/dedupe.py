@@ -10,29 +10,78 @@ from scrutare.findings.models import Anchor, Finding, FindingError, _text, findi
 
 # How findings were grouped. ``exact`` needs an equal anchor and whitespace-normalized
 # problem. ``concurring`` also merges the same claim raised a few lines apart in other words.
-# ``concurring_v2`` adds the paraphrase rule for identical anchors. The panel uses it; a
-# verdict records which rule grouped it, so replay of an older ``concurring`` run regroups
-# by the rule that produced it.
-Grouping = Literal["exact", "concurring", "concurring_v2"]
-GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring", "concurring_v2")
+# ``concurring_v2`` adds the paraphrase rule for identical anchors. ``concurring_v3`` adds the
+# opposite-claim guard (polarity pairs, differing numbers, wider negations, normalized
+# contractions). The panel uses the newest; a verdict records which rule grouped it, so
+# replay of an older run regroups by the rule that produced it.
+Grouping = Literal["exact", "concurring", "concurring_v2", "concurring_v3"]
+GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring", "concurring_v2", "concurring_v3")
+_CONCURRING: tuple[Grouping, ...] = ("concurring", "concurring_v2", "concurring_v3")
 
 # Concurring claims sit on the same file and side within this many lines of each other,
 CONCURRING_LINE_WINDOW = 3
 # one problem's normalized words contain the other's, and they share at least this Jaccard
 # similarity. Strict on purpose: a missed merge costs one extra comment, a wrong merge hides
-# a defect. Containment means a single swapped word ("user" for "order", "low" for "high",
-# "liveness" for "readiness") keeps two claims apart however much else they share.
+# a defect. Containment means a single swapped word ("user" for "order", "liveness" for
+# "readiness") keeps two claims apart when the anchors differ.
 CONCURRING_SIMILARITY = 0.6
 # On an identical anchor (same file, side and line) two independent personas describing the
 # same code paraphrase each other, so containment is dropped there: this Jaccard similarity
 # alone merges, still without a negation on either side. One swapped word among seven
 # content words reaches 0.75 and merges ("captured strategy" against "strategy metadata");
 # one among six reaches 0.71 and stays apart, which keeps short claims such as
-# "null check on the user lookup result" and "... order lookup result" separate.
+# "null check on the user lookup result" and "... order lookup result" separate. Jaccard
+# alone cannot tell a claim from its opposite ("released before" against "released after"
+# shares every other word), so ``concurring_v3`` also refuses opposed pairs; see _opposed.
 PARAPHRASE_SIMILARITY = 0.75
 # Words that reverse or qualify a claim: a problem that adds one is a different claim.
 _NEGATIONS = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "cannot",
                         "nor", "unless"))
+
+# concurring_v3 negations, compared after _negation_token: "missing" and "misses" read as
+# "miss", "fails" and "failed" as "fail", and every contraction as "not".
+_NEGATIONS_V3 = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "nor",
+                           "unless", "neither", "none", "nobody", "nothing", "nowhere",
+                           "fail"))
+# Contractions with or without the apostrophe, as concurring_v3 reads them, so "can't",
+# "cant" and "cannot" are one claim. A curly apostrophe counts as a straight one.
+_CONTRACTIONS = {
+    "can't": "can not", "cant": "can not", "cannot": "can not", "won't": "will not",
+    "wont": "will not", "shan't": "shall not", "ain't": "is not",
+}
+_CONTRACTED = ("do", "does", "did", "is", "are", "was", "were", "has", "have", "had",
+               "should", "would", "could", "must", "need", "might")
+_CONTRACTIONS.update({f"{verb}n't": f"{verb} not" for verb in _CONTRACTED})
+_CONTRACTIONS.update({f"{verb}nt": f"{verb} not" for verb in _CONTRACTED})
+# Words whose swap turns a claim into its opposite. A pair of problems whose differing words
+# hold one side on the left and the other on the right is not one claim. Compared by
+# _root, so "enables", "enabled" and "enabling" all read as "enable".
+_POLARITY_PAIRS = (
+    ("before", "after"), ("low", "high"), ("lower", "higher"), ("lowest", "highest"),
+    ("min", "max"), ("minimum", "maximum"), ("enable", "disable"), ("allow", "deny"),
+    ("allow", "block"), ("allow", "forbid"), ("accept", "reject"), ("add", "remove"),
+    ("open", "close"), ("start", "stop"), ("begin", "end"), ("all", "none"),
+    ("all", "some"), ("every", "none"), ("any", "none"), ("always", "never"),
+    ("always", "sometimes"), ("either", "neither"), ("both", "neither"),
+    ("include", "exclude"), ("inclusive", "exclusive"), ("increase", "decrease"),
+    ("increment", "decrement"), ("more", "less"), ("more", "fewer"), ("many", "few"),
+    ("long", "short"), ("longer", "shorter"), ("early", "late"), ("earlier", "later"),
+    ("first", "last"), ("upper", "lower"), ("inside", "outside"), ("inner", "outer"),
+    ("true", "false"), ("success", "failure"), ("succeed", "fail"), ("grant", "revoke"),
+    ("encode", "decode"), ("encrypt", "decrypt"), ("serialize", "deserialize"),
+    ("show", "hide"), ("on", "off"), ("up", "down"), ("push", "pop"), ("read", "write"),
+    ("input", "output"), ("upload", "download"), ("public", "private"),
+    ("ascending", "descending"), ("positive", "negative"), ("empty", "full"),
+    ("sync", "async"), ("synchronous", "asynchronous"), ("strict", "lenient"),
+    ("over", "under"), ("above", "below"),
+)
+# A word and the same word behind one of these prefixes are opposites: escaped/unescaped,
+# valid/invalid, secure/insecure, allowed/disallowed, mutable/immutable.
+# Each prefix carries the shortest root it applies to, so "inline" against "line" or
+# "import" against "port" is not read as a negation.
+_NEGATING_PREFIXES = (("un", 3), ("dis", 4), ("non", 4), ("in", 5), ("im", 5), ("ir", 5),
+                      ("il", 5))
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 _STOPWORDS = frozenset((
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "in", "into", "is",
@@ -67,21 +116,83 @@ def _negations(problem: str) -> frozenset[str]:
     ) & _NEGATIONS
 
 
+def _expanded(problem: str) -> str:
+    # concurring_v3 reads every contraction as its words, so "can't", "cant" and "cannot"
+    # all become "can not" and "doesnt" becomes "does not".
+    text = problem.lower().replace("\u2019", "'")
+    return re.sub(r"[a-z]+(?:'[a-z]+)?",
+                  lambda match: _CONTRACTIONS.get(match.group(0), match.group(0)), text)
+
+
+def _negation_token(token: str) -> str:
+    return token if token in _NEGATIONS_V3 else _word(token)
+
+
+def _negations_v3(problem: str) -> frozenset[str]:
+    return frozenset(_negation_token(token)
+                     for token in re.findall(r"[a-z0-9]+", _expanded(problem))) & _NEGATIONS_V3
+
+
+def _root(token: str) -> str:
+    # Coarser than _word, for polarity only: "enable", "enables", "enabled" and "enabling"
+    # share one root, as do "close", "closes" and "closed".
+    for suffix in ("ing", "ed", "es", "s", "e"):
+        if len(token) > len(suffix) + 2 and token.endswith(suffix):
+            return token[:-len(suffix)]
+    return token
+
+
+_POLAR = {(_root(left), _root(right)) for left, right in _POLARITY_PAIRS}
+_POLAR |= {(right, left) for left, right in _POLAR}
+
+
+def _prefixed_opposite(left: str, right: str) -> bool:
+    shorter, longer = sorted((left, right), key=len)
+    return any(longer == prefix + shorter and len(shorter) >= minimum
+               for prefix, minimum in _NEGATING_PREFIXES)
+
+
+def _opposed(left_problem: str, right_problem: str) -> bool:
+    """Whether two problems differ by a word that reverses the claim (concurring_v3).
+
+    A negation on one side only, differing numbers ("30 seconds" against "300 seconds"),
+    a known polarity pair (before/after, low/high, enable/disable) or a word against itself
+    behind a negating prefix (escaped/unescaped, valid/invalid).
+    """
+    if _negations_v3(left_problem) ^ _negations_v3(right_problem):
+        return True
+    left_text, right_text = _expanded(left_problem), _expanded(right_problem)
+    left_numbers = set(_NUMBER.findall(left_text))
+    right_numbers = set(_NUMBER.findall(right_text))
+    if left_numbers and right_numbers and left_numbers != right_numbers:
+        return True
+    left_tokens = set(re.findall(r"[a-z0-9]+", left_text))
+    right_tokens = set(re.findall(r"[a-z0-9]+", right_text))
+    left_roots = {_root(token) for token in left_tokens - right_tokens}
+    right_roots = {_root(token) for token in right_tokens - left_tokens}
+    return any((left, right) in _POLAR or _prefixed_opposite(left, right)
+               for left in left_roots for right in right_roots)
+
+
 def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:
     return len(left & right) / len(left | right)
 
 
 def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
-            paraphrases: bool = True) -> bool:
+            grouping: Grouping = "concurring_v3") -> bool:
     """Whether two anchored problems make the same claim, by a fixed conservative rule.
 
     Equal anchors with equal normalized problems always concur. Otherwise both anchors
     must share file and side within ``CONCURRING_LINE_WINDOW`` lines, one problem's
     normalized words must contain the other's without adding a negation, and they must
-    reach ``CONCURRING_SIMILARITY`` Jaccard similarity. With ``paraphrases`` (the
-    ``concurring_v2`` rule) identical anchors also concur at ``PARAPHRASE_SIMILARITY``
-    without containment, as long as neither side has a negation the other lacks.
+    reach ``CONCURRING_SIMILARITY`` Jaccard similarity. From ``concurring_v2`` identical
+    anchors also concur at ``PARAPHRASE_SIMILARITY`` without containment, as long as
+    neither side has a negation the other lacks. ``concurring_v3`` reads contractions as
+    their words and also refuses opposed claims on either path (see ``_opposed``).
+    ``grouping`` names the recorded rule, so a saved verdict regroups exactly.
     """
+    if grouping not in _CONCURRING:
+        raise FindingError("grouping: expected concurring, concurring_v2 or concurring_v3")
     (left_anchor, left_problem), (right_anchor, right_problem) = left, right
     if (left_anchor == right_anchor
             and _normalized_problem(left_problem) == _normalized_problem(right_problem)):
@@ -89,17 +200,23 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     if (left_anchor.file != right_anchor.file or left_anchor.side != right_anchor.side
             or abs(left_anchor.line - right_anchor.line) > CONCURRING_LINE_WINDOW):
         return False
-    left_words, right_words = _words(left_problem), _words(right_problem)
-    if not left_words or not right_words or (left_words ^ right_words) & _NEGATIONS:
-        return False
-    if paraphrases and _negations(left_problem) ^ _negations(right_problem):
-        # The concurring_v2 guard covers both paths; the recorded concurring rule keeps
-        # its original check so replay of earlier verdicts regroups exactly.
-        return False
+    v3 = grouping == "concurring_v3"
+    if v3:
+        left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
+        if not left_words or not right_words or _opposed(left_problem, right_problem):
+            return False
+    else:
+        # The recorded concurring and concurring_v2 rules stay exactly as they were, so
+        # replay of their verdicts regroups byte for byte.
+        left_words, right_words = _words(left_problem), _words(right_problem)
+        if not left_words or not right_words or (left_words ^ right_words) & _NEGATIONS:
+            return False
+        if grouping == "concurring_v2" and _negations(left_problem) ^ _negations(right_problem):
+            return False
     smaller, larger = sorted((left_words, right_words), key=len)
     if smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY:
         return True
-    return (paraphrases and left_anchor == right_anchor
+    return (grouping != "concurring" and left_anchor == right_anchor
             and _jaccard(left_words, right_words) >= PARAPHRASE_SIMILARITY)
 
 
@@ -129,7 +246,8 @@ class MergedFinding:
         if len({source.evidence is None for source in self.sources}) != 1:
             raise FindingError("sources: mixed evidence versions")
         if self.grouping not in GROUPINGS:
-            raise FindingError("grouping: expected exact, concurring or concurring_v2")
+            raise FindingError(
+                "grouping: expected exact, concurring, concurring_v2 or concurring_v3")
         if self.grouping == "exact":
             normalized = _normalized_problem(self.problem)
             if any(source.anchor != self.anchor
@@ -138,7 +256,7 @@ class MergedFinding:
                 raise FindingError(
                     "sources: anchors and normalized problems must match the group")
         elif any(not concurs((self.anchor, self.problem), (source.anchor, source.problem),
-                             paraphrases=self.grouping == "concurring_v2")
+                             grouping=self.grouping)
                  for source in self.sources):
             raise FindingError("sources: every source must make the group's claim")
 
@@ -179,12 +297,11 @@ def _concurring_groups(findings: tuple[Finding, ...],
     # the best-evidenced one (most captured citations, the earliest on a tie) lends the
     # group its anchor and problem. Grouping the flattened result again reproduces it,
     # which replay relies on.
-    paraphrases = grouping == "concurring_v2"
     groups: list[list[Finding]] = []
     for finding in findings:
         claim = (finding.anchor, finding.problem)
         for group in groups:
-            if all(concurs(claim, (member.anchor, member.problem), paraphrases=paraphrases)
+            if all(concurs(claim, (member.anchor, member.problem), grouping=grouping)
                    for member in group):
                 group.append(finding)
                 break
@@ -204,11 +321,13 @@ def dedupe_findings(findings: Iterable[Finding], *,
     ``exact`` groups equal anchors and whitespace-normalized problems; case, punctuation,
     and wording stay significant. ``concurring`` also merges findings that ``concurs``
     with every other member of their group, led by the best-evidenced source;
-    ``concurring_v2`` does the same with the identical-anchor paraphrase rule.
+    ``concurring_v2`` does the same with the identical-anchor paraphrase rule, and
+    ``concurring_v3`` adds the opposite-claim guard.
     Equal duplicates and category conflicts survive as sources either way.
     """
     if grouping not in GROUPINGS:
-        raise FindingError("grouping: expected exact, concurring or concurring_v2")
+        raise FindingError(
+            "grouping: expected exact, concurring, concurring_v2 or concurring_v3")
     collected = []
     for finding in findings:
         if not isinstance(finding, Finding):

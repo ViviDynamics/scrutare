@@ -15,7 +15,7 @@ from scrutare.config import (
     _load_yaml,
     parse_config,
 )
-from scrutare.findings.dedupe import Grouping, MergedFinding
+from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import Finding
 from scrutare.findings.verdict import Degradation, derive_verdict
 from scrutare.replay.artifacts import (
@@ -1578,8 +1578,7 @@ def _captured_grouping(run_dir: Path) -> Grouping:
                                    artifact="verdict.json")
     except ReplayError:
         return "exact"
-    if isinstance(document, dict) and document.get("grouping") in ("concurring",
-                                                                   "concurring_v2"):
+    if isinstance(document, dict) and document.get("grouping") in GROUPINGS[1:]:
         return cast(Grouping, document["grouping"])
     return "exact"
 
