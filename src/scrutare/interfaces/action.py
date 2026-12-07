@@ -334,6 +334,16 @@ EVIDENCE_BYTES = 4 * 1024 * 1024
 # Environment variables whose values never reach the log, plus any name that looks secret.
 SECRET_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"})
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|(?:^|_)KEY(?:$|_)|APIKEY")
+# The shortest value, or line of a multiline value, that is redacted. Every value is
+# replaced wherever it occurs, so a short or common one (a placeholder key such as
+# "EMPTY", a MAX_TOKENS count, a "{" line of a JSON credential) would turn ordinary
+# words, digits and punctuation in the diagnostic into "***". Real credentials are far
+# longer: provider API keys run to dozens of characters and GitHub tokens to 40 or
+# more. The tradeoff is deliberate: a credential shorter than its floor is not
+# redacted. The names known to hold credentials get the lower floor; any other name
+# merely matching the pattern (MAX_TOKENS, KEY_COUNT) needs a value of token length.
+KNOWN_SECRET_FLOOR = 6
+SECRET_FLOOR = 8
 # Docker writes image pull progress to stderr before the CLI starts.
 PULL_NOISE = re.compile(
     r"Unable to find image .* locally"
@@ -344,6 +354,13 @@ PULL_NOISE = re.compile(
     r"|Status: (?:Downloaded newer image|Image is up to date) for .*"
 )
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# "HTTP 502", "HTTP/1.1 502" or "HTTP status 502", before the status digits.
+HTTP_STATUS = r"\bHTTP(?:/[0-9.]+)?(?: status(?: code)?)?:? "
+# The line Docker prints when it cannot start the container at all.
+DOCKER_ERROR = re.compile(r"docker: Error\b")
+# The final line of a Python traceback names the exception, as "module.Name: message".
+TRACEBACK = "Traceback (most recent call last):"
+EXCEPTION_LINE = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::(?: .*)?)?")
 PROVIDER_KINDS = {
     "connection": "provider connection error",
     "auth": "provider refused the credentials",
@@ -351,30 +368,73 @@ PROVIDER_KINDS = {
 }
 
 
+def credible(value: str, floor: int) -> bool:
+    """Whether a value is long enough, and more than punctuation, to be a credential."""
+    return len(value) >= floor and any(char.isalnum() for char in value)
+
+
 def secret_values() -> list[str]:
-    """Every credential value, whatever its length, and each form normalization can leave.
+    """Every credential value of a credible length, and each form normalization can leave.
 
     A value is matched whole in the raw text, then as its lines, stripped and without
-    control characters, so splitting or cleaning a line cannot hide any part of it.
+    control characters, so splitting or cleaning a line cannot hide any part of it. A
+    line is matched only if it is itself long enough, so a JSON credential's braces and
+    short lines are not.
     """
     values: set[str] = set()
     for name, value in os.environ.items():
-        if name not in SECRET_NAMES and not SECRET_NAME.search(name.upper()):
+        if name in SECRET_NAMES:
+            floor = KNOWN_SECRET_FLOOR
+        elif SECRET_NAME.search(name.upper()):
+            floor = SECRET_FLOOR
+        else:
             continue
-        values.add(value)
+        # Length is judged on the cleaned form, so indentation or a trailing newline
+        # cannot lift a short value or line over the floor.
+        if credible(clean(value), floor):
+            values.add(value)
         for part in re.split(r"[\r\n]+", value):
-            values.add(part)
-            values.add(part.strip())
-            values.add("".join(c for c in part if unicodedata.category(c) != "Cc").strip())
-    values.discard("")
-    # Longest first, so a secret containing another is replaced whole.
+            cleaned = clean(part)
+            if credible(cleaned, floor):
+                values.update((part, part.strip(), cleaned))
     return sorted(values, key=len, reverse=True)
 
 
+def clean(text: str) -> str:
+    """Text without control characters or surrounding whitespace, as the log shows it."""
+    return "".join(char for char in text if unicodedata.category(char) != "Cc").strip()
+
+
 def redact(text: str, secrets: Sequence[str]) -> str:
+    """Replace every occurrence of every secret, marking spans on the original text.
+
+    Overlapping or adjacent occurrences, of one value or of several, merge into one
+    span, so no part of any of them survives as it could with sequential replacement.
+    """
+    spans: list[tuple[int, int]] = []
     for value in secrets:
-        text = text.replace(value, "***")
-    return text
+        if not value:
+            continue
+        start = text.find(value)
+        while start != -1:
+            spans.append((start, start + len(value)))
+            start = text.find(value, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    merged = [spans[0]]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    parts: list[str] = []
+    position = 0
+    for start, end in merged:
+        parts += [text[position:start], "***"]
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
 
 
 def owned_bytes(path: Path, limit: int, *, tail: bool = False) -> tuple[bytes, bool] | None:
@@ -408,11 +468,14 @@ def owned_directory(path: Path) -> bool:
     return stat.S_ISDIR(status.st_mode) and status.st_uid == os.getuid()
 
 
-def stderr_tail(path: Path, secrets: Sequence[str]) -> list[str]:
-    """The CLI's final stderr lines, redacted and without Docker pull progress."""
+def stderr_tail(path: Path, secrets: Sequence[str]) -> tuple[list[str], bool]:
+    """The CLI's final stderr lines, redacted and without Docker pull progress.
+
+    Also returns whether stderr held more than the 64 KiB tail read.
+    """
     read = owned_bytes(path, TAIL_BYTES, tail=True)
     if read is None:
-        return []
+        return [], False
     raw, cut = read
     # Redact whole values first, before splitting or cleaning can break one apart.
     decoded = redact(raw.decode("utf-8", errors="replace"), secrets)
@@ -430,7 +493,7 @@ def stderr_tail(path: Path, secrets: Sequence[str]) -> list[str]:
         if len(text) > LINE_CHARS:
             text = text[:LINE_CHARS] + "..."
         kept.append(text)
-    return kept[-TAIL_LINES:]
+    return kept[-TAIL_LINES:], cut
 
 
 def provider_kind(record: dict[str, object]) -> str | None:
@@ -452,9 +515,15 @@ def provider_kind(record: dict[str, object]) -> str | None:
         return None
     if re.search(r"ConnectError|ConnectTimeout|connection attempts failed", error):
         return "connection"
-    if re.search(r"AuthenticationError|PermissionDenied|Unauthorized|\b40[13]\b", error):
+    # A bare number is too often a count or a limit ("HTTP 429: limit 500 requests"), so
+    # a status is read only in an HTTP status form.
+    if re.search(r"AuthenticationError|PermissionDenied|Unauthorized", error) or re.search(
+        HTTP_STATUS + r"40[13]\b", error
+    ):
         return "auth"
-    if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|\b5[0-9]{2}\b", error):
+    if re.search(r"InternalServerError|ServiceUnavailable|BadGateway", error) or re.search(
+        HTTP_STATUS + r"5[0-9]{2}\b", error
+    ):
         return "server"
     return None
 
@@ -545,18 +614,46 @@ def neutral(text: str) -> str:
     return "  | " + text.replace("::", ":​:").replace("##[", "#​#[")
 
 
+def failure_reason(lines: Sequence[str]) -> str | None:
+    """The stderr line that best names why the run failed, or None for the caller's default.
+
+    Docker's own error comes first, since nothing ran after it. Next is the exception of
+    an uncaught traceback that follows the CLI's last "scrutare:" line, which it ended.
+    Then the last "scrutare:" line, and otherwise the last line.
+    """
+    docker = [line for line in lines if DOCKER_ERROR.match(line)]
+    if docker:
+        return docker[-1]
+    last_scrutare = max(
+        (index for index, line in enumerate(lines) if line.startswith("scrutare:")),
+        default=-1,
+    )
+    traceback = max(
+        (index for index, line in enumerate(lines) if line.startswith(TRACEBACK)), default=-1
+    )
+    if traceback > last_scrutare:
+        # Lines are stripped, so the exception line is the last one shaped like one; the
+        # frames ("File ...") and source lines before it hold spaces or quotes.
+        exception = [
+            line for line in lines[traceback + 1:]
+            if EXCEPTION_LINE.fullmatch(line) and not line.startswith(TRACEBACK)
+        ]
+        if exception:
+            return exception[-1]
+    if last_scrutare >= 0:
+        return lines[last_scrutare]
+    return lines[-1] if lines else None
+
+
 def report_failure(code: int, stderr_path: Path, work: Path) -> None:
     """Repeat a failed CLI run's final error in the step log, an annotation and summary."""
     secrets = secret_values()
-    lines = stderr_tail(stderr_path, secrets)
+    lines, cut = stderr_tail(stderr_path, secrets)
     try:
         diagnosis = provider_diagnosis(work)
     except (ActionError, OSError, ValueError, RecursionError):
         diagnosis = None
-    reason = next(
-        (line for line in reversed(lines) if line.startswith("scrutare:")),
-        lines[-1] if lines else f"the review CLI exited with code {code}",
-    )
+    reason = failure_reason(lines) or f"the review CLI exited with code {code}"
     summary = reason if diagnosis is None else f"{diagnosis} ({reason})"
     # Only a run whose every persona failed, with no posting attempt, certainly posted
     # nothing. Any other failure may follow a delivered or uncertain POST, which must be
@@ -572,6 +669,11 @@ def report_failure(code: int, stderr_path: Path, work: Path) -> None:
               file=sys.stderr)
         for line in lines:
             print(neutral(line), file=sys.stderr)
+    elif cut:
+        # The tail held only part of one line, which may begin mid-secret, so none of it
+        # is repeated; the CLI did write stderr.
+        print(f"scrutare action: the review CLI exited with code {code}; its final stderr "
+              "line is too long to repeat", file=sys.stderr)
     else:
         print(f"scrutare action: the review CLI exited with code {code} and wrote no stderr",
               file=sys.stderr)
