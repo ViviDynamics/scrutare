@@ -249,12 +249,20 @@ def validate_success(
     """Validate the producer's success envelope without recomputing its verdict."""
     # A review missing a persona may lack that session's usage; it says so on its own record,
     # which names at least one persona and belongs only to a partial, non-approving review.
+    # A persona that stopped early but answered says so with kept_findings, and a review
+    # where none finished says so with none_finished; each is present only when true.
     coverage_record = result.get("incomplete_coverage")
     named = (coverage_record.get("personas") if isinstance(coverage_record, dict) else None)
-    entries_valid = isinstance(named, list) and bool(named) and all(
-        isinstance(entry, dict) and set(entry) == {"persona", "status", "reason"}
-        and all(isinstance(value, str) and value.strip() for value in entry.values())
-        for entry in named) and len({entry["persona"] for entry in named}) == len(named)
+    entries_valid = isinstance(coverage_record, dict) and isinstance(named, list) and bool(
+        named) and all(
+        isinstance(entry, dict)
+        and set(entry) - {"kept_findings"} == {"persona", "status", "reason"}
+        and entry.get("kept_findings", True) is True
+        and all(isinstance(entry[key], str) and entry[key].strip()
+                for key in ("persona", "status", "reason"))
+        for entry in named) and len({entry["persona"] for entry in named}) == len(named) and (
+        set(coverage_record) - {"none_finished"} == {"personas"}
+        and coverage_record.get("none_finished", True) is True)
     incomplete = (entries_valid and verdict != "approve"
                   and result.get("panel_status") == "partial")
     if coverage_record is not None and not incomplete:

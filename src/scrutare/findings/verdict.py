@@ -74,20 +74,33 @@ class Degradation:
 
 @dataclass(frozen=True)
 class MissingPersona:
-    """A persona whose review did not finish, so its share of the review is absent."""
+    """A persona whose review did not finish, so its share of the review is absent.
+
+    With ``kept_findings`` the persona stopped early but still returned a valid answer
+    (a budget wrap-up turn, for example): its findings are in the verdict, and its share
+    is incomplete rather than absent.
+    """
 
     persona: str
     status: str
     reason: str
+    kept_findings: bool = False
 
     def __post_init__(self) -> None:
         for name in ("persona", "status", "reason"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise FindingError(f"incomplete_coverage.{name}: expected a nonempty string")
+        if type(self.kept_findings) is not bool:
+            raise FindingError("incomplete_coverage.kept_findings: expected a boolean")
 
-    def to_dict(self) -> dict[str, str]:
-        return {"persona": self.persona, "status": self.status, "reason": self.reason}
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {"persona": self.persona, "status": self.status,
+                                   "reason": self.reason}
+        if self.kept_findings:
+            # Absent for a persona that returned nothing, so earlier records keep their bytes.
+            data["kept_findings"] = True
+        return data
 
 
 @dataclass(frozen=True)
@@ -104,6 +117,9 @@ class Verdict:
     grouping: Grouping = "exact"
     # Personas that did not finish; the verdict covers only the others and never approves.
     missing: tuple[MissingPersona, ...] = ()
+    # No persona finished or returned anything: every persona is missing, there are no
+    # findings, and the review says so instead of posting nothing.
+    none_finished: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
@@ -112,6 +128,12 @@ class Verdict:
                 or any(not isinstance(entry, MissingPersona) for entry in self.missing)
                 or len({entry.persona for entry in self.missing}) != len(self.missing)):
             raise FindingError("incomplete_coverage: expected distinct MissingPersona values")
+        if type(self.none_finished) is not bool:
+            raise FindingError("incomplete_coverage.none_finished: expected a boolean")
+        if self.none_finished and (not self.missing or self.findings or any(
+                entry.kept_findings for entry in self.missing)):
+            raise FindingError(
+                "incomplete_coverage.none_finished: expected only missing personas, no findings")
         if self.missing and self.exhaustion is not None:
             # Only a single panel pass records missing personas; an exhausted escalation
             # would render without them.
@@ -231,6 +253,8 @@ class Verdict:
             # Absent for full coverage, so every earlier verdict keeps its bytes.
             data["incomplete_coverage"] = {
                 "personas": [entry.to_dict() for entry in self.missing]}
+            if self.none_finished:
+                data["incomplete_coverage"]["none_finished"] = True
         return data
 
     def to_bytes(self) -> bytes:
@@ -245,9 +269,10 @@ def derive_verdict(
     unresolved_candidates: tuple[str, ...] = (), degradation: Degradation | None = None,
     grouping: Grouping = "exact",
     missing: tuple[MissingPersona, ...] = (),
+    none_finished: bool = False,
 ) -> Verdict:
     """Snapshot already verified, deduplicated findings and apply the category policy."""
     if not isinstance(findings, Iterable) or isinstance(findings, (str, bytes, Mapping)):
         raise FindingError("findings: expected an iterable of MergedFinding values")
     return Verdict(tuple(findings), config, exhaustion, evidence_version, unresolved_candidates,
-                   degradation, grouping, missing)
+                   degradation, grouping, missing, none_finished)

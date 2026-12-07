@@ -55,6 +55,7 @@ class SavedVerdict:
     exhaustion: Exhaustion | None
     degradation: Degradation | None = None
     missing: tuple[MissingPersona, ...] = ()
+    none_finished: bool = False
 
 
 @dataclass(frozen=True)

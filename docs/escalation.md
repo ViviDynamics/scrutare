@@ -17,7 +17,9 @@ approval. See
 A panel review that a persona did not finish, with no blocking finding from the
 personas that did, also escalates, under `rule: incomplete_coverage`. Its summary
 names each missing persona with its status and reason and states that the review
-is incomplete. See [panel coverage](panel.md#coverage-corrections-and-verdicts).
+is incomplete. A persona that stopped early but kept its findings is named the same
+way, and when no persona finished within its budget the escalation says so with no
+findings. See [panel coverage](panel.md#coverage-corrections-and-verdicts).
 
 This is a component API. The strategy runner must supply trustworthy control
 flow evidence that it completed its bound without convergence. `Exhaustion`

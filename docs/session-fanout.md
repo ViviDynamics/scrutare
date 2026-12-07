@@ -315,7 +315,15 @@ rails, copied-input SHA256 digests, ordered outcomes and the ledger snapshot.
 Provider keys are never included in these manifests.
 
 Outcomes distinguish `complete`, `partial`, `failed` and `not_started`, with
-caller-owned persona attribution. `output_available` distinguishes explicit
+caller-owned persona attribution. A session that stopped before it finished but
+still returned a valid structured answer ends `partial` with reason
+`stopped_early` and keeps its findings: a `done` answer whose stop reason names a
+budget wrap-up (any stop reason starting `budget_`, such as `budget_wrapup`), or
+an `error` with any named stop reason other than `budget` whose answer parsed
+against the schema, including a stop reason this version does not know. Its
+`stop_reason` records nare's own value. An `error` without a stop reason is a
+failed request and never an answer, and a reply cut off at the output cap still
+fails as `output_cap`. `output_available` distinguishes explicit
 validated empty findings from unavailable output. Latest complete schema-valid
 output survives later invalid text; earlier documents are not implicitly
 aggregated. Findings remain candidates until code verifies their anchors.

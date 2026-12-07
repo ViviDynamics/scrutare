@@ -92,9 +92,10 @@ def test_full_delivery_persists_exact_result_manifest_and_replays(
         result.run_dir = tmp_path
 
 
+# A lone persona that ran out of budget with no answer now posts a review saying no
+# persona finished (tests/test_panel_partial_coverage.py), so it is not listed here.
 @pytest.mark.parametrize("status,available,confident", [
-    ("failed", True, True), ("partial", False, True), ("complete", False, True),
-    ("complete", True, False),
+    ("failed", True, True), ("complete", False, True), ("complete", True, False),
 ])
 def test_no_valid_initial_output_never_posts_and_keeps_failure_evidence(
         tmp_path, monkeypatch, status, available, confident):

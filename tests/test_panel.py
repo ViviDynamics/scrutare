@@ -132,9 +132,10 @@ def test_one_ordered_wave_dedupe_conflicts_and_exact_final_bytes(
         result.status = "failed"
 
 
+# A lone budget stop with no answer now posts a review saying no persona finished
+# (tests/test_panel_partial_coverage.py), so it is not listed here.
 @pytest.mark.parametrize("status,available,confident", [
-    ("failed", True, True), ("partial", False, True), ("complete", False, True),
-    ("complete", True, False),
+    ("failed", True, True), ("complete", False, True), ("complete", True, False),
 ])
 def test_fatal_initial_never_spends_on_corrections_or_publishes_verdict(
         capture, monkeypatch, status, available, confident):

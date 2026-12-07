@@ -19,12 +19,17 @@ from scrutare.findings import (
     parse_diff_sections,
 )
 from scrutare.findings.anchors import diff_line_text
+from scrutare.findings.verdict import MissingPersona
 from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
 DIFF_ONLY = "Review inputs: diff only (repository context off)\n"
 COMMENT_APPROVE = "no blocking findings (posted as a comment, not an approval)"
+# The escalation text when every persona stopped without an answer.
+NONE_FINISHED = ("No persona finished within its budget, so nothing was reviewed to "
+                 "completion and there are no findings. The change needs a person, or a "
+                 "rerun with a larger budget or a smaller diff.")
 
 
 @dataclass(frozen=True)
@@ -244,17 +249,34 @@ def _degraded(verdict: Verdict) -> str:
             f"Overrun tokens: {record.overrun_tokens}\n")
 
 
+def _named(entries: tuple[MissingPersona, ...]) -> str:
+    return ", ".join(f"{_escape(entry.persona, neutralize_mentions=True)} "
+                     f"({_escape(entry.status, neutralize_mentions=True)}: "
+                     f"{_escape(entry.reason, neutralize_mentions=True)})"
+                     for entry in entries)
+
+
 def _incomplete(verdict: Verdict) -> str:
     """Code-derived lines naming the personas that did not finish; empty when all did."""
     if not verdict.missing:
         return ""
-    names = ", ".join(f"{_escape(entry.persona, neutralize_mentions=True)} "
-                      f"({_escape(entry.status, neutralize_mentions=True)}: "
-                      f"{_escape(entry.reason, neutralize_mentions=True)})"
-                      for entry in verdict.missing)
-    return (f"Incomplete: {len(verdict.missing)} persona"
-            f"{'' if len(verdict.missing) == 1 else 's'} did not finish: {names}. "
-            "These findings come from the personas that did. It is not an approval.\n")
+    if verdict.none_finished:
+        return (f"Incomplete: no persona finished within its budget: "
+                f"{_named(verdict.missing)}. There are no findings. It is not an approval.\n")
+    absent = tuple(entry for entry in verdict.missing if not entry.kept_findings)
+    early = tuple(entry for entry in verdict.missing if entry.kept_findings)
+    lines = ""
+    if absent:
+        lines += (f"Incomplete: {len(absent)} persona"
+                  f"{'' if len(absent) == 1 else 's'} did not finish: {_named(absent)}. "
+                  "These findings come from the personas that did. It is not an approval.\n")
+    if early:
+        # Only a verdict that kept a stopped persona's answer adds this line, so every
+        # earlier incomplete review renders the bytes it always did.
+        lines += (f"Stopped early: {_named(early)}. "
+                  f"{'It' if len(early) == 1 else 'Each'} stopped before finishing; the "
+                  "findings it returned are included. It is not an approval.\n")
+    return lines
 
 
 def build_review_payload(
@@ -385,10 +407,11 @@ def build_review_payload(
                 f"Verdict: escalated\nRule: {verdict.rule}\n{degraded}"
                 f"Findings: {len(verdict.findings)}\nHead SHA: {head_sha}\n\n{targets}\n\n"
                 "Unresolved findings:\n\n"
-                "Not every persona finished, so this review covers only the ones that did. "
-                "No blocking finding came from them, but the review is incomplete and needs "
-                "a person.\n\n"
-                + ("\n\n".join(unresolved) or "The personas that finished found nothing.")
+                + (NONE_FINISHED if verdict.none_finished else
+                   "Not every persona finished, so this review covers only the ones that did. "
+                   "No blocking finding came from them, but the review is incomplete and needs "
+                   "a person.\n\n"
+                   + ("\n\n".join(unresolved) or "The personas that finished found nothing."))
                 + f"\n\n<!-- scrutare-run:{run_id} -->")
     elif escalated and verdict.degradation is not None:
         targets = ("Escalation targets for human review: "
