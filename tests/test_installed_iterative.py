@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from test_installed_overrun import assert_no_final_turn
 from test_installed_review import GH_WORKER
 from test_installed_review import wheel_cli as wheel_cli
 from test_nare_cli_integration import FINDING, offline_runtime, text
@@ -67,6 +68,10 @@ def test_installed_iterative_cross_push_review(tmp_path, installed, wheel_cli):
         manifest = json.loads((run / "artifacts.json").read_bytes())
         assert any(item["path"] == "iterative.json" for item in manifest["artifacts"])
         assert (run / "verdict.json").read_bytes().endswith(b"\n")
+        # The default final answer turn is on, yet no round session is offered it: a round
+        # cannot use a stopped-early answer (#207).
+        if sessions:
+            assert_no_final_turn(run)
         history.append(run)
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     posts = [json.loads(call["stdin"]) for call in calls if "POST" in call["args"]]

@@ -312,6 +312,17 @@ request pair or cross-stage link invalidates posted provenance. These statuses
 describe stored evidence, not current GitHub state. See the
 [escalation guide](escalation.md#artifacts-and-restart).
 
+## Final answer turn evidence
+
+Every session recorded with nare 2026.12.1 or later must show `--budget-wrapup`
+once in its `invocation.json`, with the value its kind is owed under the captured
+configuration ([final answer turn](config.md#final-answer-turn-before-the-budget));
+a session recorded with an earlier nare must show none. A bundle that an earlier
+Scrutare recorded with `--nare-executable` pointing at nare 2026.12.1 or later sent
+no option, so its sessions ran on nare's own default of 0.85, and replay reports
+`budget_wrapup_unrecorded` for them: the configuration it saved does not describe
+the turn those sessions were offered.
+
 ## Recorded exhaustion and the trust boundary
 
 For an escalated replay, `verdict.exhaustion` is a supplemental recorded

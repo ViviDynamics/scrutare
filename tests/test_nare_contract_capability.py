@@ -22,12 +22,16 @@ STRUCTURED = {"flag": "--structured-output", "modes": ["json_schema"], "requires
               "event": "progress", "event_detail": "structured_output"}
 
 
-def advertised(tmp_path, *, version, contract, structured=None):
+WRAPUP = {"--budget-wrapup": {"takes_value": True, "choices": None}}
+
+
+def advertised(tmp_path, *, version, contract, structured=None, extra=None):
     path = executable(tmp_path, version=version, contract=contract)
     if contract in (3, 4):
         # Every contract 3 or 4 release lists its run options; inspection refuses one that does not.
+        flags = flag_map(extra=extra)
         path.write_text(path.read_text().replace(
-            f'"nare": {version!r}}}', f'"nare": {version!r}, "flags": {flag_map()!r}}}'))
+            f'"nare": {version!r}}}', f'"nare": {version!r}, "flags": {flags!r}}}'))
         return path
     if structured is not None:
         path.write_text(path.read_text().replace(
@@ -131,10 +135,19 @@ def test_contract_3_boundary_and_unknown_contract_fail_closed(tmp_path, version,
         inspect(advertised(tmp_path, version=version, contract=contract))
 
 
-@pytest.mark.parametrize("version", ["2026.11.135", "2026.12.1"])
-def test_contract_4_is_accepted_from_its_first_release(tmp_path, version):
-    assert inspect(advertised(tmp_path, version=version, contract=4)) == contract3_capability(
-        version=version, contract=4)
+@pytest.mark.parametrize(("version", "extra"), [
+    ("2026.11.135", None), ("2026.12.1", WRAPUP), ("2026.12.40", WRAPUP)])
+def test_contract_4_is_accepted_from_its_first_release(tmp_path, version, extra):
+    assert inspect(advertised(tmp_path, version=version, contract=4, extra=extra)) == (
+        contract3_capability(version=version, contract=4, extra=extra))
+
+
+@pytest.mark.parametrize("version", ["2026.12.1", "2026.12.40", "2027.1.0"])
+def test_a_release_with_the_final_turn_must_list_its_option(tmp_path, version):
+    # From 2026.12.1 nare takes a final answer turn by default; a runtime that does not
+    # list --budget-wrapup could not be sent the configured share.
+    with pytest.raises(module().SessionRuntimeError, match="^contract: expected advertised"):
+        inspect(advertised(tmp_path, version=version, contract=4))
 
 
 @pytest.mark.parametrize(("version", "contract"), [

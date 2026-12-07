@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from nare_pin import RELEASE as NARE_RELEASE
-from test_fanout import configure
+from test_fanout import configure as configure_fanout
 from test_review_inputs import capture as capture
 
 from scrutare.config import BudgetSettings, parse_config
@@ -30,6 +30,16 @@ from scrutare.personas import load_persona
 from scrutare.replay import replay_run
 
 SETTING = "SCRUTARE_TEST_NARE_EXECUTABLE"
+
+
+def configure(capture, **options):
+    """A capture configuration whose sessions take no final answer turn unless asked.
+
+    These proofs pin budget stops at budgets of tens of tokens, where nare's final answer
+    turn would come on the first turn. The wrap-up proofs turn it on.
+    """
+    options.setdefault("wrapup", False)
+    return configure_fanout(capture, **options)
 WORKER = Path(__file__).parent / "helpers" / "nare_offline_worker.py"
 FINDING = {
     "findings": [
@@ -122,8 +132,10 @@ def observations(outcome, *, http_sse=False):
     return result
 
 
-def single(capture, tmp_path, installed, scenario, *, limit=100, empty=False, timeout=15):
-    config = configure(capture, personas=["senior-dev"], review=limit, per=limit, empty=empty)
+def single(capture, tmp_path, installed, scenario, *, limit=100, empty=False, timeout=15,
+           wrapup=False):
+    config = configure(capture, personas=["senior-dev"], review=limit, per=limit, empty=empty,
+                       wrapup=wrapup)
     inputs = prepare_review_inputs(capture, config)
     descriptor = prepare_persona_inputs(inputs, config.personas)[0]
     ledger = ReviewBudgetLedger(("senior-dev",), config.budgets)
@@ -155,7 +167,7 @@ def test_actual_context_discovery_guidance_and_batched_reads_preserve_rails(
     config, _ = contextual(capture, max_file_bytes=50)
     document = config.to_dict()
     document["personas"] = ["senior-dev"]
-    document["budgets"] = {"per_persona_tokens": 100, "review_max_tokens": 100}
+    document["budgets"] = {"per_persona_tokens": 100, "review_max_tokens": 100, "wrapup": False}
     config = parse_config(json.dumps(document))
     for name in ("config.yaml", "config.json"):
         (capture / name).write_text(json.dumps(config.to_dict()))
@@ -381,6 +393,7 @@ def direct_cli(
     max_tokens=None,
     observation_name="offline-observations.json",
     schema_document=None,
+    wrapup=None,
 ):
     from scrutare.engine.session_output import findings_schema
 
@@ -395,9 +408,10 @@ def direct_cli(
     spec.write_text(json.dumps(document))
     session = artifact / "session.json" if resume is None else resume
     # The proof speaks whichever contract the installed release does, as the engine does.
-    contract = json.loads(subprocess.run(
+    advertised = json.loads(subprocess.run(
         [str(installed[0]), "contract"], capture_output=True, check=True,
-        env={"PATH": "/usr/bin:/bin"}, timeout=10).stdout)["contract"]
+        env={"PATH": "/usr/bin:/bin"}, timeout=10).stdout)
+    contract = advertised["contract"]
     argv = [
         str(runtime.executable),
         "run",
@@ -424,6 +438,10 @@ def direct_cli(
     ]
     if max_tokens is not None:
         argv.extend(["--max-tokens", str(max_tokens)])
+    if wrapup is not None or "--budget-wrapup" in advertised.get("flags", {}):
+        # These proofs pin budget stops at budgets of tens of tokens: no final answer turn
+        # unless a proof asks for one.
+        argv.extend(["--budget-wrapup", wrapup or "off"])
     argv.extend(
         ["Review copied inputs", "--session", str(session)]
         if resume is None
@@ -816,9 +834,10 @@ CORRECTED = {"corrections": [
 
 
 def actual_panel(capture, tmp_path, installed, request, *, initial, correction=None,
-                 limit=100, personas=None, systems=None, max_turns=10):
+                 limit=100, personas=None, systems=None, max_turns=10, wrapup=False):
     """Use the complete producer with transport scripts selected by unchanged invocation data."""
-    config = configure(capture, personas=personas or ["senior-dev"], review=limit, per=limit)
+    config = configure(capture, personas=personas or ["senior-dev"], review=limit, per=limit,
+                       wrapup=wrapup)
     inputs = prepare_review_inputs(capture, config)
     before = {p: p.read_bytes() for p in capture.rglob("*") if p.is_file()}
     runtime = offline_runtime(tmp_path, installed, systems=systems)
@@ -1025,6 +1044,79 @@ def test_actual_panel_partial_initial_documents_and_missing_output(
     assert result.corrections == ()
     assert result.status == ("failed" if verdict is None else "partial")
     assert (None if result.verdict is None else result.verdict.verdict) == verdict
+    assert_panel_evidence(result, inputs, config)
+
+
+# A turn that reads, counting most of a 2,000-token budget, then the answer. The pinned nare
+# makes the second turn its final answer turn (tools disabled) once 85% is counted.
+WRAPUP_LIMIT = 2000
+WRAPUP_REPLIES = [{**tool(), "usage": {"input": 1800, "output": 10}}, text(FINDING)]
+
+
+def test_actual_session_answers_on_the_final_turn_before_its_budget(
+    capture, tmp_path, installed,
+):
+    outcome, ledger, _ = single(capture, tmp_path, installed, {"replies": WRAPUP_REPLIES},
+                                limit=WRAPUP_LIMIT, wrapup=0.85)
+    argv = load(outcome.artifact_directory / "invocation.json")["argv"]
+    assert argv.count("--budget-wrapup") == 1
+    assert argv[argv.index("--budget-wrapup") + 1] == "0.85"
+    # nare ended the run done with budget_wrapup: kept, but never read as complete.
+    assert (outcome.nare_status, outcome.stop_reason) == ("done", "budget_wrapup")
+    assert (outcome.status, outcome.reason) == ("partial", "stopped_early")
+    assert outcome.output_available and len(outcome.findings) == 1
+    assert outcome.accounting_complete and ledger.accounting_complete
+    records = [json.loads(line) for line in
+               (outcome.artifact_directory / "stdout.jsonl").read_text().splitlines()]
+    notices = [r["detail"]["budget_wrapup"] for r in records
+               if r["type"] == "progress" and "budget_wrapup" in r["detail"]]
+    assert len(notices) == 1 and notices[0]["share"] == 0.85
+    assert notices[0]["tokens"] == WRAPUP_LIMIT
+    assert records[-1]["budget"]["wrapup"] == 0.85
+    # The final turn kept the tool set and forbade calls.
+    calls = observations(outcome)["calls"]
+    assert len(calls) == 2 and "tool_choice" not in calls[0]
+    assert calls[1]["tool_choice"] == "none" and calls[1]["tools"] == calls[0]["tools"]
+
+
+def test_actual_session_with_the_final_turn_off_stops_at_its_budget(
+    capture, tmp_path, installed,
+):
+    outcome, _, _ = single(capture, tmp_path, installed,
+                           {"replies": [*WRAPUP_REPLIES[:1],
+                                        {**tool(call_id="two"), "usage": {"input": 300}}]},
+                           limit=WRAPUP_LIMIT, wrapup=False)
+    argv = load(outcome.artifact_directory / "invocation.json")["argv"]
+    assert argv[argv.index("--budget-wrapup") + 1] == "off"
+    assert (outcome.nare_status, outcome.stop_reason) == ("error", "budget")
+    assert (outcome.status, outcome.reason) == ("partial", "budget")
+    assert not outcome.output_available
+
+
+def test_actual_panel_marks_a_wrapped_up_persona_stopped_early(
+    capture, tmp_path, installed, request,
+):
+    from scrutare.poster.payload import build_review_payload
+
+    result, inputs, config = actual_panel(
+        capture, tmp_path, installed, request, initial={"replies": WRAPUP_REPLIES},
+        limit=WRAPUP_LIMIT, wrapup=0.85,
+    )
+    outcome = result.initial.outcomes[0]
+    assert (outcome.status, outcome.reason, outcome.stop_reason) == (
+        "partial", "stopped_early", "budget_wrapup")
+    # Its finding is kept, the review is partial, and it is never an approval.
+    assert result.status == "partial" and result.corrections == ()
+    assert result.verdict.verdict == "changes_requested"
+    assert [m.to_dict() for m in result.verdict.missing] == [
+        {"persona": "senior-dev", "status": "partial", "reason": "budget_wrapup",
+         "kept_findings": True}]
+    payload = build_review_payload(result.verdict, inputs.root.joinpath("diff.patch").read_bytes(),
+                                   head_sha="a" * 40, strategy="panel", post_mode="review",
+                                   run_id="0" * 32)
+    assert ("Stopped early: senior\\-dev (partial: budget\\_wrapup). It stopped before "
+            "finishing; the findings it returned are included. It is not an approval.\n"
+            ) in payload.body
     assert_panel_evidence(result, inputs, config)
 
 

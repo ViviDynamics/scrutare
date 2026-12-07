@@ -13,13 +13,15 @@ from scrutare.engine.review_inputs import prepare_review_inputs
 from scrutare.engine.session_models import NareCapability, NareRuntime, SessionOutcome, TokenUsage
 
 
-def configure(capture, *, personas=None, review=80, per=40, empty=False):
+def configure(capture, *, personas=None, review=80, per=40, empty=False, wrapup=None):
     document = {
         "personas": personas
         or ["senior-dev", {"name": "custom", "system_prompt": "Custom SYSTEM"}],
         "models": {"default": {"model": "default-model"}, "overrides": {}},
         "budgets": {"per_persona_tokens": per, "review_max_tokens": review},
     }
+    if wrapup is not None:
+        document["budgets"]["wrapup"] = wrapup
     if empty:
         document["github"] = {"paths": {"include": ["absent/**"]}}
     config = parse_config(json.dumps(document))

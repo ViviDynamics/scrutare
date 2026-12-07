@@ -4,10 +4,10 @@ import asyncio
 import json
 
 import pytest
-from test_fanout import configure
 from test_installed_structured_output import answer
 from test_nare_cli_integration import (
     FINDING,
+    configure,
     installed,
     load,
     observations,

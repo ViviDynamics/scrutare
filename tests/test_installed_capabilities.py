@@ -60,6 +60,27 @@ def test_installed_runtime_advertises_every_option_scrutare_gates(tmp_path, inst
         assert flag is not None and flag.takes_value and flag.choices is None
     # Both modes are offered: the queue, and the queue with a shared in-flight limit.
     assert capability.capacity == ("fixed", "adaptive")
+    # The final answer turn before the budget, and cache reads at a weight.
+    for option in ("--budget-wrapup", "--budget-cache-read-weight"):
+        flag = capability.flag(option)
+        assert flag is not None and flag.takes_value and flag.choices is None
+
+
+def test_installed_wrapup_default_matches_the_share_scrutare_sends(tmp_path, installed):
+    # Scrutare sends its own share on every session, so a release that moves nare's
+    # default changes no review; this names the drift so a pin bump decides whether to follow.
+    from scrutare.config import BUDGET_WRAPUP
+
+    console, _ = installed
+    result = subprocess.run([str(console), "contract"], capture_output=True, text=True,
+                            check=True, cwd=tmp_path, env={"PATH": os.environ["PATH"]})
+    contract = json.loads(result.stdout)
+    entry = contract["budget_wrapup"]
+    assert (entry["flag"], entry["default"], entry["off"]) == (
+        "--budget-wrapup", BUDGET_WRAPUP, "off")
+    assert (entry["status"], entry["stop_reason"]) == ("done", "budget_wrapup")
+    # Scrutare leaves the cache-read weight at nare's default: every token counts in full.
+    assert contract["budget_cache_read_weight"]["default"] == 1.0
 
 
 def test_installed_compaction_defaults_match_the_values_scrutare_pins(tmp_path, installed):
@@ -105,8 +126,22 @@ def test_installed_session_accepts_the_explicit_recovery_and_compaction_values(
     assert observations(outcome)["arguments"] == argv[1:]
 
 
+def test_installed_default_session_sends_the_default_final_answer_turn(
+        capture, tmp_path, installed):
+    outcome, _, _ = single(capture, tmp_path, installed, {"replies": [text()]},
+                           limit=100000, wrapup=None)
+    assert outcome.status == "complete"
+    argv = load(outcome.artifact_directory / "invocation.json")["argv"]
+    assert argv.count("--budget-wrapup") == 1
+    assert argv[argv.index("--budget-wrapup") + 1] == "0.85"
+    assert "--budget-cache-read-weight" not in argv
+    assert observations(outcome)["arguments"] == argv[1:]
+
+
 def exact_review(capture, tmp_path, installed):
-    document = configure(capture, personas=["senior-dev"], review=200, per=200).to_dict()
+    # A 200-token budget: no final answer turn, so the three requests compared are the same.
+    document = configure(capture, personas=["senior-dev"], review=200, per=200,
+                         wrapup=False).to_dict()
     document["personas"] = [{"name": "exact", "system_prompt": SYSTEM}]
     document["models"]["default"] = {
         "provider": "openai", "model": "offline-model",
