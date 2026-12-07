@@ -110,15 +110,16 @@ and in `elide` mode nare sends the same requests as before, so this changes no
 request. It keeps a later nare default from changing a review.
 
 Where the runtime lists it (nare 2026.12.1), every invocation also sets
-`--budget-wrapup` to the configured
-[`budgets.wrapup`](config.md#final-answer-turn-before-the-budget) share, or
-`off`; correction turns and the route preflight always send `off`. nare's
+`--budget-wrapup`: the configured
+[`budgets.wrapup`](config.md#final-answer-turn-before-the-budget) share on a
+panel discovery session without assessment, and `off` on every other session,
+correction turn and route preflight. nare's
 command-line default for the option is 0.85, and a run that answers on that
 final turn ends `done` with stop reason `budget_wrapup`, which Scrutare records
 as `partial`, reason `stopped_early`, never `complete`. Inspection refuses a
 runtime from 2026.12.1 on that does not list the option. Replay checks, by the
 release each session recorded rather than by the flag itself, that every session
-on such a runtime sent the configured value once, that none on an earlier
+on such a runtime sent the value its kind is owed once, that none on an earlier
 runtime sent it, and that each correction sent `off`.
 `--budget-cache-read-weight` is not sent.
 

@@ -29,6 +29,7 @@ from scrutare.config import (
     FindingSettings,
     ModelRail,
     ModelSettings,
+    ReviewConfig,
 )
 from scrutare.engine.assessment_inputs import AssessmentInput
 from scrutare.engine.budgets import BudgetLease, ReviewBudgetLedger
@@ -971,6 +972,21 @@ def _release(version: str) -> tuple[int, ...]:
     return tuple(map(int, version.split(".")))
 
 
+def wrapup_share(config: ReviewConfig, *, reanchor: bool) -> float | None:
+    """The final answer turn's share for one session of this review, or None for none.
+
+    A session that answers on the final turn ends ``partial``, reason ``stopped_early``.
+    Only the panel strategy's discovery sessions without assessment use such an answer:
+    the panel keeps its findings and names the persona as stopped early (#194). Every
+    other consumer (a re-anchor correction, an assessor, a debate or discussion position,
+    an iterative round, a panel with assessment) still needs a session that finished, so
+    it is sent ``off`` and stops at its budget exactly as it did before the option existed.
+    """
+    if reanchor or config.strategy != "panel" or config.findings.assessment.enabled:
+        return None
+    return config.budgets.wrapup
+
+
 def wrapup_value(share: float | None) -> str:
     """The --budget-wrapup value for a configured share, or ``off`` for none."""
     return WRAPUP_OFF if share is None else repr(float(share))
@@ -1268,7 +1284,8 @@ async def _run_session(
                       else ("--system=" + system,)),
                     *_rail_argv(rail, capability, capacity,
                                 run_config.findings.session_corrections if checked else 1,
-                                wrapup=run_config.budgets.wrapup)]
+                                wrapup=None if type(descriptor) is not PersonaReviewInput
+                                else wrapup_share(run_config, reanchor=False))]
             if prompt_file:
                 _new_text(directory, PROMPT_FILE, input_args[0])
             if system_file:

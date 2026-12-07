@@ -61,3 +61,25 @@ def test_a_configured_share_or_off_is_what_each_session_must_send(tmp_path):
         ("budget_wrapup_unrecorded", "sessions/security/attempt-0001/invocation.json")]
     # A record that names no valid share cannot vouch for any value sent.
     assert len(codes(tmp_path, {"budgets": {"wrapup": "0.5"}})) == 2
+
+
+def test_only_panel_discovery_sessions_take_the_configured_share(tmp_path):
+    # Every other consumer needs a session that finished: those sessions are sent off.
+    invocation(tmp_path, "security", 1, "--budget-wrapup", "off")
+    invocation(tmp_path, "devops", 1, "--budget-wrapup", "0.85")
+    for strategy in ("debate", "iterative"):
+        document = parse_config(MINIMAL + f"strategy: {strategy}\n").to_dict()
+        assert codes(tmp_path, document) == [
+            ("budget_wrapup_unrecorded", "sessions/devops/attempt-0001/invocation.json")]
+
+
+def test_a_panel_reanchor_correction_is_sent_off(tmp_path):
+    document = parse_config(MINIMAL).to_dict()
+    path = tmp_path / "sessions" / "security" / "attempt-0002"
+    path.mkdir(parents=True)
+    for flags, found in ((["--budget-wrapup", "off"], []), (["--budget-wrapup", "0.85"], [
+            ("budget_wrapup_unrecorded", "sessions/security/attempt-0002/invocation.json")])):
+        (path / "invocation.json").write_text(json.dumps({
+            "argv": ["/opt/nare/bin/nare", "run", "Correct only the anchors", *flags],
+            "nare_version": "2026.12.1", "purpose": "reanchor"}))
+        assert codes(tmp_path, document) == found

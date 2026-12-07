@@ -1062,22 +1062,25 @@ def _budget_wrapup_issues(run_dir: Path, config_data: object) -> tuple[AuditIssu
     """Bind each session's --budget-wrapup to the configured final answer turn.
 
     A runtime from the release that introduced the option (nare 2026.12.1) on is always sent
-    it, once, with the configured share or ``off``: left out, nare would apply its own
-    default. Whether a session's runtime had it comes from the release the session recorded
-    (bound to its retained runtime identity by the native recovery audit), never from the
-    flag's own presence. An earlier runtime has no final turn and is sent none, as every
-    earlier bundle shows.
+    it, once: the configured share on a panel discovery session without assessment, ``off``
+    on every other session (``wrapup_share``). Left out, nare would apply its own default.
+    Whether a session's runtime had it comes from the release the session recorded (bound
+    to its retained runtime identity by the native recovery audit), never from the flag's
+    own presence. An earlier runtime has no final turn and is sent none, as every earlier
+    bundle shows. A bundle an earlier Scrutare recorded with a 2026.12.1 runtime sent no
+    option and is reported (docs/replay.md).
     """
-    from scrutare.config import BUDGET_WRAPUP
-    from scrutare.engine.nare_session import WRAPUP_RELEASE, wrapup_value
+    from scrutare.engine.nare_session import WRAPUP_RELEASE, wrapup_share, wrapup_value
 
-    budgets = config_data.get("budgets") if isinstance(config_data, dict) else None
-    share = budgets.get("wrapup", BUDGET_WRAPUP) if isinstance(budgets, dict) else BUDGET_WRAPUP
-    expected = (wrapup_value(None) if share is False else wrapup_value(share)
-                if type(share) in (int, float) else None)
+    try:
+        config: ReviewConfig | None = parse_config(json.dumps(config_data))
+    except (ConfigError, TypeError, ValueError, RecursionError):
+        config = None
     issues = []
     for attempt, document in _invocations(_session_records(run_dir)):
         record = document if isinstance(document, dict) else {}
+        expected = None if config is None else wrapup_value(
+            wrapup_share(config, reanchor=record.get("purpose") == "reanchor"))
         argv, version = record.get("argv"), record.get("nare_version")
         names = _names(argv) if isinstance(argv, list) else []
         release = (tuple(map(int, version.split(".")))

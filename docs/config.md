@@ -94,19 +94,26 @@ below fresh input.
 
 A persona that reaches its token budget used to stop with nothing: whatever it had
 found was lost, and on a large change every persona could stop that way (#194).
-From nare 2026.12.1 a session gets one final answer turn before its budget stops
-it. `budgets.wrapup` is the share of each session's budget at which nare makes
-the next turn that final turn: tools disabled, and the model told to answer now
-with what it has found. nare also takes it earlier when the next turn is
+From nare 2026.12.1 a session can get one final answer turn before its budget
+stops it. `budgets.wrapup` is the share of each session's budget at which nare
+makes the next turn that final turn: tools disabled, and the model told to answer
+now with what it has found. nare also takes it earlier when the next turn is
 expected not to fit in what is left. The default is `0.85`; `false` turns the
 turn off, and a session then stops at its budget as before.
 
-Scrutare sends `--budget-wrapup` explicitly on every review, re-anchor,
-assessment and debate session, with this share or `off`, so a later nare default
-never changes a review. The tool-free citation and protocol correction turns and
-the route preflight request send `off`: each is already a single answer turn.
-A runtime older than 2026.12.1 does not list the option and is sent nothing; it
-has no final turn.
+The share applies only where a stopped-early answer can be used: the discovery
+sessions of `strategy: panel` without `findings.assessment`. Every other session
+is sent `off` and stops at its budget exactly as before the option existed: an
+anchor correction, an assessor, a debate or discussion position, every session of
+an iterative review, and the discovery sessions of a panel with assessment.
+Each of those consumers needs a session that finished. A stopped-early answer
+there would mark discovery or assessment incomplete, or make an iterative round
+ineligible, and fail a review that used to post. The tool-free citation and
+protocol correction turns and the route preflight request also send `off`: each
+is already a single answer turn. Scrutare always sends the option explicitly to
+a runtime that lists it, so a later nare default never changes a review. A
+runtime older than 2026.12.1 does not list the option and is sent nothing; it has
+no final turn.
 
 An answer on the final turn ends nare's run `done` with stop reason
 `budget_wrapup`. Scrutare never reads that as complete: the session ends

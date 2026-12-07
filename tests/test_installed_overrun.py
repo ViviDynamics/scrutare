@@ -58,7 +58,9 @@ def review(tmp_path, installed, wheel_cli, *, yaml, scenarios, category="correct
         "personas: [senior-dev]\n"
         "models: {default: {provider: openai, model: offline-model, "
         'base_url: "https://offline.invalid/v1"}}\n'
-        "budgets: {wrapup: false, per_persona_tokens: 400, review_max_tokens: 1200}\n"
+        # The default final answer turn stays on: at these grants nare would take it on the
+        # first turn, so every session here proves it was sent off (#207).
+        "budgets: {per_persona_tokens: 400, review_max_tokens: 1200}\n"
         "context: {enabled: true, related_paths: [src/caller.py, tests/test_caller.py]}\n"
         + yaml)
     binary = tmp_path / "bin"
@@ -93,8 +95,24 @@ def review(tmp_path, installed, wheel_cli, *, yaml, scenarios, category="correct
         observed = json.loads(path.read_bytes())
         assert observed["guard_violations"] == observed["credential_names"] == []
         assert observed["version"] == NARE_RELEASE
+    assert_no_final_turn(run)
     payload = json.loads((run / "review-payload.json").read_bytes())
     return envelope, run, payload
+
+
+def assert_no_final_turn(run):
+    """Every session of a review that cannot use a stopped-early answer was sent off.
+
+    With assessment (panel or debate), discussion and iterative rounds, a session that
+    answered on nare's final turn would end stopped early and fail the review, so none is
+    offered one, however close to its grant it runs.
+    """
+    invocations = list(run.rglob("sessions/*/attempt-*/invocation.json"))
+    assert invocations
+    for path in invocations:
+        argv = json.loads(path.read_bytes())["argv"]
+        assert argv.count("--budget-wrapup") == 1, path
+        assert argv[argv.index("--budget-wrapup") + 1] == "off", path
 
 
 def load(path):
