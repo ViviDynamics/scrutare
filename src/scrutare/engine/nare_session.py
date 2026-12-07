@@ -437,6 +437,21 @@ def _cited_read_map(contract: dict[str, object], flags: tuple[NareFlag, ...] | N
 
 
 # The fields Scrutare reads from nare's failure record of a failed model request.
+# A session that stopped before it finished but still returned a valid structured answer:
+# nare's budget wrap-up turn (a stop reason such as ``budget_wrapup``), or an error stop
+# this version does not know. Its findings are used; the review marks it stopped early.
+EARLY_STOP = "stopped_early"
+# Stops where nare refused or never produced the answer: whatever document it kept is not
+# this session's answer, however valid it parses.
+_REFUSED_STOPS = frozenset(("schema_violation", "reads_required", "no_answer", "max_tokens",
+                            "repetition"))
+
+
+def _early_stop(stop_reason: str | None) -> bool:
+    """A finished answer whose stop reason names a budget wrap-up rather than the end."""
+    return stop_reason is not None and stop_reason.startswith("budget_")
+
+
 _PROVIDER_FAILURE_FIELDS = ("reason", "status", "transient", "constrained", "attempts")
 
 
@@ -1393,10 +1408,25 @@ async def _run_session(
                 # cap is the reason even when the same turn also exhausted the budget: the
                 # cut-off is not an overrun, so no overrun fallback applies to it.
                 status, reason, complete = "failed", "output_cap", True
+            elif decoded.status == "done" and _early_stop(decoded.stop_reason):
+                # A finished answer to a budget wrap-up turn: used, and marked stopped early,
+                # even when the wrap-up turn itself crossed the allowance.
+                status, reason = "partial", EARLY_STOP
+            elif decoded.status == "done" and decoded.partial:
+                status, reason = "partial", "budget"
             elif decoded.status == "done":
-                status, reason = ("partial", "budget") if decoded.partial else ("complete", "done")
+                status, reason = "complete", "done"
             elif decoded.status == "error" and decoded.stop_reason == "budget":
                 status, reason = "partial", "budget"
+            elif (decoded.status == "error" and decoded.stop_reason is not None
+                    and decoded.stop_reason not in _REFUSED_STOPS
+                    and decoded.output_available and not decoded.cut_off):
+                # Any other named stop that still returned a valid structured answer (a
+                # budget wrap-up turn, or a stop reason this version does not know) keeps
+                # it: the answer parsed against the schema above, and nare's result
+                # reconciled the session's usage with every turn's cost event. An error
+                # without a stop reason is a failed request, never an answer.
+                status, reason, complete = "partial", EARLY_STOP, True
             elif decoded.status == "blocked":
                 reason = "blocked"
             else:

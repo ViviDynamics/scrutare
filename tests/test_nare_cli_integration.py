@@ -1010,7 +1010,8 @@ def test_actual_panel_correction_budget_and_fatal_boundaries(
      "changes_requested"),
     ({"replies": [tool(document={"findings": []}), tool(call_id="two")]}, 25,
      "partial", True, "approve"),
-    ({"replies": [tool(), tool(call_id="two")]}, 25, "partial", False, None),
+    # A budget stop with no answer from the only persona posts a review saying so.
+    ({"replies": [tool(), tool(call_id="two")]}, 25, "partial", False, "escalated"),
     ({"error": "offline initial failure"}, 100, "failed", False, None),
 ])
 def test_actual_panel_partial_initial_documents_and_missing_output(

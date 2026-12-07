@@ -177,6 +177,47 @@ def test_terminal_classification_and_disjoint_actual_accounting(
     assert (attempt / "session.json").is_file()
 
 
+@pytest.mark.parametrize("status,stop,exit_code,input_tokens", [
+    # A budget wrap-up turn, whether a future nare reports it done or as an error stop.
+    ("done", "budget_wrapup", 0, 4),
+    ("error", "budget_wrapup", 1, 4),
+    # A wrap-up turn that itself crossed the allowance is still marked stopped early.
+    ("done", "budget_wrapup", 0, 5),
+    # A stop reason this version has never seen, still with a valid answer.
+    ("error", "some_future_stop", 1, 4),
+])
+def test_a_stop_that_still_answered_keeps_its_findings(capture, tmp_path, status, stop,
+                                                       exit_code, input_tokens):
+    descriptor, ledger, lease, attempt = setup(capture)
+    answer = {"findings": [{"file": "src/app.py", "line": 2, "side": "RIGHT",
+                            "category": "correctness", "problem": "Wrong value",
+                            "reason": "Breaks callers"}]}
+    outcome = run(descriptor, ledger, lease, attempt, running_executable(
+        tmp_path, status=status, stop=stop, exit_code=exit_code, output=answer,
+        input_tokens=input_tokens))
+    assert (outcome.status, outcome.reason) == ("partial", module().EARLY_STOP)
+    assert outcome.stop_reason == stop and outcome.output_available
+    assert outcome.accounting_complete
+    assert [finding.problem for finding in outcome.findings] == ["Wrong value"]
+
+
+@pytest.mark.parametrize("stop", ["schema_violation", "reads_required", "no_answer"])
+def test_a_refused_answer_is_never_kept(capture, tmp_path, stop):
+    descriptor, ledger, lease, attempt = setup(capture)
+    outcome = run(descriptor, ledger, lease, attempt, running_executable(
+        tmp_path, status="error", stop=stop, exit_code=1))
+    assert outcome.status == "failed"
+
+
+@pytest.mark.parametrize("stop", ["some_future_stop", None])
+def test_an_error_stop_without_an_answer_still_fails(capture, tmp_path, stop):
+    descriptor, ledger, lease, attempt = setup(capture)
+    path = running_executable(tmp_path, status="error", stop=stop, exit_code=1)
+    path.write_text(path.read_text().replace("{'findings': []}", "None"))
+    outcome = run(descriptor, ledger, lease, attempt, path)
+    assert outcome.status == "failed" and not outcome.output_available
+
+
 @pytest.mark.parametrize("system,model", [
     ("Review spaces.\nPreserve newline.", "space model"),
     ("--flag leading\nexact text", "--model-looking-value"),

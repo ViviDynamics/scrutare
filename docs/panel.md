@@ -68,11 +68,33 @@ finding still requests changes, and otherwise it escalates under rule
 persona did not finish: devops (partial: budget).` A failed session may leave the
 ledger's accounting uncertain; nothing more is admitted then, so any anchor
 correction is denied and drops its originals, and the result reports
-`accounting_complete: false` beside `incomplete_coverage`. If no persona
-finishes, the panel still fails with evidence and no verdict. This applies to the
-panel strategy without independent assessment; with assessment enabled, and for
-iterative review (which runs the panel for each push), any missing persona still
-withholds the verdict.
+`accounting_complete: false` beside `incomplete_coverage`.
+
+A persona that stopped early but still returned a valid answer (a budget wrap-up
+turn, or an unknown stop reason with valid output) keeps its findings. Its share
+of the review is still incomplete, so it is listed under `incomplete_coverage`
+with `"kept_findings": true` and its stop reason, the verdict never approves, and
+the summary adds `Stopped early: senior-dev (partial: budget_wrapup). It stopped
+before finishing; the findings it returned are included.` A caller that keeps the
+all-or-nothing rule (iterative review, assessment) withholds the verdict for such
+a persona as for any other that did not finish.
+
+A finished answer whose last turn merely crossed the budget (`partial`, reason
+`budget`, with output) is not a stopped-early persona: it is not marked, its
+review is complete, and it may approve as before.
+
+When no persona answered at all and at least one ran out of its budget (or was not
+admitted within the review budget), the rest failing the same way or on the
+provider, the review still posts instead of
+posting nothing. Its verdict escalates under `incomplete_coverage` with zero
+findings, the record adds `"none_finished": true`, and the summary says
+`Incomplete: no persona finished within its budget:` followed by each persona
+with its status and reason. If no persona finished for any other reason (every
+persona failing on the provider, for example during an outage, or a protocol
+failure), the panel still fails with evidence and no verdict. This applies to
+the panel strategy without independent assessment; with assessment enabled, and
+for iterative review (which runs the panel for each push), any missing persona
+still withholds the verdict.
 
 Code checks every candidate anchor against the validated filtered diff. It groups
 invalid originals by their source persona, preserving configured persona and

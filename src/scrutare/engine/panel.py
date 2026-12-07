@@ -16,7 +16,7 @@ from scrutare.engine.fanout import (
     _prepare_execution,
     _run_initial_wave,
 )
-from scrutare.engine.nare_session import run_reanchor_session
+from scrutare.engine.nare_session import EARLY_STOP, run_reanchor_session
 from scrutare.engine.panel_artifacts import encode_panel, preflight_panel, publish_panel
 from scrutare.engine.persona_inputs import PersonaReanchorInput
 from scrutare.engine.reanchor import make_reanchor_requests
@@ -166,15 +166,33 @@ def _usable(outcome: SessionOutcome) -> bool:
             and outcome.accounting_complete)
 
 
+def _stopped_early(outcome: SessionOutcome) -> bool:
+    # A budget overrun that still answered finished its review; only a session nare cut
+    # short (a wrap-up turn, or an unknown stop with valid output) is marked.
+    return _usable(outcome) and outcome.reason == EARLY_STOP
+
+
+def _coverage(outcome: SessionOutcome) -> MissingPersona:
+    """How a persona fell short: no answer at all, or stopped early with findings kept."""
+    if not _stopped_early(outcome):
+        return MissingPersona(outcome.persona, outcome.status, outcome.reason)
+    # The note names nare's own stop (``budget_wrapup``, say) when it gave one.
+    return MissingPersona(outcome.persona, outcome.status,
+                          outcome.stop_reason or outcome.reason, kept_findings=True)
+
+
 async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime,
                     partial_coverage: bool = False) -> PanelResult:
     """Produce replay-compatible final evidence, withholding verdicts on incomplete coverage.
 
     With ``partial_coverage``, a persona that did not finish (a budget stop without an
     answer, a provider failure, an unadmitted session) no longer voids the review: the
-    verdict covers the personas that finished, names the others, and never approves. At
-    least one persona must finish. Without assessment only; the default keeps every
-    caller's original all-or-nothing rule.
+    verdict covers the personas that finished, names the others, and never approves. A
+    persona that stopped early but still answered keeps its findings and is named as
+    stopped early. When no persona answered and at least one ran out of budget (the rest
+    failing on the budget or the provider), the verdict has no findings and says no
+    persona finished. Without assessment only; the default keeps every caller's original
+    all-or-nothing rule.
     """
     preflight_panel(run_dir)
     context = await _prepare_execution(run_dir, config, runtime=runtime)
@@ -201,18 +219,38 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     degradation: Degradation | None = None
     reason = "initial"
     status: Literal["complete", "partial", "failed"] = "failed"
-    eligible = context.ledger.accounting_complete and all(
+    # A persona that stopped early did not finish: the all-or-nothing rule withholds the
+    # verdict for it as for any other unfinished persona.
+    stopped = any(_stopped_early(outcome) for outcome in initial.outcomes)
+    eligible = context.ledger.accounting_complete and not stopped and all(
         _usable(outcome) for outcome in initial.outcomes)
     missing: tuple[MissingPersona, ...] = ()
     # Once a missing persona left the ledger uncertain, nothing more is admitted: any
     # correction is then denied, which drops its originals instead of voiding the review.
     sealed = False
-    unfinished = tuple(MissingPersona(outcome.persona, outcome.status, outcome.reason)
-                       for outcome in initial.outcomes if not _usable(outcome))
-    if (partial_coverage and not eligible and not config.findings.assessment.enabled
-            and unfinished and len(unfinished) < len(initial.outcomes)):
-        missing = unfinished
-        eligible, sealed = True, not context.ledger.accounting_complete
+    unfinished = tuple(outcome for outcome in initial.outcomes if not _usable(outcome))
+    # Every persona stopped without an answer, at least one for its budget (a session
+    # budget stop, or no admission within the review budget): the review still posts,
+    # saying no persona finished, with no findings. An outage that failed every persona on
+    # the provider alone still fails the review.
+    none_finished = bool(unfinished) and len(unfinished) == len(initial.outcomes) and all(
+        outcome.reason in ("budget", "review_budget", "provider") for outcome in unfinished
+    ) and any(outcome.reason in ("budget", "review_budget") for outcome in unfinished)
+    if partial_coverage and not config.findings.assessment.enabled:
+        if not eligible and unfinished and (len(unfinished) < len(initial.outcomes)
+                                            or none_finished):
+            eligible, sealed = True, not context.ledger.accounting_complete
+        elif not eligible and stopped and context.ledger.accounting_complete and all(
+                _usable(outcome) for outcome in initial.outcomes):
+            # Every persona answered, some only after stopping early: their findings
+            # count, marked below.
+            eligible = True
+        if eligible:
+            # A persona that stopped early but still answered (a budget wrap-up turn, or
+            # an unknown stop with valid output) adds its findings, marked.
+            missing = tuple(_coverage(outcome) for outcome in initial.outcomes
+                            if not _usable(outcome) or _stopped_early(outcome))
+    none_finished = none_finished and bool(missing)
     if config.findings.assessment.enabled and initial.partial:
         eligible, reason, status = False, "discovery_incomplete", "partial"
     try:
@@ -259,7 +297,7 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                         dedupe_findings(accepted, grouping="concurring_v2"), config.verdict,
                         evidence_version=2 if config.findings.evidence == "v2" else 1,
                         unresolved_candidates=unresolved, grouping="concurring_v2",
-                        missing=missing)
+                        missing=missing, none_finished=none_finished)
                     if degradation is not None:
                         # Default runs keep the established call exactly.
                         verdict = replace(verdict, degradation=degradation)
@@ -275,6 +313,6 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     if degradation is not None and verdict is not None:
         document["degraded"] = degradation.to_dict()
     if missing and verdict is not None:
-        document["incomplete_coverage"] = {"personas": [entry.to_dict() for entry in missing]}
+        document["incomplete_coverage"] = verdict.to_dict()["incomplete_coverage"]
     publish_panel(context.run_dir, context.inputs.root, document, verdict)
     return result

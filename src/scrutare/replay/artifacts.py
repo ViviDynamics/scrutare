@@ -302,8 +302,8 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
             degradation is not None and document["verdict"] == "escalated"
             and exhaustion is None and uncertainty is None):
         raise ReplayError("verdict.degraded: the fallback rule requires its degraded record")
-    missing = (_missing(document["incomplete_coverage"])
-               if "incomplete_coverage" in document else ())
+    missing, none_finished = (_missing(document["incomplete_coverage"])
+                              if "incomplete_coverage" in document else ((), False))
     if missing and document["verdict"] == "approve":
         raise ReplayError("verdict.incomplete_coverage: a review missing a persona never approves")
     if (document["rule"] == "incomplete_coverage") != (
@@ -316,22 +316,36 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         or document["rule"] == "rounds_exhausted_without_convergence"
     ):
         raise ReplayError("verdict.exhaustion: explicit recorded exhaustion is required")
-    return SavedVerdict(data, document, exhaustion, degradation, missing)
+    if none_finished and (document["findings"] or any(
+            entry.kept_findings for entry in missing)):
+        raise ReplayError("verdict.incomplete_coverage: none finished, yet findings remain")
+    return SavedVerdict(data, document, exhaustion, degradation, missing, none_finished)
 
 
-def _missing(value: object) -> tuple[MissingPersona, ...]:
-    record = _mapping(value, "verdict.incomplete_coverage", ("personas",))
+def _missing(value: object) -> tuple[tuple[MissingPersona, ...], bool]:
+    # Optional keys are recorded only when true, so their absence keeps earlier bytes.
+    record = _mapping(value, "verdict.incomplete_coverage",
+                      ("personas", "none_finished") if isinstance(value, dict)
+                      and "none_finished" in value else ("personas",))
+    none_finished = record.get("none_finished", False)
+    if "none_finished" in record and none_finished is not True:
+        raise ReplayError("verdict.incomplete_coverage.none_finished: expected true when recorded")
     entries = []
     for index, item in enumerate(_array(record["personas"], "verdict.incomplete_coverage")):
-        entry = _mapping(item, f"verdict.incomplete_coverage[{index}]",
-                         ("persona", "status", "reason"))
+        fields: tuple[str, ...] = ("persona", "status", "reason")
+        if isinstance(item, dict) and "kept_findings" in item:
+            fields += ("kept_findings",)
+            if item["kept_findings"] is not True:
+                raise ReplayError(
+                    f"verdict.incomplete_coverage[{index}].kept_findings: expected true")
+        entry = _mapping(item, f"verdict.incomplete_coverage[{index}]", fields)
         try:
             entries.append(MissingPersona(**cast(dict[str, Any], entry)))
         except FindingError as error:
             raise ReplayError(f"verdict.{error}") from None
     if not entries or len({entry.persona for entry in entries}) != len(entries):
         raise ReplayError("verdict.incomplete_coverage: expected distinct personas")
-    return tuple(entries)
+    return tuple(entries), none_finished is True
 
 
 def _degradation(value: object) -> Degradation:

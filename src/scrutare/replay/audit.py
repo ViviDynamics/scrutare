@@ -1751,6 +1751,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
                              degradation=degradation, missing=saved.missing,
+                             none_finished=saved.none_finished,
                              grouping=grouping)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes
