@@ -48,8 +48,9 @@ including duplicates. Sources decide classification; redundant categories,
 personas and reasons are checked and reported if inconsistent. Replay preserves
 group order, source order, original text and anchors instead of deduplicating
 the stored groups again. Where replay regroups evidence-v2 sources, it uses the
-grouping the saved verdict records (`"grouping": "concurring_v2"` for current panel
-reviews, `"concurring"` for panel reviews recorded before the identical-anchor
+grouping the saved verdict records (`"grouping": "concurring_v3"` for current panel
+reviews, `"concurring_v2"` for panel reviews recorded before the opposite-claim
+guard, `"concurring"` for panel reviews recorded before the identical-anchor
 paraphrase rule, otherwise exact), never the current default.
 
 The captured policy must partition all six categories without overlap,
