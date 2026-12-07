@@ -219,7 +219,10 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     degradation: Degradation | None = None
     reason = "initial"
     status: Literal["complete", "partial", "failed"] = "failed"
-    eligible = context.ledger.accounting_complete and all(
+    # A persona that stopped early did not finish: the all-or-nothing rule withholds the
+    # verdict for it as for any other unfinished persona.
+    stopped = any(_stopped_early(outcome) for outcome in initial.outcomes)
+    eligible = context.ledger.accounting_complete and not stopped and all(
         _usable(outcome) for outcome in initial.outcomes)
     missing: tuple[MissingPersona, ...] = ()
     # Once a missing persona left the ledger uncertain, nothing more is admitted: any
@@ -236,6 +239,11 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
         if not eligible and unfinished and (len(unfinished) < len(initial.outcomes)
                                             or none_finished):
             eligible, sealed = True, not context.ledger.accounting_complete
+        elif not eligible and stopped and context.ledger.accounting_complete and all(
+                _usable(outcome) for outcome in initial.outcomes):
+            # Every persona answered, some only after stopping early: their findings
+            # count, marked below.
+            eligible = True
         if eligible:
             # A persona that stopped early but still answered (a budget wrap-up turn, or
             # an unknown stop with valid output) adds its findings, marked.

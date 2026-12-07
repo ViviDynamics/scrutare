@@ -1408,11 +1408,12 @@ async def _run_session(
                 # cap is the reason even when the same turn also exhausted the budget: the
                 # cut-off is not an overrun, so no overrun fallback applies to it.
                 status, reason, complete = "failed", "output_cap", True
+            elif decoded.status == "done" and _early_stop(decoded.stop_reason):
+                # A finished answer to a budget wrap-up turn: used, and marked stopped early,
+                # even when the wrap-up turn itself crossed the allowance.
+                status, reason = "partial", EARLY_STOP
             elif decoded.status == "done" and decoded.partial:
                 status, reason = "partial", "budget"
-            elif decoded.status == "done" and _early_stop(decoded.stop_reason):
-                # A finished answer to a budget wrap-up turn: used, and marked stopped early.
-                status, reason = "partial", EARLY_STOP
             elif decoded.status == "done":
                 status, reason = "complete", "done"
             elif decoded.status == "error" and decoded.stop_reason == "budget":

@@ -319,8 +319,12 @@ caller-owned persona attribution. A session that stopped before it finished but
 still returned a valid structured answer ends `partial` with reason
 `stopped_early` and keeps its findings: a `done` answer whose stop reason names a
 budget wrap-up (any stop reason starting `budget_`, such as `budget_wrapup`), or
-an `error` with any named stop reason other than `budget` whose answer parsed
-against the schema, including a stop reason this version does not know. Its
+an `error` with any named stop reason whose answer parsed against the schema,
+including a stop reason this version does not know. The exceptions are `budget`
+(handled as a budget stop) and the stops where nare refused or never produced the
+answer (`schema_violation`, `reads_required`, `no_answer`, `max_tokens`,
+`repetition`): those still fail, and any document nare kept is not an answer. A
+wrap-up answer that crossed the allowance is still `stopped_early`. Its
 `stop_reason` records nare's own value. An `error` without a stop reason is a
 failed request and never an answer, and a reply cut off at the output cap still
 fails as `output_cap`. `output_available` distinguishes explicit

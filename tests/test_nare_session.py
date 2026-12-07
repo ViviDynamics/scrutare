@@ -177,21 +177,24 @@ def test_terminal_classification_and_disjoint_actual_accounting(
     assert (attempt / "session.json").is_file()
 
 
-@pytest.mark.parametrize("status,stop,exit_code", [
+@pytest.mark.parametrize("status,stop,exit_code,input_tokens", [
     # A budget wrap-up turn, whether a future nare reports it done or as an error stop.
-    ("done", "budget_wrapup", 0),
-    ("error", "budget_wrapup", 1),
+    ("done", "budget_wrapup", 0, 4),
+    ("error", "budget_wrapup", 1, 4),
+    # A wrap-up turn that itself crossed the allowance is still marked stopped early.
+    ("done", "budget_wrapup", 0, 5),
     # A stop reason this version has never seen, still with a valid answer.
-    ("error", "some_future_stop", 1),
+    ("error", "some_future_stop", 1, 4),
 ])
 def test_a_stop_that_still_answered_keeps_its_findings(capture, tmp_path, status, stop,
-                                                       exit_code):
+                                                       exit_code, input_tokens):
     descriptor, ledger, lease, attempt = setup(capture)
     answer = {"findings": [{"file": "src/app.py", "line": 2, "side": "RIGHT",
                             "category": "correctness", "problem": "Wrong value",
                             "reason": "Breaks callers"}]}
     outcome = run(descriptor, ledger, lease, attempt, running_executable(
-        tmp_path, status=status, stop=stop, exit_code=exit_code, output=answer))
+        tmp_path, status=status, stop=stop, exit_code=exit_code, output=answer,
+        input_tokens=input_tokens))
     assert (outcome.status, outcome.reason) == ("partial", module().EARLY_STOP)
     assert outcome.stop_reason == stop and outcome.output_available
     assert outcome.accounting_complete

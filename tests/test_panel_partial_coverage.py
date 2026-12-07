@@ -172,6 +172,26 @@ def test_a_direct_panel_caller_keeps_the_all_or_nothing_rule(capture, monkeypatc
     assert result.status == "failed" and result.verdict is None
 
 
+def test_a_direct_panel_caller_withholds_the_verdict_for_a_persona_that_stopped_early(
+        capture, monkeypatch):
+    config = configure(capture, personas=["security", "devops"])
+    _, panel = install(monkeypatch, {
+        "security": (*FINISHED, ()),
+        "devops": ("partial", "stopped_early", True, True, (), "budget_wrapup")})
+    result = asyncio.run(panel.run_panel(capture, config, runtime=NareRuntime(capture / "nare")))
+    assert result.status == "failed" and result.verdict is None
+
+
+def test_every_persona_stopping_early_with_an_answer_is_marked(capture, monkeypatch):
+    config = configure(capture, personas=["security", "devops"])
+    strategy, _ = install(monkeypatch, {
+        "security": ("partial", "stopped_early", True, True, (), "budget_wrapup"),
+        "devops": ("partial", "stopped_early", True, True, (), "budget_wrapup")})
+    result = run(strategy, capture, config)
+    assert result.verdict.verdict == "escalated" and not result.verdict.none_finished
+    assert [entry.kept_findings for entry in result.verdict.missing] == [True, True]
+
+
 SHA = "a" * 40
 RUN_ID = "b" * 32
 DIFF = ("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"

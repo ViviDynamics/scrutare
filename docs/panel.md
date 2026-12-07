@@ -76,7 +76,9 @@ output) keeps its findings. Its share of the review is still incomplete, so it i
 listed under `incomplete_coverage` with `"kept_findings": true` and its stop
 reason, the verdict never approves, and the summary adds `Stopped early:
 senior-dev (partial: budget_wrapup). It stopped before finishing; the findings it
-returned are included.`
+returned are included.` A caller that keeps the all-or-nothing rule (iterative
+review, assessment) withholds the verdict for such a persona as for any other
+that did not finish.
 
 When no persona answered at all and at least one ran out of its budget, the rest
 failing on their budget or the provider, the review still posts instead of
