@@ -26,6 +26,10 @@ from scrutare.poster.reviewers import normalize_human_reviewers
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
 DIFF_ONLY = "Review inputs: diff only (repository context off)\n"
 COMMENT_APPROVE = "no blocking findings (posted as a comment, not an approval)"
+# The escalation text when a persona stopped early but its answer is included.
+STOPPED_EARLY = ("Not every persona finished. This review covers the personas that did and "
+                 "the findings returned by those that stopped early. No blocking finding came "
+                 "from them, but the review is incomplete and needs a person.\n\n")
 # The escalation text when every persona stopped without an answer.
 NONE_FINISHED = ("No persona finished within its budget, so nothing was reviewed to "
                  "completion and there are no findings. The change needs a person, or a "
@@ -407,7 +411,9 @@ def build_review_payload(
                 f"Verdict: escalated\nRule: {verdict.rule}\n{degraded}"
                 f"Findings: {len(verdict.findings)}\nHead SHA: {head_sha}\n\n{targets}\n\n"
                 "Unresolved findings:\n\n"
-                + (NONE_FINISHED if verdict.none_finished else
+                + (NONE_FINISHED if verdict.none_finished else STOPPED_EARLY
+                   + ("\n\n".join(unresolved) or "No persona returned a finding.")
+                   if any(entry.kept_findings for entry in verdict.missing) else
                    "Not every persona finished, so this review covers only the ones that did. "
                    "No blocking finding came from them, but the review is incomplete and needs "
                    "a person.\n\n"

@@ -94,6 +94,7 @@ def test_without_a_blocking_finding_a_missing_persona_escalates(capture, monkeyp
 @pytest.mark.parametrize("security", [
     ("partial", "budget", False, True, ()),  # Every persona ran out of budget.
     ("failed", "provider", False, False, ()),  # A mix of budget and provider failures.
+    ("not_started", "review_budget", False, True, ()),  # Not admitted within the budget.
 ])
 def test_no_persona_finishing_posts_a_review_that_says_so(capture, monkeypatch, security):
     from scrutare.replay import replay_run
@@ -170,6 +171,17 @@ def test_a_direct_panel_caller_keeps_the_all_or_nothing_rule(capture, monkeypatc
         "security": (*FINISHED, (finding(),)), "devops": ("partial", "budget", False, True, ())})
     result = asyncio.run(panel.run_panel(capture, config, runtime=NareRuntime(capture / "nare")))
     assert result.status == "failed" and result.verdict is None
+
+
+def test_an_escalation_with_a_stopped_early_answer_says_it_is_included():
+    missing = (MissingPersona("security", "partial", "budget_wrapup", kept_findings=True),)
+    verdict = derive_verdict((), VerdictSettings(), missing=missing)
+    payload = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id=RUN_ID)
+    assert "the findings returned by those that stopped early" in payload.body
+    assert "No persona returned a finding." in payload.body
+    assert "covers only the ones that did" not in payload.body
+    assert "The personas that finished found nothing." not in payload.body
 
 
 def test_a_direct_panel_caller_withholds_the_verdict_for_a_persona_that_stopped_early(

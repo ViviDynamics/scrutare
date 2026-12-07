@@ -229,12 +229,13 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     # correction is then denied, which drops its originals instead of voiding the review.
     sealed = False
     unfinished = tuple(outcome for outcome in initial.outcomes if not _usable(outcome))
-    # Every persona stopped without an answer, at least one at its budget: the review
-    # still posts, saying no persona finished, with no findings. An outage that failed
-    # every persona on the provider alone still fails the review.
+    # Every persona stopped without an answer, at least one for its budget (a session
+    # budget stop, or no admission within the review budget): the review still posts,
+    # saying no persona finished, with no findings. An outage that failed every persona on
+    # the provider alone still fails the review.
     none_finished = bool(unfinished) and len(unfinished) == len(initial.outcomes) and all(
-        outcome.reason in ("budget", "provider") for outcome in unfinished) and any(
-        outcome.reason == "budget" for outcome in unfinished)
+        outcome.reason in ("budget", "review_budget", "provider") for outcome in unfinished
+    ) and any(outcome.reason in ("budget", "review_budget") for outcome in unfinished)
     if partial_coverage and not config.findings.assessment.enabled:
         if not eligible and unfinished and (len(unfinished) < len(initial.outcomes)
                                             or none_finished):
