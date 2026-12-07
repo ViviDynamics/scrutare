@@ -37,8 +37,8 @@ CONCURRING_SIMILARITY = 0.6
 # alone cannot tell a claim from its opposite ("released before" against "released after"
 # shares every other word), so ``concurring_v3`` also refuses opposed pairs; see _opposed.
 PARAPHRASE_SIMILARITY = 0.75
-# A citation links two anchors only when it spans fewer lines than this: a citation of a
-# whole file or a long function would link every claim in it.
+# A citation links two anchors only when it spans fewer lines than this (endpoints
+# inclusive): a citation of a long file or function would link every claim in it.
 LINKED_CITATION_SPAN = 40
 # Words that reverse or qualify a claim: a problem that adds one is a different claim.
 _NEGATIONS = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "cannot",
@@ -285,7 +285,7 @@ def _cited_ranges(finding: Finding) -> tuple[tuple[str, str, int, int], ...]:
          citation.start_line, citation.end_line)
         for citation in finding.evidence.citations
         if citation.validation != "unsupported"
-        and citation.end_line - citation.start_line < LINKED_CITATION_SPAN
+        and citation.end_line - citation.start_line + 1 < LINKED_CITATION_SPAN
     )
 
 

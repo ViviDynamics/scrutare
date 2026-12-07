@@ -590,6 +590,9 @@ def test_a_paraphrase_a_line_apart_merges_when_evidence_links_it():
     # A citation of a whole file links nothing.
     (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 1, 400)),
      evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+    # The span counts both endpoints: lines 161 to 200 are 40 lines, one too many.
+    (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 161, 200)),
+     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
     # A citation the mechanical check refuted links nothing.
     (evidenced("app.py", 10, PARAPHRASE[0], "a",
                Citation("head", "c" * 40, "app.py", 195, 205, "d" * 64, "unsupported",
@@ -679,3 +682,9 @@ def test_replay_reproduces_a_cross_file_v4_verdict(tmp_path):
     result = replay_run(tmp_path)
     assert result.saved_identical is True
     assert result.verdict.to_bytes() == original.to_bytes()
+
+
+def test_a_citation_of_39_lines_still_links():
+    left = evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 162, 200))
+    right = evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))
+    assert evidence_linked(left, right)

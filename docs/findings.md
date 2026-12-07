@@ -155,7 +155,13 @@ only v2 citations the mechanical check did not refute and that span fewer than
   overlaps.
 
 Citing the same file in disjoint places is no link, so the same wording in two
-functions stays two findings, and a whole-file citation links nothing. Findings
+functions stays two findings when their citations stay inside each function. The span
+limit counts both endpoints, so a citation of lines 1 to 40 links nothing. Dedupe
+does not know file lengths, so a citation of an entire file shorter than 40 lines
+still links: two claims with paraphrased wording in such a file can merge, and the
+posted comment then shows each source's wording and line. Paths compare as written,
+so a `base` citation of a renamed file's old path does not link a `LEFT` anchor on
+its new path; the cost is a missed merge, never a wrong one. Findings
 without v2 evidence group exactly as under `concurring_v3`. Complete linkage still
 applies: every pair in a group must concur, directly or through linked evidence.
 
