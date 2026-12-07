@@ -597,6 +597,12 @@ def test_a_contained_claim_in_another_file_merges_but_a_paraphrase_does_not():
                cited("a.py", 3, 8), cited("utils.py", 10, 20)),
      evidenced("a.py", 300, "Handler passes None to parse_config which dereferences it", "b",
                cited("a.py", 295, 305), cited("utils.py", 10, 20))),
+    # The same, with long citations of each caller: they cannot link anything, but they
+    # still count as files only one side cites.
+    (evidenced("a.py", 5, "Handler passes None to parse_config which dereferences it", "a",
+               cited("a.py", 1, 40), cited("utils.py", 10, 20)),
+     evidenced("b.py", 70, "Handler passes None to parse_config which dereferences it", "b",
+               cited("b.py", 50, 100), cited("utils.py", 10, 20))),
     # Linked through an enclosing citation, but one swapped word among seven (7/9 Jaccard):
     # on different anchors only containment merges.
     (evidenced("app.py", 83, "Missing null check on the user lookup result before dereference",

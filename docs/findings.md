@@ -155,7 +155,8 @@ citations the mechanical check did not refute and that span fewer than
 - one finding cites a range that contains the other's anchor (same path, and a
   `head` citation for a `RIGHT` anchor or a `base` citation for a `LEFT` one); or
 - both cite exactly the same files and, in every one of them, some pair of their
-  ranges overlaps.
+  ranges overlaps. The file sets count every unrefuted citation, long ones included,
+  so a long citation of a finding's own file still keeps the sets apart.
 
 Citing the same file in disjoint places is no link, so the same wording in two
 functions stays two findings when their citations stay inside each function. Nor is

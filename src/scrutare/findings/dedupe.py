@@ -289,21 +289,33 @@ def _cited_ranges(finding: Finding) -> tuple[tuple[str, str, int, int], ...]:
     )
 
 
+def _cited_files(finding: Finding) -> frozenset[tuple[str, str]]:
+    # (path, anchor side) of every citation the mechanical check did not refute.
+    if finding.evidence is None:
+        return frozenset()
+    return frozenset((citation.path, "RIGHT" if citation.side == "head" else "LEFT")
+                     for citation in finding.evidence.citations
+                     if citation.validation != "unsupported")
+
+
 def evidence_linked(left: Finding, right: Finding) -> bool:
     """Whether the findings' v2 citations tie their anchors to the same code.
 
     Either one finding cites a range that contains the other's anchor (same file and
-    side), or both cite exactly the same files and, in every one of them, some pair of
-    their ranges overlaps. Citing the same file in disjoint places is no link, and
-    neither is one shared file (a helper both call) beside files only one side cites.
+    side), or both cite exactly the same files (counting long citations too) and, in
+    every one of them, some pair of their short ranges overlaps. Citing the same file in
+    disjoint places is no link, and neither is one shared file (a helper both call)
+    beside files only one side cites.
     """
     left_ranges, right_ranges = _cited_ranges(left), _cited_ranges(right)
     for ranges, anchor in ((left_ranges, right.anchor), (right_ranges, left.anchor)):
         if any(path == anchor.file and side == anchor.side and start <= anchor.line <= end
                for path, side, start, end in ranges):
             return True
-    left_files = {(path, side) for path, side, _, _ in left_ranges}
-    if not left_files or left_files != {(path, side) for path, side, _, _ in right_ranges}:
+    # The file sets compare every unrefuted citation, long ones included, so a long
+    # citation of a finding's own file cannot drop out and leave only a shared helper.
+    left_files = _cited_files(left)
+    if not left_files or left_files != _cited_files(right):
         return False
     return all(
         any(left_start <= right_end and right_start <= left_end
