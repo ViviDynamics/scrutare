@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,38 +28,65 @@ if TYPE_CHECKING:
 
 ARTIFACT_CHECK_FILE = "artifact-check.json"
 
-# Path patterns (the github.paths rules: a pattern without a slash matches the file name at
-# any depth) for files that running the code or its tests usually writes, and what each
-# looks like. The first match names the kind.
+# Patterns for files that running the code or its tests usually writes, and what each
+# looks like; the first match names the kind. A pattern without a slash matches the file
+# name at any depth (the github.paths rule). A pattern ending in a slash matches a
+# directory: some directory component of the path, with the file somewhere beneath it, so
+# a file that is itself named `build` (a script, say) never matches `build/`.
 RUNTIME_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("Thumbs.db", "operating system metadata"),
+    (".DS_Store", "operating system metadata"),
     ("*.db", "a database file"),
-    ("*.db-*", "a database journal"),
     ("*.sqlite", "a database file"),
     ("*.sqlite3", "a database file"),
-    ("*.sqlite-*", "a database journal"),
-    ("*.sqlite3-*", "a database journal"),
+    ("*.db-journal", "a database journal"),
+    ("*.db-wal", "a database journal"),
+    ("*.db-shm", "a database journal"),
+    ("*.sqlite-journal", "a database journal"),
+    ("*.sqlite-wal", "a database journal"),
+    ("*.sqlite-shm", "a database journal"),
+    ("*.sqlite3-journal", "a database journal"),
+    ("*.sqlite3-wal", "a database journal"),
+    ("*.sqlite3-shm", "a database journal"),
     ("*.log", "a log file"),
     (".coverage", "coverage output"),
     (".coverage.*", "coverage output"),
     ("coverage.xml", "coverage output"),
     ("lcov.info", "coverage output"),
-    ("**/htmlcov/**", "coverage output"),
-    ("**/.nyc_output/**", "coverage output"),
-    ("**/__pycache__/**", "a bytecode cache"),
+    ("htmlcov/", "coverage output"),
+    (".nyc_output/", "coverage output"),
+    ("__pycache__/", "a bytecode cache"),
     ("*.pyc", "a bytecode cache"),
     ("*.pyo", "a bytecode cache"),
-    ("**/.pytest_cache/**", "a tool cache"),
-    ("**/.mypy_cache/**", "a tool cache"),
-    ("**/.ruff_cache/**", "a tool cache"),
-    ("**/.tox/**", "a tool environment"),
-    ("**/.venv/**", "a virtual environment"),
-    ("**/node_modules/**", "installed dependencies"),
-    ("**/build/**", "build output"),
-    ("**/dist/**", "build output"),
-    ("**/*.egg-info/**", "build output"),
-    (".DS_Store", "operating system metadata"),
-    ("Thumbs.db", "operating system metadata"),
+    (".pytest_cache/", "a tool cache"),
+    (".mypy_cache/", "a tool cache"),
+    (".ruff_cache/", "a tool cache"),
+    (".tox/", "a tool environment"),
+    (".venv/", "a virtual environment"),
+    ("node_modules/", "installed dependencies"),
+    ("*.egg-info/", "build output"),
+    ("build/", "build output"),
+    ("dist/", "build output"),
 )
+
+# Source a `build/` or `dist/` directory can hold on purpose (build scripts, a package
+# named build): such a file under one is not taken for build output.
+_SOURCE_SUFFIXES = (
+    ".py", ".pyi", ".go", ".rs", ".java", ".kt", ".scala", ".c", ".h", ".cc", ".cpp", ".hpp",
+    ".cs", ".rb", ".php", ".swift", ".sh", ".bash", ".ts", ".tsx", ".jsx", ".gradle", ".mk",
+)
+
+
+def matches_artifact(path: str, pattern: str, kind: str) -> bool:
+    """Whether a changed path matches one runtime pattern (see RUNTIME_PATTERNS)."""
+    if not pattern.endswith("/"):
+        return _matches(path, pattern)
+    directories = path.split("/")[:-1]
+    if not any(fnmatchcase(part, pattern[:-1]) for part in directories):
+        return False
+    return kind != "build output" or pattern == "*.egg-info/" or not path.endswith(
+        _SOURCE_SUFFIXES)
+
 
 # A deleted file is the cure, not the problem; every other status still commits the path.
 _CHECKED = ("added", "modified", "renamed", "copied", "changed")
@@ -95,15 +123,20 @@ def _texts(binary: bool, kind: str | None, pattern: str | None) -> tuple[str, st
 
 def flag_files(files: tuple[ChangedFile, ...], binary: frozenset[str],
                settings: ArtifactSettings,
-               patterns: tuple[tuple[str, str], ...] = RUNTIME_PATTERNS) -> list[dict[str, Any]]:
-    """The changed files the check flags, sorted by path. Pure, so replay recomputes it."""
+               patterns: tuple[tuple[str, str], ...] = RUNTIME_PATTERNS,
+               generated: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """The changed files the check flags, sorted by path. Pure, so replay recomputes it.
+
+    A file the head's .gitattributes marks linguist-generated is committed generated
+    output the repository declared on purpose, so it is never flagged.
+    """
     flagged = []
     for file in sorted(files, key=lambda file: file.filename):
-        if file.status not in _CHECKED or any(
+        if file.status not in _CHECKED or file.filename in generated or any(
                 _matches(file.filename, pattern) for pattern in settings.allow):
             continue
         match = next(((pattern, kind) for pattern, kind in patterns
-                      if _matches(file.filename, pattern)), None)
+                      if matches_artifact(file.filename, pattern, kind)), None)
         is_binary = file.filename in binary
         if match is None and not is_binary:
             continue
@@ -120,13 +153,16 @@ def _read(path: Path) -> bytes:
     return read_artifact(path)
 
 
-def _document(run_dir: Path, settings: ArtifactSettings,
+def _document(run_dir: Path, config: ReviewConfig,
               patterns: tuple[tuple[str, str], ...] = RUNTIME_PATTERNS) -> dict[str, Any]:
     files = parse_changed_files(json.loads(_read(run_dir / "files.json")))
     binary = _binary_sections(_read(run_dir / "diff.patch"))
-    return {"schema_version": 1, "settings": settings.record(),
+    from scrutare.engine.attributes import generated_files
+    generated = generated_files(run_dir, config, files)
+    return {"schema_version": 1, "settings": config.findings.artifacts.record(),
             "patterns": [list(entry) for entry in patterns], "checked_files": len(files),
-            "flagged": flag_files(files, binary, settings, patterns)}
+            "flagged": flag_files(files, binary, config.findings.artifacts, patterns,
+                                  generated)}
 
 
 def check_findings(document: Mapping[str, Any]) -> tuple[MergedFinding, ...]:
@@ -164,7 +200,7 @@ def verify_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFi
     try:
         raw = _read(path)
         document = json.loads(raw)
-        expected = _document(run_dir, config.findings.artifacts, _recorded_patterns(document))
+        expected = _document(run_dir, config, _recorded_patterns(document))
         if raw != _encoded(expected):
             raise ValueError
         return check_findings(expected)
@@ -181,7 +217,7 @@ def record_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFi
     if path.exists() or path.is_symlink():
         return verify_artifact_check(run_dir, config)
     try:
-        document = _document(run_dir, config.findings.artifacts)
+        document = _document(run_dir, config)
         with path.open("xb") as stream:
             stream.write(_encoded(document))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):

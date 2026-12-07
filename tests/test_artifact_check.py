@@ -73,13 +73,13 @@ def test_flags_binaries_and_runtime_state_but_not_source_or_deletions():
     assert [(entry["file"], entry["binary"], entry["pattern"]) for entry in flagged] == [
         (".coverage", False, ".coverage"),
         ("cache/.DS_Store", False, ".DS_Store"),
-        ("data/events.sqlite3-journal", False, "*.sqlite3-*"),
-        ("data/store.sqlite-wal", False, "*.sqlite-*"),
+        ("data/events.sqlite3-journal", False, "*.sqlite3-journal"),
+        ("data/store.sqlite-wal", False, "*.sqlite-wal"),
         ("docs/logo.png", True, None),
         ("events.db", True, "*.db"),
         ("logs/run.log", False, "*.log"),
-        ("pkg/__pycache__/app.cpython-312.pyc", False, "**/__pycache__/**"),
-        ("web/dist/app.js", False, "**/dist/**"),
+        ("pkg/__pycache__/app.cpython-312.pyc", False, "__pycache__/"),
+        ("web/dist/app.js", False, "dist/"),
     ]
 
 
@@ -283,3 +283,55 @@ def test_replay_refuses_a_linked_or_special_capture(tmp_path, monkeypatch, swap)
     from scrutare.engine.artifact_check import ArtifactCheckError, verify_artifact_check
     with pytest.raises(ArtifactCheckError):
         verify_artifact_check(result.run_dir, parse(RAW))
+
+
+def test_directory_patterns_need_a_directory_and_spare_source():
+    names = ("build", "bin/build", "scripts/dist", "src/build/main.py", "app/build/tools.py",
+             "a.db-migrate.py", "tools/dist/release.sh", "node_modules", "src/build.gradle")
+    assert flag_files(files(*((name, "added") for name in names)), frozenset(),
+                      ArtifactSettings()) == []
+    flagged = flag_files(files(("web/build/bundle.js", "added"), ("Thumbs.db", "added"),
+                               ("pkg.egg-info/PKG-INFO", "added"),
+                               ("pkg.egg-info/setup.py", "added")),
+                         frozenset(), ArtifactSettings())
+    assert [(entry["file"], entry["kind"]) for entry in flagged] == [
+        ("Thumbs.db", "operating system metadata"), ("pkg.egg-info/PKG-INFO", "build output"),
+        ("pkg.egg-info/setup.py", "build output"), ("web/build/bundle.js", "build output")]
+
+
+def test_linguist_generated_files_are_not_flagged():
+    assert flag_files(files(("gen/schema.db", "added"), ("other.db", "added")), frozenset(),
+                      ArtifactSettings(), generated=frozenset({"gen/schema.db"}))[0][
+        "file"] == "other.db"
+
+
+def test_a_review_of_nothing_with_a_blocking_flag_requests_changes(tmp_path, monkeypatch):
+    class NodeModulesClient(CaptureClient):
+        def get_diff(self, ref):
+            return ("diff --git a/web/node_modules/pkg/index.js b/web/node_modules/pkg/index.js\n"
+                    "new file mode 100644\n--- /dev/null\n+++ b/web/node_modules/pkg/index.js\n"
+                    "@@ -0,0 +1 @@\n+x\n")
+
+        def get_files(self, ref):
+            return [{"filename": "web/node_modules/pkg/index.js", "status": "added"}]
+
+    module = service()
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("a review of nothing must not start a session")
+
+    monkeypatch.setattr(module, "run_review", no_session)
+    raw = RAW + (b"verdict: {blocking_categories: [correctness, security, regression, "
+                 b"consistency], advisory_categories: [style, docs]}\n")
+    poster = FakePoster()
+    result = asyncio.run(module.review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=NodeModulesClient(),
+        review_client=poster))
+    assert result.verdict == "changes_requested"
+    (posted,) = poster.creates
+    assert posted.event == "REQUEST_CHANGES"
+    assert "no reviewer read the change" in posted.body
+    assert "not an approval" not in posted.body
+    assert "(consistency, blocking)" in posted.body
+    assert replay_run(result.run_dir).exit_code == 0

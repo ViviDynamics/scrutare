@@ -207,17 +207,24 @@ identifies that cleanup failure.
 
 Before the panel, a deterministic check reads the captured file list and patch
 and flags each added, modified, renamed or copied file that is binary (its patch
-says `Binary files ... differ` or holds a `GIT binary patch`) or whose path looks
-like generated output or runtime state: databases and their journals (`*.db`,
-`*.sqlite*`, `*.sqlite3-*`), logs (`*.log`), coverage output (`.coverage`, `coverage.xml`,
-`lcov.info`, `htmlcov/`, `.nyc_output/`), bytecode and tool caches
-(`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`),
-environments and installed dependencies (`.tox/`, `.venv/`, `node_modules/`),
-build output (`build/`, `dist/`, `*.egg-info/`) and operating system metadata
-(`.DS_Store`, `Thumbs.db`). The full list is `RUNTIME_PATTERNS` in
-`scrutare.engine.artifact_check`. A deleted file is never flagged. The check reads
-every changed path, including those path filters leave out, runs no model and
-spends no tokens.
+says `Binary files ... differ` or holds a binary patch) or whose path looks like
+generated output or runtime state: databases (`*.db`, `*.sqlite`, `*.sqlite3`)
+and their `-journal`, `-wal` and `-shm` files, logs (`*.log`), coverage output
+(`.coverage`, `.coverage.*`, `coverage.xml`, `lcov.info`, `htmlcov/`,
+`.nyc_output/`), bytecode and tool caches (`__pycache__/`, `*.pyc`, `*.pyo`,
+`.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), environments and installed
+dependencies (`.tox/`, `.venv/`, `node_modules/`), build output (`build/`,
+`dist/`, `*.egg-info/`) and operating system metadata (`.DS_Store`,
+`Thumbs.db`). The full list is `RUNTIME_PATTERNS` in
+`scrutare.engine.artifact_check`. A name ending in `/` is a directory: it matches
+a file somewhere beneath a directory of that name, never a file with that name,
+so a script called `bin/build` is not flagged. A source file (`*.py`, `*.go`,
+`*.ts`, `*.sh` and similar) under a `build/` or `dist/` directory is not taken for
+build output either. A deleted file is never flagged, nor is a file the head's
+root `.gitattributes` marks `linguist-generated` (generated output the repository
+commits on purpose; read only while `github.paths.exclude_generated` is on, as
+for path filters). The check reads every changed path, including those path
+filters leave out, runs no model and spends no tokens.
 
 Each flagged file becomes one finding with the `consistency` category, attributed
 to `check:artifacts` (not a persona name), anchored on line 1 of the head side of
@@ -239,6 +246,23 @@ review. A repository that wants a committed database to block the merge moves
 consistency findings block). A file that is meant to be committed is listed in
 `findings.artifacts.allow`; `findings.artifacts.enabled: false` turns the check
 off.
+
+When path filters leave every changed file out, no reviewer reads the change, but
+the check still runs: an advisory flag is listed on the usual "Nothing to review"
+comment, and a blocking one makes the review request changes (in `review` post
+mode), with a body that says nothing was read and that the check flagged a
+blocking file.
+
+Under the iterative strategy, a head reviewed before this check existed has a
+saved verdict without check findings. If that head commits a flagged file, the
+next run's verdict differs from the delivered one, so one more review is posted
+for it. This happens once per such head, after upgrading.
+
+[Evaluation](evaluation.md) runs keep `findings.artifacts` from the configuration
+in every arm. A run record lists check findings under `checks`, apart from the
+model findings under `findings`: the check is the same in every arm, so arms are
+scored on model findings, and qualification compares `checks` followed by
+`findings` with the saved verdict.
 
 The check records `artifact-check.json` in the run directory: its settings, the
 pattern list it used, the number of files checked, and each flagged file with its

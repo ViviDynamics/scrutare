@@ -395,7 +395,14 @@ def build_review_payload(
                 set(group.categories) & set(verdict.config.blocking_categories)
                 for group in verdict.checks) else "approve")):
         raise PostingError("reviewed_nothing: expected excluded files and an empty verdict")
-    if reviewed_nothing:
+    if reviewed_nothing and verdict.verdict == "changes_requested":
+        # No reviewer read anything, but the artifact check's blocking finding stands: the
+        # review requests changes in review mode, as the verdict says.
+        body = (f"Scrutare review\n\nNothing to review: path filters left out every changed "
+                f"file, so no reviewer read the change. The artifact check flagged a blocking "
+                f"file.\nVerdict: {verdict.verdict}\nRule: {verdict.rule}\n"
+                f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->")
+    elif reviewed_nothing:
         event = "COMMENT"
         body = (f"Scrutare review\n\nNothing to review: path filters left out every changed "
                 f"file. This is not an approval.\n"
