@@ -173,6 +173,26 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
     return "\n\n".join(parts)
 
 
+def checks_summary(verdict: Verdict) -> str:
+    """The deterministic artifact check's findings, listed in the body instead of inline.
+
+    Each is about a whole file, often a binary one the diff shows no line of, so none is
+    posted as an inline comment. Paths are quoted text: the author chooses file names.
+    """
+    blocking = set(verdict.config.blocking_categories)
+    noun = "file" if len(verdict.checks) == 1 else "files"
+    lines = [f"Artifact check (deterministic, no model): {len(verdict.checks)} {noun} flagged."]
+    for group in verdict.checks:
+        state = "blocking" if blocking & set(group.categories) else "advisory"
+        lines.append(f"- {_escape(group.anchor.file, neutralize_mentions=True)} "
+                     f"({', '.join(group.categories)}, {state}): "
+                     f"{_escape(group.problem, neutralize_mentions=True)}")
+    lines.append("If a flagged file is meant to be committed, list its path under "
+                 + _escape("findings.artifacts.allow", neutralize_mentions=True)
+                 + "; otherwise remove it from the change.")
+    return "\n".join(lines)
+
+
 def _evidence_fields(finding: MergedFinding, *, escalated: bool,
                      concurring: bool = False) -> list[str]:
     # Only a concurring verdict adds the agreement lines, so an exact verdict renders the
@@ -346,14 +366,20 @@ def build_review_payload(
     shown: str = verdict.verdict
     if event == "COMMENT" and shown == "approve":
         shown = COMMENT_APPROVE
+    # Counted with the model findings, as verdict.json lists them; listed in the body.
+    count = len(verdict.checks) + len(verdict.findings)
     body = (
         f"Scrutare review\n\nStrategy: {strategy}\nVerdict: {shown}\n"
-        f"Rule: {verdict.rule}\n{degraded}Findings: {len(verdict.findings)}\n"
+        f"Rule: {verdict.rule}\n{degraded}Findings: {count}\n"
         f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->"
     )
+    # Path filters can leave every file out while the artifact check, which reads every
+    # changed path, still flags one: a blocking flag is the verdict's only possible cause.
     if reviewed_nothing is not False and (
             reviewed_nothing is not True or not excluded or verdict.findings
-            or verdict.verdict != "approve"):
+            or verdict.verdict != ("changes_requested" if any(
+                set(group.categories) & set(verdict.config.blocking_categories)
+                for group in verdict.checks) else "approve")):
         raise PostingError("reviewed_nothing: expected excluded files and an empty verdict")
     if reviewed_nothing:
         event = "COMMENT"
@@ -384,7 +410,7 @@ def build_review_payload(
         body = (
             f"Scrutare escalation\n\nStrategy: {strategy}\nVerdict: {verdict.verdict}\n"
             f"Rule: {verdict.rule}\nRounds completed: {verdict.exhaustion.rounds_completed}\n"
-            f"Round limit: {verdict.exhaustion.round_limit}\nFindings: {len(verdict.findings)}\n"
+            f"Round limit: {verdict.exhaustion.round_limit}\nFindings: {count}\n"
             f"Head SHA: {head_sha}\n\n{targets}\n\nUnresolved findings:\n\n{summary}\n\n"
             f"<!-- scrutare-run:{run_id} -->"
         )
@@ -409,7 +435,7 @@ def build_review_payload(
                    else "This repository has no escalation targets configured.")
         body = (f"Scrutare escalation\n\nStrategy: {strategy}\n"
                 f"Verdict: escalated\nRule: {verdict.rule}\n{degraded}"
-                f"Findings: {len(verdict.findings)}\nHead SHA: {head_sha}\n\n{targets}\n\n"
+                f"Findings: {count}\nHead SHA: {head_sha}\n\n{targets}\n\n"
                 "Unresolved findings:\n\n"
                 + (NONE_FINISHED if verdict.none_finished else STOPPED_EARLY
                    + ("\n\n".join(unresolved) or "No persona returned a finding.")
@@ -425,7 +451,7 @@ def build_review_payload(
                    else "This repository has no escalation targets configured.")
         body = (f"Scrutare escalation\n\nStrategy: {strategy}\n"
                 f"Verdict: escalated\nRule: {verdict.rule}\n{degraded}"
-                f"Findings: {len(verdict.findings)}\nHead SHA: {head_sha}\n\n{targets}\n\n"
+                f"Findings: {count}\nHead SHA: {head_sha}\n\n{targets}\n\n"
                 "Unresolved findings:\n\n"
                 "A review phase overran its token grant, so this review kept its last complete "
                 "stage instead of finishing. No blocking finding survived that stage, but the "
@@ -435,6 +461,9 @@ def build_review_payload(
     if diff_only and not reviewed_nothing:
         # Every summary template, escalations included, has one header Head SHA line.
         body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{DIFF_ONLY}Head SHA: {head_sha}\n", 1)
+    if verdict.checks:
+        marker = f"<!-- scrutare-run:{run_id} -->"
+        body = body[:-len(marker)] + f"{checks_summary(verdict)}\n\n{marker}"
     if excluded:
         marker = f"<!-- scrutare-run:{run_id} -->"
         body = body[:-len(marker)] + f"{excluded_summary(excluded)}\n\n{marker}"

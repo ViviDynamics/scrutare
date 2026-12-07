@@ -504,6 +504,33 @@ class DiscussionSettings:
         return result
 
 
+@dataclass(frozen=True)
+class ArtifactSettings:
+    """The deterministic check for committed binaries, generated output and runtime state.
+
+    On by default: it runs no model and spends no tokens. `allow` lists path patterns
+    (the github.paths pattern rules) for files that are meant to be committed.
+    """
+
+    enabled: bool = True
+    allow: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ConfigError("findings.artifacts.enabled: expected boolean")
+        if not isinstance(self.allow, tuple) or len(set(self.allow)) != len(self.allow):
+            raise ConfigError("findings.artifacts.allow: expected unique patterns")
+        for pattern in self.allow:
+            if (not isinstance(pattern, str) or not pattern.strip() or pattern.startswith("/")
+                    or "\\" in pattern or "\x00" in pattern
+                    or any(part in ("", ".", "..") for part in pattern.split("/"))):
+                raise ConfigError(
+                    "findings.artifacts.allow: expected safe repository-relative patterns")
+
+    def record(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "allow": list(self.allow)}
+
+
 # nare's correction budget for a discovery session carrying the citation check: the schema
 # correction a session always had, plus one for citations; and the most a review may set.
 SESSION_CORRECTIONS = 2
@@ -524,6 +551,8 @@ class FindingSettings:
     citation_check: Literal["post_session", "session"] = "post_session"
     max_corrections: int | None = None
     cited_reads: bool = False
+    # On by default: the deterministic committed-artifact check (#195).
+    artifacts: ArtifactSettings = ArtifactSettings()
 
     @property
     def session_corrections(self) -> int:
@@ -735,6 +764,9 @@ class ReviewConfig:
                 result["findings"]["max_corrections"] = self.findings.max_corrections
             if self.findings.cited_reads:
                 result["findings"]["cited_reads"] = True
+            if self.findings.artifacts != ArtifactSettings():
+                # Absent at the default, so every earlier configuration keeps its bytes.
+                result["findings"]["artifacts"] = self.findings.artifacts.record()
         if self.analysis.enabled:
             result["analysis"] = asdict(self.analysis)
         if self.routing != RoutingSettings():
@@ -756,9 +788,11 @@ class ReviewConfig:
 def _finding_settings(value: object) -> FindingSettings:
     fields = _mapping(value, "findings", ("evidence", "assessment", "discussion",
                                           "citation_correction", "protocol_correction",
-                                          "citation_check", "max_corrections", "cited_reads"))
+                                          "citation_check", "max_corrections", "cited_reads",
+                                          "artifacts"))
     assessment = _mapping(fields.get("assessment", {}), "findings.assessment",
                           ("enabled", "tokens", "overrun"))
+    artifacts = _mapping(fields.get("artifacts", {}), "findings.artifacts", ("enabled", "allow"))
     return FindingSettings(cast(Literal["legacy", "v2"], _choice(
         fields.get("evidence", "legacy"), "findings.evidence", ("legacy", "v2"))),
         AssessmentSettings(**assessment), DiscussionSettings(**_mapping(
@@ -766,7 +800,9 @@ def _finding_settings(value: object) -> FindingSettings:
             ("enabled", "tokens", "overrun"))),
         fields.get("citation_correction", False), fields.get("protocol_correction", False),
         fields.get("citation_check", "post_session"), fields.get("max_corrections"),
-        fields.get("cited_reads", False))
+        fields.get("cited_reads", False),
+        ArtifactSettings(artifacts.get("enabled", True),
+                         _strings(artifacts.get("allow", []), "findings.artifacts.allow")))
 
 
 def _analysis_settings(value: object, context: ContextSettings) -> AnalysisSettings:

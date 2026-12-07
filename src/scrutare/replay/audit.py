@@ -1622,6 +1622,32 @@ def _assessment_fallback(run_dir: Path, config: ReviewConfig, assessment: dict[s
     return degradation
 
 
+def _artifact_checks(run_dir: Path, config_data: object
+                     ) -> tuple[tuple[MergedFinding, ...], tuple[AuditIssue, ...]]:
+    """The artifact check's findings, rebuilt from the capture and its recorded patterns.
+
+    A run without the record had no check (it was off, or predates it), so no findings.
+    """
+    from scrutare.engine.artifact_check import (
+        ARTIFACT_CHECK_FILE,
+        ArtifactCheckError,
+        verify_artifact_check,
+    )
+    record = run_dir / ARTIFACT_CHECK_FILE
+    if not record.exists() and not record.is_symlink():
+        return (), ()
+    try:
+        config = parse_config(json.dumps(config_data))
+    except ConfigError:
+        return (), (AuditIssue("artifact_check_unverifiable", "artifact-check.json",
+                               "incomplete"),)
+    try:
+        return verify_artifact_check(run_dir, config), ()
+    except ArtifactCheckError:
+        return (), (AuditIssue("artifact_check_disagrees", "artifact-check.json",
+                               "incomplete"),)
+
+
 def replay_run(run_dir: Path) -> ReplayResult:
     """Recompute captured findings with captured policy, never executing the review."""
     findings_data = decode_artifact(
@@ -1748,11 +1774,13 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 pass
             except (OSError, ValueError, TypeError, KeyError):
                 raise ReplayError("assessment: captured policy or evidence disagrees") from None
+    checks, check_issues = _artifact_checks(run_dir, config_data)
+    issues += check_issues
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
                              degradation=degradation, missing=saved.missing,
                              none_finished=saved.none_finished,
-                             grouping=grouping)
+                             grouping=grouping, checks=checks)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes
     differences = diff_verdicts(saved.document, verdict.to_dict())

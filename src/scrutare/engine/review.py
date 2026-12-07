@@ -12,6 +12,7 @@ from typing import Any
 
 from scrutare import __version__
 from scrutare.config import ReviewConfig
+from scrutare.engine.artifact_check import ArtifactCheckError, record_artifact_check
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef
 from scrutare.engine.ingestion import ingest_pr
 from scrutare.engine.nare_session import SessionRuntimeError
@@ -191,7 +192,8 @@ def _covers_some(panel: PanelResult) -> bool:
 
 def _safe_error(error: Exception) -> str:
     if isinstance(error, (ReviewRunError, GitHubError, ReviewInputError, SessionRuntimeError,
-                          SessionArtifactError, ProvenanceError, StrategyNotImplementedError)):
+                          SessionArtifactError, ProvenanceError, StrategyNotImplementedError,
+                          ArtifactCheckError)):
         return str(error)
     if isinstance(error, OSError):
         return "filesystem operation failed; check run directory access and free disk space."
@@ -234,7 +236,8 @@ async def review_pr(
             # Nothing to review: no session, no tokens, and a COMMENT that says so. A
             # replies-only run (a reply, or a head already reviewed) posts it no second time.
             verdict = derive_verdict((), config.verdict, evidence_version=2 if (
-                config.findings.evidence == "v2") else 1)
+                config.findings.evidence == "v2") else 1,
+                checks=record_artifact_check(run_dir, config))
             posted = None if replies_only else post_review(run_dir, verdict,
                                                            client=review_client)
             confirmed = posted is not None

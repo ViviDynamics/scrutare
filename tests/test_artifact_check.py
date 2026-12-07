@@ -1,0 +1,255 @@
+"""The deterministic committed-artifact check (#195): detection, verdict, posting, replay."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from test_panel import install
+from test_post_review import REF, SHA, CaptureClient, FakePoster, metadata
+from test_review_run import RAW, service
+
+from scrutare.config import ArtifactSettings, ConfigError, parse_config
+from scrutare.engine.artifact_check import (
+    ARTIFACT_CHECK_FILE,
+    RUNTIME_PATTERNS,
+    check_findings,
+    flag_files,
+)
+from scrutare.engine.paths import ChangedFile
+from scrutare.engine.session_models import NareRuntime
+from scrutare.findings import Anchor, Finding, MergedFinding, derive_verdict
+from scrutare.findings.models import FindingError
+from scrutare.findings.verdict import CHECK_PERSONA, VerdictSettings
+from scrutare.poster.payload import build_review_payload
+from scrutare.replay import replay_run
+
+# A tracked SQLite store a test run rewrote: GitHub's patch for it has no lines at all.
+DB_DIFF = (
+    "diff --git a/events.db b/events.db\n"
+    "index 1111111..2222222 100644\n"
+    "Binary files a/events.db and b/events.db differ\n"
+)
+CODE_DIFF = ("diff --git a/example.py b/example.py\n--- a/example.py\n+++ b/example.py\n"
+             "@@ -1 +1 @@\n-old\n+new\n")
+FILES = [{"filename": "events.db", "status": "modified"},
+         {"filename": "example.py", "status": "modified"}]
+
+
+class DatabaseClient(CaptureClient):
+    def get_pr(self, ref):
+        return {**super().get_pr(ref), "changed_files": 2}
+
+    def get_diff(self, ref):
+        return DB_DIFF + CODE_DIFF
+
+    def get_files(self, ref):
+        return FILES
+
+
+def review(tmp_path, monkeypatch, raw=RAW, findings=()):
+    install(monkeypatch, {"security": findings})
+    poster = FakePoster(current=metadata(changed_files=2))
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=DatabaseClient(),
+        review_client=poster))
+    return result, poster
+
+
+def files(*entries):
+    return tuple(ChangedFile(name, status) for name, status in entries)
+
+
+def test_flags_binaries_and_runtime_state_but_not_source_or_deletions():
+    flagged = flag_files(files(
+        ("src/app.py", "modified"), ("events.db", "modified"), ("logs/run.log", "added"),
+        ("pkg/__pycache__/app.cpython-312.pyc", "added"), (".coverage", "added"),
+        ("web/dist/app.js", "added"), ("docs/logo.png", "added"), ("old.sqlite3", "removed"),
+        ("cache/.DS_Store", "added"), ("data/store.sqlite-wal", "renamed"),
+    ), frozenset({"events.db", "docs/logo.png"}), ArtifactSettings())
+    assert [(entry["file"], entry["binary"], entry["pattern"]) for entry in flagged] == [
+        (".coverage", False, ".coverage"),
+        ("cache/.DS_Store", False, ".DS_Store"),
+        ("data/store.sqlite-wal", False, "*.sqlite-*"),
+        ("docs/logo.png", True, None),
+        ("events.db", True, "*.db"),
+        ("logs/run.log", False, "*.log"),
+        ("pkg/__pycache__/app.cpython-312.pyc", False, "**/__pycache__/**"),
+        ("web/dist/app.js", False, "**/dist/**"),
+    ]
+
+
+def test_allow_list_exempts_intended_files():
+    settings = ArtifactSettings(allow=("tests/fixtures/**", "*.png"))
+    assert flag_files(files(("tests/fixtures/sample.db", "added"), ("docs/logo.png", "added"),
+                            ("events.db", "added")),
+                      frozenset({"docs/logo.png"}), settings) == flag_files(
+        files(("events.db", "added")), frozenset(), ArtifactSettings())
+
+
+def test_findings_are_file_level_consistency_findings_on_line_one():
+    (entry,) = flag_files(files(("events.db", "modified")), frozenset({"events.db"}),
+                          ArtifactSettings())
+    (group,) = check_findings({"flagged": [entry]})
+    assert group.anchor == Anchor("events.db", 1, "RIGHT")
+    assert group.categories == ("consistency",) and group.personas == (CHECK_PERSONA,)
+    assert "database file" in group.problem and "findings.artifacts.allow" in group.reasons[0]
+
+
+MODEL = b"models: {default: {model: m}}\n"
+
+
+def test_config_defaults_on_with_an_empty_allow_list_and_keeps_default_bytes():
+    assert parse_config(MODEL).findings.artifacts == ArtifactSettings(True, ())
+    assert "findings" not in parse_config(MODEL).to_dict()
+    config = parse_config(
+        MODEL + b"findings: {artifacts: {enabled: false, allow: ['fixtures/**']}}")
+    assert config.findings.artifacts == ArtifactSettings(False, ("fixtures/**",))
+    assert config.to_dict()["findings"]["artifacts"] == {"enabled": False,
+                                                         "allow": ["fixtures/**"]}
+    assert parse_config(json.dumps(config.to_dict()).encode()) == config
+    for bad in (b"findings: {artifacts: {allow: ['/abs']}}",
+                b"findings: {artifacts: {allow: ['a/../b']}}",
+                b"findings: {artifacts: {allow: [x, x]}}",
+                b"findings: {artifacts: {enabled: 1}}",
+                b"findings: {artifacts: {other: 1}}"):
+        with pytest.raises(ConfigError):
+            parse_config(MODEL + bad)
+
+
+def test_a_check_finding_cannot_hide_among_model_findings():
+    check = check_findings({"flagged": flag_files(
+        files(("events.db", "added")), frozenset(), ArtifactSettings())})
+    with pytest.raises(FindingError):
+        derive_verdict(check, VerdictSettings())
+    model = MergedFinding(Anchor("a.py", 1), "Problem",
+                          (Finding(Anchor("a.py", 1), "security", "Problem", "Risk", "security"),))
+    with pytest.raises(FindingError):
+        derive_verdict((), VerdictSettings(), checks=(model,))
+
+
+def test_committed_database_is_flagged_posted_in_the_body_and_replays(tmp_path, monkeypatch):
+    result, poster = review(tmp_path, monkeypatch)
+    run = result.run_dir
+    record = json.loads((run / ARTIFACT_CHECK_FILE).read_bytes())
+    assert record["checked_files"] == 2 and record["settings"] == {"enabled": True,
+                                                                   "allow": []}
+    assert record["patterns"] == [list(entry) for entry in RUNTIME_PATTERNS]
+    assert [(e["file"], e["binary"], e["pattern"]) for e in record["flagged"]] == [
+        ("events.db", True, "*.db")]
+    # Advisory by default: consistency is an advisory category.
+    assert (result.verdict, result.rule) == ("approve", "no_blocking_findings")
+    verdict = json.loads((run / "verdict.json").read_bytes())
+    (flagged,) = verdict["findings"]
+    # The shape a labeled-defect scorer matches: the file, line 1, the head side.
+    assert (flagged["file"], flagged["line"], flagged["side"]) == ("events.db", 1, "RIGHT")
+    assert flagged["personas"] == [CHECK_PERSONA] and flagged["blocking"] is False
+    # The panel's own findings artifact holds model findings only.
+    assert json.loads((run / "findings.json").read_bytes()) == []
+    (posted,) = poster.creates
+    assert posted.event == "APPROVE" and posted.comments == ()
+    assert "Findings: 1\n" in posted.body
+    assert ("Artifact check (deterministic, no model): 1 file flagged.\n"
+            "- events\\.db (consistency, advisory): This file looks like a database file"
+            in posted.body)
+    replay = replay_run(run)
+    assert replay.exit_code == 0 and replay.issues == ()
+
+
+def test_iterative_posts_and_records_the_same_verdict(tmp_path, monkeypatch):
+    result, poster = review(tmp_path, monkeypatch, raw=RAW + b"strategy: iterative\n")
+    verdict = json.loads((result.run_dir / "verdict.json").read_bytes())
+    assert [entry["file"] for entry in verdict["findings"]] == ["events.db"]
+    assert "Artifact check (deterministic, no model): 1 file flagged." in poster.creates[0].body
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_consistency_as_blocking_requests_changes(tmp_path, monkeypatch):
+    raw = RAW + (b"verdict: {blocking_categories: [correctness, security, regression, "
+                 b"consistency], advisory_categories: [style, docs]}\n")
+    result, poster = review(tmp_path, monkeypatch, raw=raw)
+    assert (result.verdict, result.rule) == ("changes_requested", "any_blocking_finding")
+    (posted,) = poster.creates
+    assert posted.event == "REQUEST_CHANGES"
+    assert "- events\\.db (consistency, blocking)" in posted.body
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_check_findings_precede_model_findings(tmp_path, monkeypatch):
+    from test_panel import finding
+    result, poster = review(tmp_path, monkeypatch, findings=(
+        finding(file="example.py", category="style"),))
+    verdict = json.loads((result.run_dir / "verdict.json").read_bytes())
+    assert [entry["file"] for entry in verdict["findings"]] == ["events.db", "example.py"]
+    (posted,) = poster.creates
+    # Only the model finding is inline; the check's finding is in the body.
+    assert [comment.anchor.file for comment in posted.comments] == ["example.py"]
+    assert "Findings: 2\n" in posted.body
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_allowed_or_disabled_checks_flag_nothing(tmp_path, monkeypatch):
+    allowed, poster = review(tmp_path / "a", monkeypatch,
+                             raw=RAW + b"findings: {artifacts: {allow: ['*.db']}}\n")
+    assert json.loads((allowed.run_dir / ARTIFACT_CHECK_FILE).read_bytes())["flagged"] == []
+    assert json.loads((allowed.run_dir / "verdict.json").read_bytes())["findings"] == []
+    assert "Artifact check" not in poster.creates[0].body
+    off, poster = review(tmp_path / "b", monkeypatch,
+                         raw=RAW + b"findings: {artifacts: {enabled: false}}\n")
+    assert not (off.run_dir / ARTIFACT_CHECK_FILE).exists()
+    assert "Artifact check" not in poster.creates[0].body
+    assert replay_run(allowed.run_dir).exit_code == 0 and replay_run(off.run_dir).exit_code == 0
+
+
+def test_replay_reports_an_edited_record(tmp_path, monkeypatch):
+    result, _ = review(tmp_path, monkeypatch)
+    path = result.run_dir / ARTIFACT_CHECK_FILE
+    record = json.loads(path.read_bytes())
+    record["flagged"] = []
+    path.write_bytes((json.dumps(record, sort_keys=True, indent=2) + "\n").encode())
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 2
+    assert [issue.code for issue in replay.issues] == ["artifact_check_disagrees"]
+
+
+def test_payload_escapes_flagged_paths():
+    (entry,) = flag_files(files(("@team/*evil*.log", "added")), frozenset(), ArtifactSettings())
+    verdict = derive_verdict((), VerdictSettings(), checks=check_findings({"flagged": [entry]}))
+    diff = ("diff --git a/@team/*evil*.log b/@team/*evil*.log\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/@team/*evil*.log\n@@ -0,0 +1 @@\n+x\n")
+    payload = build_review_payload(verdict, diff, head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id="0" * 32)
+    assert "- ＠team/\\*evil\\*\\.log (consistency, advisory)" in payload.body
+    assert payload.comments == () and payload.event == "APPROVE"
+
+
+def test_a_review_of_nothing_still_lists_a_flagged_file(tmp_path, monkeypatch):
+    class NodeModulesClient(CaptureClient):
+        def get_diff(self, ref):
+            return ("diff --git a/web/node_modules/pkg/index.js b/web/node_modules/pkg/index.js\n"
+                    "new file mode 100644\n--- /dev/null\n+++ b/web/node_modules/pkg/index.js\n"
+                    "@@ -0,0 +1 @@\n+x\n")
+
+        def get_files(self, ref):
+            return [{"filename": "web/node_modules/pkg/index.js", "status": "added"}]
+
+    module = service()
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("a review of nothing must not start a session")
+
+    monkeypatch.setattr(module, "run_review", no_session)
+    poster = FakePoster()
+    result = asyncio.run(module.review_pr(
+        REF, parse_config(RAW), config_bytes=RAW, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=NodeModulesClient(),
+        review_client=poster))
+    assert result.noop is not None and result.verdict == "approve"
+    (posted,) = poster.creates
+    assert posted.event == "COMMENT" and "Nothing to review" in posted.body
+    assert "web/node\\_modules/pkg/index\\.js (consistency, advisory)" in posted.body
+    verdict = json.loads((result.run_dir / "verdict.json").read_bytes())
+    assert [entry["file"] for entry in verdict["findings"]] == ["web/node_modules/pkg/index.js"]
+    assert replay_run(result.run_dir).exit_code == 0
