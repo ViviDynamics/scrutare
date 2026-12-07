@@ -54,8 +54,8 @@ _CONTRACTED = ("do", "does", "did", "is", "are", "was", "were", "has", "have", "
 _CONTRACTIONS.update({f"{verb}n't": f"{verb} not" for verb in _CONTRACTED})
 _CONTRACTIONS.update({f"{verb}nt": f"{verb} not" for verb in _CONTRACTED})
 # Words whose swap turns a claim into its opposite. A pair of problems whose differing words
-# hold one side on the left and the other on the right is not one claim. Compared by
-# _root, so "enables", "enabled" and "enabling" all read as "enable".
+# hold one side on the left and the other on the right is not one claim. Compared with
+# every ending (_inflections), so "enables", "enabled" and "enabling" all read as "enable".
 _POLARITY_PAIRS = (
     ("before", "after"), ("low", "high"), ("lower", "higher"), ("lowest", "highest"),
     ("min", "max"), ("minimum", "maximum"), ("enable", "disable"), ("allow", "deny"),
@@ -81,7 +81,9 @@ _POLARITY_PAIRS = (
 # "import" against "port" is not read as a negation.
 _NEGATING_PREFIXES = (("un", 3), ("dis", 4), ("non", 4), ("in", 5), ("im", 5), ("ir", 5),
                       ("il", 5))
-_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+# A number keeps its sign when the minus stands alone ("-30" against "30"), not inside a
+# word such as "utf-8".
+_NUMBER = re.compile(r"(?:(?<![a-z0-9])-)?[0-9]+(?:\.[0-9]+)?")
 
 _STOPWORDS = frozenset((
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "in", "into", "is",
@@ -134,16 +136,44 @@ def _negations_v3(problem: str) -> frozenset[str]:
 
 
 def _root(token: str) -> str:
-    # Coarser than _word, for polarity only: "enable", "enables", "enabled" and "enabling"
-    # share one root, as do "close", "closes" and "closed".
+    # Coarser than _word, for negating prefixes only: "escape", "escaped" and "escaping"
+    # share one root, so "unescaped" against "escaping" still reads as opposed.
     for suffix in ("ing", "ed", "es", "s", "e"):
         if len(token) > len(suffix) + 2 and token.endswith(suffix):
             return token[:-len(suffix)]
     return token
 
 
-_POLAR = {(_root(left), _root(right)) for left, right in _POLARITY_PAIRS}
-_POLAR |= {(right, left) for left, right in _POLAR}
+def _inflections(word: str) -> frozenset[str]:
+    # Every ending a polarity word takes, so "denies", "denied", "stopped" and "closing"
+    # read as the word itself. Forms that never occur in English are harmless.
+    stems = {word, word[:-1]} if word.endswith("e") else {word}
+    if len(word) > 2 and word[-1] not in "aeiouwxy" and word[-2] in "aeiou":
+        stems.add(word + word[-1])  # stop: stopped, stopping
+    forms = {word, word + "s", word + "es", word + "d"}
+    forms |= {stem + suffix for stem in stems for suffix in ("ed", "ing")}
+    if len(word) > 2 and word.endswith("y") and word[-2] not in "aeiou":
+        forms |= {word[:-1] + "ies", word[:-1] + "ied"}  # deny: denies, denied
+    return frozenset(forms)
+
+
+# Each inflected form maps to the words it can stand for; a pair of problems is opposed
+# when a word only one side has and a word only the other has form a polarity pair.
+def _polar_forms() -> dict[str, frozenset[str]]:
+    forms: dict[str, frozenset[str]] = {}
+    for word in {word for pair in _POLARITY_PAIRS for word in pair}:
+        for form in _inflections(word):
+            forms[form] = forms.get(form, frozenset()) | {word}
+    return forms
+
+
+_POLAR_FORMS = _polar_forms()
+_POLAR = frozenset(_POLARITY_PAIRS) | frozenset((right, left) for left, right in _POLARITY_PAIRS)
+
+
+def _polar(left: str, right: str) -> bool:
+    return any((first, second) in _POLAR for first in _POLAR_FORMS.get(left, ())
+               for second in _POLAR_FORMS.get(right, ()))
 
 
 def _prefixed_opposite(left: str, right: str) -> bool:
@@ -166,12 +196,13 @@ def _opposed(left_problem: str, right_problem: str) -> bool:
     right_numbers = set(_NUMBER.findall(right_text))
     if left_numbers and right_numbers and left_numbers != right_numbers:
         return True
-    left_tokens = set(re.findall(r"[a-z0-9]+", left_text))
-    right_tokens = set(re.findall(r"[a-z0-9]+", right_text))
-    left_roots = {_root(token) for token in left_tokens - right_tokens}
-    right_roots = {_root(token) for token in right_tokens - left_tokens}
-    return any((left, right) in _POLAR or _prefixed_opposite(left, right)
-               for left in left_roots for right in right_roots)
+    left_only = set(re.findall(r"[a-z0-9]+", left_text))
+    right_only = set(re.findall(r"[a-z0-9]+", right_text))
+    left_only, right_only = left_only - right_only, right_only - left_only
+    if any(_polar(left, right) for left in left_only for right in right_only):
+        return True
+    return any(_prefixed_opposite(_root(left), _root(right))
+               for left in left_only for right in right_only)
 
 
 def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:

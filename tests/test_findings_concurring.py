@@ -433,3 +433,32 @@ def test_concurs_refuses_an_unknown_rule():
     a = finding(10, "Wrong result", "a")
     with pytest.raises(FindingError, match="grouping"):
         concurs((a.anchor, a.problem), (a.anchor, "Other"), grouping="exact")
+
+
+@pytest.mark.parametrize("left,right", [
+    # Every ending of a polarity word counts, including y to ies and a doubled consonant.
+    ("Firewall rule allows inbound traffic from every tenant network",
+     "Firewall rule denies inbound traffic from every tenant network"),
+    ("Request handler allowed access to the tenant records before validating ownership",
+     "Request handler denied access to the tenant records before validating ownership"),
+    ("Background sync worker started polling the queue after the deploy hook",
+     "Background sync worker stopped polling the queue after the deploy hook"),
+    ("Connection pool keeps closing idle sockets for the replica database",
+     "Connection pool keeps opening idle sockets for the replica database"),
+    # A sign is part of the number.
+    ("Cache freshness offset for tenant permission checks is set to -30 seconds",
+     "Cache freshness offset for tenant permission checks is set to 30 seconds"),
+    ("Cache TTL for tenant permission records is configured as -1",
+     "Cache TTL for tenant permission records is configured as 1"),
+])
+def test_inflected_polarity_words_and_signed_numbers_keep_claims_apart(left, right):
+    a, b = finding(10, left, "a"), finding(10, right, "b")
+    assert not concurs((a.anchor, a.problem), (b.anchor, b.problem))
+    a_near = finding(11, left, "a")
+    assert not concurs((a_near.anchor, a_near.problem), (b.anchor, b.problem))
+
+
+def test_a_hyphen_inside_a_word_is_not_a_sign():
+    a = finding(10, "Decoder assumes utf-8 for every uploaded manifest file", "a")
+    b = finding(10, "Decoder assumes utf 8 for every uploaded manifest file", "b")
+    assert concurs((a.anchor, a.problem), (b.anchor, b.problem))

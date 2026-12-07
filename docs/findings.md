@@ -117,11 +117,13 @@ on either path, when:
 - one has a negation the other lacks: `not`, `no`, `never`, `without`, `nor`,
   `unless`, `neither`, `none`, `nobody`, `nothing`, `nowhere`, `absent`, `missing`,
   `lacks` and `fails` (with their other endings, so `misses` and `failed` count);
-- both name numbers and the numbers differ ("30 seconds" against "300 seconds");
+- both name numbers and the numbers differ, sign included ("30 seconds" against
+  "300 seconds", or `-1` against `1`);
 - the words one has and the other lacks form a known polarity pair: before/after,
   low/high, min/max, minimum/maximum, enable/disable, allow/deny, add/remove,
   open/close, start/stop, all/none, either/neither, encode/decode, read/write,
-  first/last and similar (`_POLARITY_PAIRS`), matched with their endings;
+  first/last and similar (`_POLARITY_PAIRS`), matched with their endings (so
+  allows/denied and started/stopped count);
 - one word is the other behind a negating prefix: escaped/unescaped, valid/invalid,
   secure/insecure, allowed/disallowed (`un`, `dis`, `non`, `in`, `im`, `ir`, `il`, each
   only on a root long enough that "inline" against "line" does not count).
