@@ -544,21 +544,26 @@ def test_a_claim_anchored_beyond_the_line_window_merges_through_its_citation():
                   "workers create the same lock file", "senior-dev", cited("worker.py", 78, 92)),
         evidenced("worker.py", 83, "Race between the existence check and the write lets two "
                   "workers create the same lock file", "junior-dev", cited("worker.py", 81, 86)),
-        evidenced("worker.py", 88, "Two workers can create the same lock file because the "
-                  "existence check and write race", "devops", cited("worker.py", 85, 89)),
+        evidenced("worker.py", 88, "Existence check and write race lets two workers create "
+                  "the same lock file", "devops", cited("worker.py", 85, 89)),
     ]
     assert len(dedupe_findings(findings, grouping="concurring_v3")) == 2
     group, = dedupe_findings(findings, grouping="concurring_v4")
     assert group.personas == ("senior-dev", "junior-dev", "devops")
 
 
-def test_a_paraphrase_a_line_apart_merges_when_evidence_links_it():
-    # A loop's closing brace and the ``if`` one line below: containment refuses the
-    # paraphrase, the shared citation lets the identical-anchor rule decide.
+def test_a_contained_claim_in_another_file_merges_but_a_paraphrase_does_not():
+    # A loop's closing brace and the ``if`` one line below, or a caller in another file:
+    # linked evidence extends the containment rule past the line window and across files.
+    # The looser paraphrase rule stays for identical anchors, so a paraphrase on another
+    # line stays a separate comment even when linked; that is the documented cost.
     brace = evidenced("app.py", 218, PARAPHRASE[0], "a", cited("app.py", 210, 222))
-    below = evidenced("app.py", 219, PARAPHRASE[1], "b", cited("app.py", 219, 219))
-    assert len(dedupe_findings([brace, below], grouping="concurring_v3")) == 2
-    assert len(dedupe_findings([brace, below], grouping="concurring_v4")) == 1
+    caller = evidenced("cli.py", 40, "Reject null operator defaults when the strategy is absent",
+                       "b", cited("app.py", 215, 220))
+    below = evidenced("app.py", 219, PARAPHRASE[1], "c", cited("app.py", 219, 219))
+    assert len(dedupe_findings([brace, caller], grouping="concurring_v3")) == 2
+    assert len(dedupe_findings([brace, caller], grouping="concurring_v4")) == 1
+    assert len(dedupe_findings([brace, below], grouping="concurring_v4")) == 2
 
 
 @pytest.mark.parametrize("left,right", [
@@ -582,6 +587,22 @@ def test_a_paraphrase_a_line_apart_merges_when_evidence_links_it():
                "a", cited("db.py", 38, 60)),
      evidenced("db.py", 55, "Lock is released after the buffered database write completes",
                "b", cited("db.py", 50, 58))),
+    # Two call sites that share a helper: the helper file overlaps, but each finding's
+    # own file is cited only by that finding, so the anchors are not linked.
+    (evidenced("a.py", 5, "Handler passes None to parse_config which dereferences it", "a",
+               cited("a.py", 3, 8), cited("utils.py", 10, 20)),
+     evidenced("b.py", 70, "Handler passes None to parse_config which dereferences it", "b",
+               cited("b.py", 66, 72), cited("utils.py", 10, 20))),
+    (evidenced("a.py", 5, "Handler passes None to parse_config which dereferences it", "a",
+               cited("a.py", 3, 8), cited("utils.py", 10, 20)),
+     evidenced("a.py", 300, "Handler passes None to parse_config which dereferences it", "b",
+               cited("a.py", 295, 305), cited("utils.py", 10, 20))),
+    # Linked through an enclosing citation, but one swapped word among seven (7/9 Jaccard):
+    # on different anchors only containment merges.
+    (evidenced("app.py", 83, "Missing null check on the user lookup result before dereference",
+               "a", cited("app.py", 80, 115)),
+     evidenced("app.py", 110, "Missing null check on the order lookup result before "
+               "dereference", "b", cited("app.py", 80, 115))),
     # Linked, but one swapped word among six content words (0.71).
     (evidenced("app.py", 10, "Missing null check on the user lookup result", "a",
                cited("app.py", 5, 30)),
@@ -589,25 +610,25 @@ def test_a_paraphrase_a_line_apart_merges_when_evidence_links_it():
                cited("app.py", 24, 26))),
     # A citation of a whole file links nothing.
     (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 1, 400)),
-     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+     evidenced("app.py", 200, PARAPHRASE[0], "b", cited("app.py", 199, 201))),
     # The span counts both endpoints: lines 161 to 200 are 40 lines, one too many.
     (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 161, 200)),
-     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+     evidenced("app.py", 200, PARAPHRASE[0], "b", cited("app.py", 199, 201))),
     # A citation the mechanical check refuted links nothing.
     (evidenced("app.py", 10, PARAPHRASE[0], "a",
                Citation("head", "c" * 40, "app.py", 195, 205, "d" * 64, "unsupported",
                         "content_hash_mismatch")),
-     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+     evidenced("app.py", 200, PARAPHRASE[0], "b", cited("app.py", 199, 201))),
     # A citation of the base side does not cover a head anchor on the same line number.
     (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 195, 205, side="base")),
-     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+     evidenced("app.py", 200, PARAPHRASE[0], "b", cited("app.py", 199, 201))),
     # Anchors on different sides never link.
     (evidenced("app.py", 200, PARAPHRASE[0], "a", cited("app.py", 195, 205, side="base"),
                side="LEFT"),
-     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 195, 205, side="base"))),
+     evidenced("app.py", 200, PARAPHRASE[0], "b", cited("app.py", 195, 205, side="base"))),
     # Citations in two shared files must overlap in both.
     (evidenced("a.py", 1, PARAPHRASE[0], "a", cited("b.py", 10, 20), cited("c.py", 1, 5)),
-     evidenced("d.py", 1, PARAPHRASE[1], "b", cited("b.py", 15, 25), cited("c.py", 30, 35))),
+     evidenced("d.py", 1, PARAPHRASE[0], "b", cited("b.py", 15, 25), cited("c.py", 30, 35))),
 ])
 def test_evidence_alone_never_merges_different_or_unlinked_claims(left, right):
     assert not findings_concur(left, right)

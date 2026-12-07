@@ -293,23 +293,35 @@ def evidence_linked(left: Finding, right: Finding) -> bool:
     """Whether the findings' v2 citations tie their anchors to the same code.
 
     Either one finding cites a range that contains the other's anchor (same file and
-    side), or both cite the same files and, in every file both cite, some pair of their
-    ranges overlaps. Citing the same file in disjoint places is no link.
+    side), or both cite exactly the same files and, in every one of them, some pair of
+    their ranges overlaps. Citing the same file in disjoint places is no link, and
+    neither is one shared file (a helper both call) beside files only one side cites.
     """
     left_ranges, right_ranges = _cited_ranges(left), _cited_ranges(right)
     for ranges, anchor in ((left_ranges, right.anchor), (right_ranges, left.anchor)):
         if any(path == anchor.file and side == anchor.side and start <= anchor.line <= end
                for path, side, start, end in ranges):
             return True
-    shared = ({(path, side) for path, side, _, _ in left_ranges}
-              & {(path, side) for path, side, _, _ in right_ranges})
-    return bool(shared) and all(
+    left_files = {(path, side) for path, side, _, _ in left_ranges}
+    if not left_files or left_files != {(path, side) for path, side, _, _ in right_ranges}:
+        return False
+    return all(
         any(left_start <= right_end and right_start <= left_end
             for path, side, left_start, left_end in left_ranges if (path, side) == key
             for other_path, other_side, right_start, right_end in right_ranges
             if (other_path, other_side) == key)
-        for key in shared
+        for key in left_files
     )
+
+
+def _contains_claim(left_problem: str, right_problem: str) -> bool:
+    # The concurring_v3 containment rule without its anchor window: one problem's words
+    # contain the other's at CONCURRING_SIMILARITY, and neither is the other's opposite.
+    left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
+    if not left_words or not right_words or _opposed(left_problem, right_problem):
+        return False
+    smaller, larger = sorted((left_words, right_words), key=len)
+    return smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY
 
 
 def findings_concur(left: Finding, right: Finding, *,
@@ -318,16 +330,14 @@ def findings_concur(left: Finding, right: Finding, *,
 
     Every rule first compares the anchored problems with ``concurs``. ``concurring_v4``
     also merges two findings on the same side whose anchors are farther apart, even in
-    different files, when ``evidence_linked`` ties them and their problems concur as
-    they would on an identical anchor (the paraphrase rule, opposite-claim guard
-    included).
+    different files, when ``evidence_linked`` ties them and one problem's words contain
+    the other's (the containment rule, opposite-claim guard included). The looser
+    paraphrase rule stays for identical anchors only.
     """
-    left_claim, right_claim = (left.anchor, left.problem), (right.anchor, right.problem)
-    if concurs(left_claim, right_claim, grouping=grouping):
+    if concurs((left.anchor, left.problem), (right.anchor, right.problem), grouping=grouping):
         return True
     return (grouping == "concurring_v4" and left.anchor.side == right.anchor.side
-            and evidence_linked(left, right)
-            and concurs(left_claim, (left.anchor, right.problem), grouping=grouping))
+            and evidence_linked(left, right) and _contains_claim(left.problem, right.problem))
 
 
 def _citations(finding: Finding) -> int:
