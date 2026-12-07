@@ -116,17 +116,20 @@ on either path, when:
 
 - one has a negation the other lacks: `not`, `no`, `never`, `without`, `nor`,
   `unless`, `neither`, `none`, `nobody`, `nothing`, `nowhere`, `absent`, `missing`,
-  `lacks` and `fails` (with their other endings, so `misses` and `failed` count);
+  `lacks` and `fails` (with their other endings, so `misses` and `failed` count), and a
+  standalone `non`, so the hyphenated "non-nullable" against "nullable" counts;
 - both name numbers and the numbers differ, sign included ("30 seconds" against
   "300 seconds", or `-1` against `1`);
 - the words one has and the other lacks form a known polarity pair: before/after,
   low/high, min/max, minimum/maximum, enable/disable, allow/deny, add/remove,
   open/close, start/stop, all/none, either/neither, encode/decode, read/write,
-  first/last and similar (`_POLARITY_PAIRS`), matched with their endings (so
-  allows/denied and started/stopped count);
+  first/last, more/less, greater/less and similar (`_POLARITY_PAIRS`), matched with
+  their regular endings (so allows/denied and started/stopped count) and the
+  irregular forms in `_IRREGULAR` (written, hidden, forbidden, shown, began);
 - one word is the other behind a negating prefix: escaped/unescaped, valid/invalid,
-  secure/insecure, allowed/disallowed (`un`, `dis`, `non`, `in`, `im`, `ir`, `il`, each
-  only on a root long enough that "inline" against "line" does not count).
+  secure/insecure, allowed/disallowed, used/unused (`un`, `dis`, `non`, `in`, `im`,
+  `ir`, `il`, each only on a word long enough that "inline" against "line" does not
+  count).
 
 Contractions are read as their words, with or without the apostrophe, so `can't`,
 `cant` and `cannot` all read as "can not", and `doesnt` as "does not". "Lock is

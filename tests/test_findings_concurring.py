@@ -352,6 +352,23 @@ OPPOSED = [
      "Something in the batch job closes the exported report file handle"),
     ("Config loader is missing the default region for the storage client",
      "Config loader has the default region for the storage client"),
+    # A hyphenated non- splits into its own token and still negates.
+    ("Field is nullable in the response schema", "Field is non-nullable in the response schema"),
+    ("Owner field is null in the generated response schema",
+     "Owner field is non-null in the generated response schema"),
+    # A short root behind un-: "unused" trims to "unus" while "used" stays whole.
+    ("The helper variable is used after the loop exits here",
+     "The helper variable is unused after the loop exits here"),
+    # Irregular forms of polarity words.
+    ("Export job has written the audit records before the snapshot",
+     "Export job has read the audit records before the snapshot"),
+    ("Settings page keeps the API token hidden from every tenant admin",
+     "Settings page keeps the API token shown to every tenant admin"),
+    ("Proxy rule has forbidden uploads from the partner network range",
+     "Proxy rule has allowed uploads from the partner network range"),
+    # Comparison words.
+    ("Retry budget check passes when the attempt count is less than the limit",
+     "Retry budget check passes when the attempt count is greater than the limit"),
 ]
 
 
@@ -462,3 +479,12 @@ def test_a_hyphen_inside_a_word_is_not_a_sign():
     a = finding(10, "Decoder assumes utf-8 for every uploaded manifest file", "a")
     b = finding(10, "Decoder assumes utf 8 for every uploaded manifest file", "b")
     assert concurs((a.anchor, a.problem), (b.anchor, b.problem))
+
+
+@pytest.mark.parametrize("left,right", [
+    ("Field is nullable in the response schema", "Field is non-nullable in the response schema"),
+    ("Field nullable", "Field non-nullable"),
+])
+def test_a_hyphenated_non_keeps_claims_apart_a_few_lines_apart(left, right):
+    a, b = finding(10, left, "a"), finding(12, right, "b")
+    assert not concurs((a.anchor, a.problem), (b.anchor, b.problem))

@@ -40,9 +40,11 @@ _NEGATIONS = frozenset(("not", "no", "never", "without", "miss", "lack", "absent
 
 # concurring_v3 negations, compared after _negation_token: "missing" and "misses" read as
 # "miss", "fails" and "failed" as "fail", and every contraction as "not".
+# A hyphenated "non-" splits off as its own token ("non-nullable" reads as "non nullable"),
+# so a standalone "non" is a negation too.
 _NEGATIONS_V3 = frozenset(("not", "no", "never", "without", "miss", "lack", "absent", "nor",
                            "unless", "neither", "none", "nobody", "nothing", "nowhere",
-                           "fail"))
+                           "fail", "non"))
 # Contractions with or without the apostrophe, as concurring_v3 reads them, so "can't",
 # "cant" and "cannot" are one claim. A curly apostrophe counts as a straight one.
 _CONTRACTIONS = {
@@ -55,7 +57,8 @@ _CONTRACTIONS.update({f"{verb}n't": f"{verb} not" for verb in _CONTRACTED})
 _CONTRACTIONS.update({f"{verb}nt": f"{verb} not" for verb in _CONTRACTED})
 # Words whose swap turns a claim into its opposite. A pair of problems whose differing words
 # hold one side on the left and the other on the right is not one claim. Compared with
-# every ending (_inflections), so "enables", "enabled" and "enabling" all read as "enable".
+# every regular ending (_inflections), so "enables", "enabled" and "enabling" all read as
+# "enable", and with the irregular forms listed in _IRREGULAR ("written", "hidden").
 _POLARITY_PAIRS = (
     ("before", "after"), ("low", "high"), ("lower", "higher"), ("lowest", "highest"),
     ("min", "max"), ("minimum", "maximum"), ("enable", "disable"), ("allow", "deny"),
@@ -73,8 +76,14 @@ _POLARITY_PAIRS = (
     ("input", "output"), ("upload", "download"), ("public", "private"),
     ("ascending", "descending"), ("positive", "negative"), ("empty", "full"),
     ("sync", "async"), ("synchronous", "asynchronous"), ("strict", "lenient"),
-    ("over", "under"), ("above", "below"),
+    ("over", "under"), ("above", "below"), ("greater", "less"), ("greater", "lesser"),
+    ("greater", "smaller"), ("larger", "smaller"), ("bigger", "smaller"),
 )
+# Irregular forms of the polarity words above, which _inflections cannot derive.
+_IRREGULAR = {
+    "write": ("wrote", "written"), "hide": ("hid", "hidden"), "forbid": ("forbade", "forbidden"),
+    "show": ("shown",), "begin": ("began", "begun"),
+}
 # A word and the same word behind one of these prefixes are opposites: escaped/unescaped,
 # valid/invalid, secure/insecure, allowed/disallowed, mutable/immutable.
 # Each prefix carries the shortest root it applies to, so "inline" against "line" or
@@ -154,6 +163,7 @@ def _inflections(word: str) -> frozenset[str]:
     forms |= {stem + suffix for stem in stems for suffix in ("ed", "ing")}
     if len(word) > 2 and word.endswith("y") and word[-2] not in "aeiou":
         forms |= {word[:-1] + "ies", word[:-1] + "ied"}  # deny: denies, denied
+    forms.update(_IRREGULAR.get(word, ()))  # write: wrote, written
     return frozenset(forms)
 
 
@@ -177,9 +187,16 @@ def _polar(left: str, right: str) -> bool:
 
 
 def _prefixed_opposite(left: str, right: str) -> bool:
-    shorter, longer = sorted((left, right), key=len)
-    return any(longer == prefix + shorter and len(shorter) >= minimum
-               for prefix, minimum in _NEGATING_PREFIXES)
+    # Strip the prefix from the whole word before trimming endings, then compare with the
+    # other word as written or by root: "unused" is "un" + "used", although _root trims
+    # "unused" to "unus" and leaves "used" whole.
+    for prefixed, other in ((left, right), (right, left)):
+        for prefix, minimum in _NEGATING_PREFIXES:
+            base = prefixed[len(prefix):]
+            if (prefixed.startswith(prefix) and len(base) >= minimum
+                    and (base == other or _root(base) == _root(other))):
+                return True
+    return False
 
 
 def _opposed(left_problem: str, right_problem: str) -> bool:
@@ -201,8 +218,7 @@ def _opposed(left_problem: str, right_problem: str) -> bool:
     left_only, right_only = left_only - right_only, right_only - left_only
     if any(_polar(left, right) for left in left_only for right in right_only):
         return True
-    return any(_prefixed_opposite(_root(left), _root(right))
-               for left in left_only for right in right_only)
+    return any(_prefixed_opposite(left, right) for left in left_only for right in right_only)
 
 
 def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:
