@@ -36,6 +36,7 @@ RUNTIME_PATTERNS: tuple[tuple[str, str], ...] = (
     ("*.sqlite", "a database file"),
     ("*.sqlite3", "a database file"),
     ("*.sqlite-*", "a database journal"),
+    ("*.sqlite3-*", "a database journal"),
     ("*.log", "a log file"),
     (".coverage", "coverage output"),
     (".coverage.*", "coverage output"),
@@ -113,10 +114,16 @@ def flag_files(files: tuple[ChangedFile, ...], binary: frozenset[str],
     return flagged
 
 
+def _read(path: Path) -> bytes:
+    # A regular file only: never a leaf symlink, and never blocking on a FIFO.
+    from scrutare.replay.artifacts import read_artifact
+    return read_artifact(path)
+
+
 def _document(run_dir: Path, settings: ArtifactSettings,
               patterns: tuple[tuple[str, str], ...] = RUNTIME_PATTERNS) -> dict[str, Any]:
-    files = parse_changed_files(json.loads((run_dir / "files.json").read_bytes()))
-    binary = _binary_sections((run_dir / "diff.patch").read_bytes())
+    files = parse_changed_files(json.loads(_read(run_dir / "files.json")))
+    binary = _binary_sections(_read(run_dir / "diff.patch"))
     return {"schema_version": 1, "settings": settings.record(),
             "patterns": [list(entry) for entry in patterns], "checked_files": len(files),
             "flagged": flag_files(files, binary, settings, patterns)}
@@ -155,9 +162,7 @@ def verify_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFi
     if not path.exists() and not path.is_symlink():
         return ()
     try:
-        if path.is_symlink() or not path.is_file():
-            raise ValueError
-        raw = path.read_bytes()
+        raw = _read(path)
         document = json.loads(raw)
         expected = _document(run_dir, config.findings.artifacts, _recorded_patterns(document))
         if raw != _encoded(expected):

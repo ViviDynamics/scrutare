@@ -173,6 +173,11 @@ def excluded_summary(excluded: tuple[ExcludedFile, ...]) -> str:
     return "\n\n".join(parts)
 
 
+# The artifact check's listing names at most this many files in this many characters.
+CHECKS_LISTED = 50
+CHECKS_CHARACTERS = 15000
+
+
 def checks_summary(verdict: Verdict) -> str:
     """The deterministic artifact check's findings, listed in the body instead of inline.
 
@@ -182,11 +187,20 @@ def checks_summary(verdict: Verdict) -> str:
     blocking = set(verdict.config.blocking_categories)
     noun = "file" if len(verdict.checks) == 1 else "files"
     lines = [f"Artifact check (deterministic, no model): {len(verdict.checks)} {noun} flagged."]
-    for group in verdict.checks:
+    size = 0
+    for listed, group in enumerate(verdict.checks):
         state = "blocking" if blocking & set(group.categories) else "advisory"
-        lines.append(f"- {_escape(group.anchor.file, neutralize_mentions=True)} "
-                     f"({', '.join(group.categories)}, {state}): "
-                     f"{_escape(group.problem, neutralize_mentions=True)}")
+        line = (f"- {_escape(group.anchor.file, neutralize_mentions=True)} "
+                f"({', '.join(group.categories)}, {state}): "
+                f"{_escape(group.problem, neutralize_mentions=True)}")
+        # A pull request's author chooses how many files it commits: the listing keeps
+        # the body far inside GitHub's limit and counts the rest, all kept in verdict.json.
+        if listed == CHECKS_LISTED or size + len(line) > CHECKS_CHARACTERS:
+            lines.append(f"and {len(verdict.checks) - listed} more (every one is in the "
+                         "saved verdict)")
+            break
+        size += len(line)
+        lines.append(line)
     lines.append("If a flagged file is meant to be committed, list its path under "
                  + _escape("findings.artifacts.allow", neutralize_mentions=True)
                  + "; otherwise remove it from the change.")

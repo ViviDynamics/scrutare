@@ -209,7 +209,7 @@ Before the panel, a deterministic check reads the captured file list and patch
 and flags each added, modified, renamed or copied file that is binary (its patch
 says `Binary files ... differ` or holds a `GIT binary patch`) or whose path looks
 like generated output or runtime state: databases and their journals (`*.db`,
-`*.sqlite*`), logs (`*.log`), coverage output (`.coverage`, `coverage.xml`,
+`*.sqlite*`, `*.sqlite3-*`), logs (`*.log`), coverage output (`.coverage`, `coverage.xml`,
 `lcov.info`, `htmlcov/`, `.nyc_output/`), bytecode and tool caches
 (`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`),
 environments and installed dependencies (`.tox/`, `.venv/`, `node_modules/`),
@@ -226,6 +226,9 @@ to comment on, so the review body lists check findings ("Artifact check") instea
 of posting them inline. `verdict.json` lists them first in `findings`, in path
 order, with the usual `blocking` fields; `findings.json` keeps only the model
 findings the strategy produced. The summary's `Findings:` count includes them.
+The body lists at most 50 flagged files in at most 15,000 characters and counts
+the rest, since an author chooses how many files a change commits; every one
+stays in `verdict.json`.
 
 The check is advisory by default, because `consistency` is an advisory category.
 A path rule cannot know intent: fixtures, images and fonts are binary and often

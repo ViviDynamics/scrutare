@@ -68,10 +68,12 @@ def test_flags_binaries_and_runtime_state_but_not_source_or_deletions():
         ("pkg/__pycache__/app.cpython-312.pyc", "added"), (".coverage", "added"),
         ("web/dist/app.js", "added"), ("docs/logo.png", "added"), ("old.sqlite3", "removed"),
         ("cache/.DS_Store", "added"), ("data/store.sqlite-wal", "renamed"),
+        ("data/events.sqlite3-journal", "added"),
     ), frozenset({"events.db", "docs/logo.png"}), ArtifactSettings())
     assert [(entry["file"], entry["binary"], entry["pattern"]) for entry in flagged] == [
         (".coverage", False, ".coverage"),
         ("cache/.DS_Store", False, ".DS_Store"),
+        ("data/events.sqlite3-journal", False, "*.sqlite3-*"),
         ("data/store.sqlite-wal", False, "*.sqlite-*"),
         ("docs/logo.png", True, None),
         ("events.db", True, "*.db"),
@@ -253,3 +255,31 @@ def test_a_review_of_nothing_still_lists_a_flagged_file(tmp_path, monkeypatch):
     verdict = json.loads((result.run_dir / "verdict.json").read_bytes())
     assert [entry["file"] for entry in verdict["findings"]] == ["web/node_modules/pkg/index.js"]
     assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_payload_bounds_a_long_listing_and_counts_the_rest():
+    from scrutare.poster.payload import CHECKS_LISTED
+    flagged = flag_files(files(*((f"web/node_modules/p{index}/index.js", "added")
+                                 for index in range(1000))), frozenset(), ArtifactSettings())
+    verdict = derive_verdict((), VerdictSettings(), checks=check_findings({"flagged": flagged}))
+    payload = build_review_payload(verdict, "", head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id="0" * 32)
+    assert len(payload.body) < 30000
+    assert "Findings: 1000\n" in payload.body
+    assert f"and {1000 - CHECKS_LISTED} more (every one is in the saved verdict)" in payload.body
+
+
+@pytest.mark.parametrize("swap", ["symlink", "fifo"])
+def test_replay_refuses_a_linked_or_special_capture(tmp_path, monkeypatch, swap):
+    import os
+    result, _ = review(tmp_path, monkeypatch)
+    patch = result.run_dir / "diff.patch"
+    patch.unlink()
+    if swap == "symlink":
+        patch.symlink_to("/dev/zero")
+    else:
+        os.mkfifo(patch)
+    from scrutare.config import parse_config as parse
+    from scrutare.engine.artifact_check import ArtifactCheckError, verify_artifact_check
+    with pytest.raises(ArtifactCheckError):
+        verify_artifact_check(result.run_dir, parse(RAW))
