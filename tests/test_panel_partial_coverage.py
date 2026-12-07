@@ -75,7 +75,7 @@ def test_a_partial_panel_merges_only_what_finished_and_replays_both_records(
     group, = result.verdict.findings
     assert group.personas == ("security", "senior-dev")
     saved = json.loads((capture / "verdict.json").read_bytes())
-    assert saved["grouping"] == "concurring_v3"
+    assert saved["grouping"] == "concurring_v4"
     assert saved["incomplete_coverage"]["personas"][0]["persona"] == "devops"
     replayed = replay_run(capture)
     assert replayed.saved_identical is True

@@ -1,5 +1,6 @@
 """Panel reviews merge one claim raised by several personas, conservatively and replayably."""
 
+import hashlib
 import json
 
 import pytest
@@ -14,7 +15,7 @@ from scrutare.findings import (
     dedupe_findings,
     derive_verdict,
 )
-from scrutare.findings.dedupe import MergedFinding, concurs
+from scrutare.findings.dedupe import MergedFinding, concurs, evidence_linked, findings_concur
 from scrutare.poster.payload import build_review_payload
 
 SHA = "a" * 40
@@ -488,3 +489,193 @@ def test_a_hyphen_inside_a_word_is_not_a_sign():
 def test_a_hyphenated_non_keeps_claims_apart_a_few_lines_apart(left, right):
     a, b = finding(10, left, "a"), finding(12, right, "b")
     assert not concurs((a.anchor, a.problem), (b.anchor, b.problem))
+
+
+# Evidence-linked anchors (#174): personas anchor one claim on different lines or files,
+# such as a field-building helper in one file and the guard that skips it in another.
+# Every cited file is the same captured blob, long enough for any range the tests cite.
+BLOB = b"line\n" * 400
+BLOB_SHA = hashlib.sha256(BLOB).hexdigest()
+
+
+def cited(path, start, end, *, side="head", validation="valid"):
+    return Citation(side, "c" * 40, path, start, end, BLOB_SHA, validation)
+
+
+def evidenced(path, line, problem, persona, *citations, side="RIGHT", category="correctness"):
+    return Finding(Anchor(path, line, side), category, problem, "Breaks callers", persona,
+                   EvidenceV2("t", (), "e", "o", "i", tuple(citations)), f"id-{persona}-{line}")
+
+
+HELPER = evidenced(
+    "src/app/fields.py", 42,
+    "Tenant field is never populated because the guard skips the builder for empty payloads",
+    "senior-dev", cited("src/app/fields.py", 40, 48), cited("src/app/serialize.py", 115, 120))
+GUARD = evidenced(
+    "src/app/serialize.py", 118,
+    "Guard skips the tenant field builder for empty payloads so the field is never populated",
+    "security", cited("src/app/serialize.py", 116, 119))
+
+
+def test_one_claim_anchored_in_two_files_merges_when_a_citation_covers_the_other_anchor():
+    assert findings_concur(HELPER, GUARD)
+    group, = dedupe_findings([HELPER, GUARD], grouping="concurring_v4")
+    # The best-evidenced source leads and every source keeps its own wording and anchor.
+    assert group.anchor == HELPER.anchor
+    assert group.personas == ("senior-dev", "security")
+    assert [source.anchor for source in group.sources] == [HELPER.anchor, GUARD.anchor]
+    assert group.grouping == "concurring_v4"
+
+
+def test_overlapping_citations_in_every_shared_file_link_two_anchors():
+    left = evidenced("src/app/fields.py", 42, HELPER.problem, "a",
+                     cited("src/app/serialize.py", 100, 110))
+    right = evidenced("src/app/views.py", 7, GUARD.problem, "b",
+                      cited("src/app/serialize.py", 108, 112))
+    assert evidence_linked(left, right)
+    assert len(dedupe_findings([left, right], grouping="concurring_v4")) == 1
+
+
+def test_a_claim_anchored_beyond_the_line_window_merges_through_its_citation():
+    # Lines 83, 83 and 88 of one function: 88 is past the three-line window, but the
+    # citations tie every pair (complete linkage still needs each pair linked).
+    findings = [
+        evidenced("worker.py", 83, "Race between the existence check and the write lets two "
+                  "workers create the same lock file", "senior-dev", cited("worker.py", 78, 92)),
+        evidenced("worker.py", 83, "Race between the existence check and the write lets two "
+                  "workers create the same lock file", "junior-dev", cited("worker.py", 81, 86)),
+        evidenced("worker.py", 88, "Two workers can create the same lock file because the "
+                  "existence check and write race", "devops", cited("worker.py", 85, 89)),
+    ]
+    assert len(dedupe_findings(findings, grouping="concurring_v3")) == 2
+    group, = dedupe_findings(findings, grouping="concurring_v4")
+    assert group.personas == ("senior-dev", "junior-dev", "devops")
+
+
+def test_a_paraphrase_a_line_apart_merges_when_evidence_links_it():
+    # A loop's closing brace and the ``if`` one line below: containment refuses the
+    # paraphrase, the shared citation lets the identical-anchor rule decide.
+    brace = evidenced("app.py", 218, PARAPHRASE[0], "a", cited("app.py", 210, 222))
+    below = evidenced("app.py", 219, PARAPHRASE[1], "b", cited("app.py", 219, 219))
+    assert len(dedupe_findings([brace, below], grouping="concurring_v3")) == 2
+    assert len(dedupe_findings([brace, below], grouping="concurring_v4")) == 1
+
+
+@pytest.mark.parametrize("left,right", [
+    # Distinct claims that merely cite the same file, in different places.
+    (evidenced("app.py", 10, "Missing null check on the user lookup result", "a",
+               cited("app.py", 8, 12)),
+     evidenced("app.py", 200, "Query is built by string concatenation from the user name", "b",
+               cited("app.py", 198, 202))),
+    # The same wording in two functions is two defects: their citations do not meet.
+    (evidenced("app.py", 10, "Missing null check on the user lookup result", "a",
+               cited("app.py", 8, 12)),
+     evidenced("app.py", 200, "Missing null check on the user lookup result", "b",
+               cited("app.py", 198, 202))),
+    # Linked by overlapping citations, but different claims about the same loop.
+    (evidenced("app.py", 20, "Retry loop never sleeps between attempts", "a",
+               cited("app.py", 18, 35)),
+     evidenced("app.py", 30, "Retry loop swallows the final exception after the last attempt",
+               "b", cited("app.py", 18, 35))),
+    # Linked, but one claim is the opposite of the other.
+    (evidenced("db.py", 40, "Lock is released before the buffered database write completes",
+               "a", cited("db.py", 38, 60)),
+     evidenced("db.py", 55, "Lock is released after the buffered database write completes",
+               "b", cited("db.py", 50, 58))),
+    # Linked, but one swapped word among six content words (0.71).
+    (evidenced("app.py", 10, "Missing null check on the user lookup result", "a",
+               cited("app.py", 5, 30)),
+     evidenced("app.py", 25, "Missing null check on the order lookup result", "b",
+               cited("app.py", 24, 26))),
+    # A citation of a whole file links nothing.
+    (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 1, 400)),
+     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+    # A citation the mechanical check refuted links nothing.
+    (evidenced("app.py", 10, PARAPHRASE[0], "a",
+               Citation("head", "c" * 40, "app.py", 195, 205, "d" * 64, "unsupported",
+                        "content_hash_mismatch")),
+     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+    # A citation of the base side does not cover a head anchor on the same line number.
+    (evidenced("app.py", 10, PARAPHRASE[0], "a", cited("app.py", 195, 205, side="base")),
+     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 199, 201))),
+    # Anchors on different sides never link.
+    (evidenced("app.py", 200, PARAPHRASE[0], "a", cited("app.py", 195, 205, side="base"),
+               side="LEFT"),
+     evidenced("app.py", 200, PARAPHRASE[1], "b", cited("app.py", 195, 205, side="base"))),
+    # Citations in two shared files must overlap in both.
+    (evidenced("a.py", 1, PARAPHRASE[0], "a", cited("b.py", 10, 20), cited("c.py", 1, 5)),
+     evidenced("d.py", 1, PARAPHRASE[1], "b", cited("b.py", 15, 25), cited("c.py", 30, 35))),
+])
+def test_evidence_alone_never_merges_different_or_unlinked_claims(left, right):
+    assert not findings_concur(left, right)
+    assert len(dedupe_findings([left, right], grouping="concurring_v4")) == 2
+
+
+def test_findings_without_v2_evidence_group_as_under_v3():
+    left = finding(10, PARAPHRASE[0], "a")
+    right = finding(200, PARAPHRASE[0], "b")
+    assert len(dedupe_findings([left, right], grouping="concurring_v4")) == 2
+
+
+def test_a_v4_group_rejects_an_unlinked_source_or_a_missing_lead():
+    stray = evidenced("other.py", 900, GUARD.problem, "devops", cited("other.py", 899, 901))
+    with pytest.raises(FindingError, match="claim"):
+        MergedFinding(HELPER.anchor, HELPER.problem, (HELPER, stray), "concurring_v4")
+    with pytest.raises(FindingError, match="claim"):
+        MergedFinding(Anchor("src/app/fields.py", 1), HELPER.problem, (HELPER, GUARD),
+                      "concurring_v4")
+    with pytest.raises(FindingError, match="claim"):
+        MergedFinding(HELPER.anchor, HELPER.problem, (HELPER, GUARD), "concurring_v3")
+
+
+def test_regrouping_a_v4_result_reproduces_it():
+    other = evidenced("app.py", 10, "Retry loop never sleeps between attempts", "devops",
+                      cited("app.py", 8, 12))
+    groups = dedupe_findings([GUARD, other, HELPER], grouping="concurring_v4")
+    assert len(groups) == 2
+    flattened = [source for group in groups for source in group.sources]
+    assert dedupe_findings(flattened, grouping="concurring_v4") == groups
+
+
+FIELDS_DIFF = ("diff --" "git a/src/app/fields.py b/src/app/fields.py\n--- a/src/app/fields.py\n"
+               "+++ b/src/app/fields.py\n@@ -0,0 +42,1 @@\n+field = build()\n")
+
+
+def test_a_cross_file_source_shows_its_file_in_the_comment():
+    groups = dedupe_findings([HELPER, GUARD], grouping="concurring_v4")
+    verdict = derive_verdict(groups, VerdictSettings(), evidence_version=2,
+                             grouping="concurring_v4")
+    payload = build_review_payload(verdict, FIELDS_DIFF, head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id=RUN_ID)
+    assert "Findings: 1\n" in payload.body
+    body, = (comment.body for comment in payload.comments)
+    assert "Raised by:\n\n> senior\\-dev, security" in body
+    assert "Source file:\n\n> src/app/serialize\\.py\n\nSource line: 118 (RIGHT)" in body
+    assert f"Source problem:\n\n> {GUARD.problem}" in body
+
+
+def test_replay_reproduces_a_cross_file_v4_verdict(tmp_path):
+    from scrutare.config import parse_config
+    from scrutare.replay import replay_run
+
+    config = parse_config("models: {default: {model: m}}\ncontext: {enabled: true}\n"
+                          "findings: {evidence: v2}\n")
+    groups = dedupe_findings([HELPER, GUARD], grouping="concurring_v4")
+    original = derive_verdict(groups, config.verdict, evidence_version=2,
+                              grouping="concurring_v4")
+    assert json.loads(original.to_bytes())["grouping"] == "concurring_v4"
+    (tmp_path / "findings.json").write_text(json.dumps([g.to_dict() for g in groups]))
+    (tmp_path / "config.json").write_text(json.dumps(config.to_dict()))
+    (tmp_path / "verdict.json").write_bytes(original.to_bytes())
+    # Replay checks every citation against the captured repository context again.
+    inputs = tmp_path / "review-inputs"
+    inputs.mkdir()
+    (inputs / "blob.txt").write_bytes(BLOB)
+    (inputs / "repository-context.json").write_text(json.dumps({
+        "schema_version": 1, "revisions": {"head": {"sha": "c" * 40}},
+        "entries": [{"side": "head", "path": path, "status": "captured", "revision": "c" * 40,
+                     "artifact": "blob.txt", "sha256": BLOB_SHA}
+                    for path in ("src/app/fields.py", "src/app/serialize.py")]}))
+    result = replay_run(tmp_path)
+    assert result.saved_identical is True
+    assert result.verdict.to_bytes() == original.to_bytes()

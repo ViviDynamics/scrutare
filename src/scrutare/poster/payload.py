@@ -188,6 +188,11 @@ def _evidence_fields(finding: MergedFinding, *, escalated: bool,
             fields.append(_field("Source problem", source.problem, neutralize_mentions=True))
         if concurring and source.anchor != finding.anchor:
             # A concurring source raised a few lines away keeps its own location visible.
+            # Only an evidence-linked group can span files, so earlier groupings render the
+            # bytes they always did.
+            if source.anchor.file != finding.anchor.file:
+                fields.append(_field("Source file", source.anchor.file,
+                                     neutralize_mentions=True))
             fields.append(f"Source line: {source.anchor.line} ({source.anchor.side})")
         fields.extend((
             _field("Persona", source.persona, neutralize_mentions=escalated),

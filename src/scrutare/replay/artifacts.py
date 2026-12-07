@@ -249,8 +249,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
     if "grouping" in document:
         fields += ("grouping",)
         if document["grouping"] not in GROUPINGS[1:]:
-            raise ReplayError("verdict.grouping: expected concurring, concurring_v2 or "
-                              "concurring_v3 when recorded")
+            raise ReplayError("verdict.grouping: expected a concurring rule when recorded")
     if "incomplete_coverage" in document:
         fields += ("incomplete_coverage",)
     _mapping(document, "verdict", fields)

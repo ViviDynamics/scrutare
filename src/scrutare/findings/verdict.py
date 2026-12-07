@@ -123,8 +123,7 @@ class Verdict:
 
     def __post_init__(self) -> None:
         if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
-            raise FindingError(
-                "grouping: expected exact, concurring, concurring_v2 or concurring_v3")
+            raise FindingError("grouping: expected exact or a concurring rule")
         if (not isinstance(self.missing, tuple)
                 or any(not isinstance(entry, MissingPersona) for entry in self.missing)
                 or len({entry.persona for entry in self.missing}) != len(self.missing)):
