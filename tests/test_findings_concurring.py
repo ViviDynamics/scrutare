@@ -200,3 +200,119 @@ def test_replay_reproduces_a_concurring_verdict(tmp_path):
     result = replay_run(tmp_path)
     assert result.saved_identical is True
     assert result.verdict.to_bytes() == original.to_bytes()
+
+
+# Identical anchors (#174): two personas describing the same code paraphrase each other.
+PARAPHRASE = ("Reject null operator defaults when the captured strategy is absent",
+              "Reject null operator-default metadata when strategy is absent")
+
+
+def test_a_paraphrase_on_an_identical_anchor_merges():
+    left = finding(219, PARAPHRASE[0], "security")
+    right = finding(219, PARAPHRASE[1], "senior-dev")
+    # Neither problem's words contain the other's, so the containment rule alone keeps them
+    # apart; the identical anchor lets Jaccard similarity alone merge them.
+    assert concurs((left.anchor, left.problem), (right.anchor, right.problem))
+    groups = dedupe_findings([left, right], grouping="concurring_v2")
+    assert len(groups) == 1
+    assert groups[0].personas == ("security", "senior-dev")
+    assert groups[0].grouping == "concurring_v2"
+
+
+def test_a_paraphrase_a_line_apart_still_needs_containment():
+    groups = dedupe_findings([finding(219, PARAPHRASE[0], "a"), finding(218, PARAPHRASE[1], "b")],
+                             grouping="concurring_v2")
+    assert len(groups) == 2
+
+
+def test_the_recorded_concurring_rule_keeps_its_original_behavior():
+    # Replay of a verdict recorded as ``concurring`` must regroup exactly as it was grouped.
+    left, right = finding(219, PARAPHRASE[0], "a"), finding(219, PARAPHRASE[1], "b")
+    assert not concurs((left.anchor, left.problem), (right.anchor, right.problem),
+                       paraphrases=False)
+    assert len(dedupe_findings([left, right], grouping="concurring")) == 2
+    with pytest.raises(FindingError, match="claim"):
+        MergedFinding(left.anchor, left.problem, (left, right), "concurring")
+    assert MergedFinding(left.anchor, left.problem, (left, right), "concurring_v2")
+
+
+@pytest.mark.parametrize("left,right", [
+    # One swapped word among six content words stays below the threshold (0.71).
+    ("Missing null check on the user lookup result",
+     "Missing null check on the order lookup result"),
+    ("Session cookie is set without the Secure flag",
+     "Session cookie is set without the HttpOnly flag"),
+    ("Lock is released before the write is flushed to disk",
+     "Lock released before the write reaches disk"),
+    ("Worker memory limit is too low", "Worker memory limit is too high"),
+    # A negation on one side only is a different claim, however similar the rest.
+    ("Request handler never closes the database connection after an error",
+     "Request handler always closes the database connection after an error"),
+    ("Timeout is too short for large uploads", "Timeout is not configurable for large uploads"),
+    # "unless" is checked before stemming would turn it into "unles".
+    ("Cache returns stale user permissions unless the authorization token expires",
+     "Cache returns stale user permissions after the authorization token expires"),
+    ("Lock is released unless the buffered database write fails",
+     "Lock is released after the buffered database write fails"),
+    # Containment does not bypass it: the longer claim only adds a qualifying "unless".
+    ("Cache returns stale user permissions after the authorization token expires",
+     "Cache returns stale user permissions after the authorization token expires unless "
+     "refreshed"),
+    # A contraction is a negation too.
+    ("Request handler does check tenant ownership before returning cached records",
+     "Request handler doesn't check tenant ownership before returning cached records"),
+    ("Retry loop can back off between attempts for every request",
+     "Retry loop can\u2019t back off between attempts for every request"),
+    # Different defects at the same spot.
+    ("SQL injection through the unescaped name parameter",
+     "Unescaped name breaks the HTML rendering"),
+    ("Pagination loop skips the final page of results",
+     "Pagination loop drops the last page of results"),
+])
+def test_different_claims_on_an_identical_anchor_stay_apart(left, right):
+    groups = dedupe_findings([finding(10, left, "a"), finding(10, right, "b")],
+                             grouping="concurring_v2")
+    assert len(groups) == 2
+
+
+@pytest.mark.parametrize("left,right", [
+    PARAPHRASE,
+    ("Default branch protection is read from the wrong config key",
+     "Branch protection default is read from a stale config key"),
+    ("Exception from the webhook handler is swallowed silently",
+     "Webhook handler silently swallows the exception it raises"),
+    # The documented trade-off: one swapped word among seven content words merges too.
+    # Both wordings still appear in the posted comment as source problems.
+    ("Retry count is never reset after a successful request",
+     "Retry delay is never reset after a successful request"),
+])
+def test_paraphrases_on_an_identical_anchor_merge(left, right):
+    groups = dedupe_findings([finding(10, left, "a"), finding(10, right, "b")],
+                             grouping="concurring_v2")
+    assert len(groups) == 1
+
+
+def test_hyphenated_words_split_into_their_parts():
+    a = finding(10, "Reject operator-default metadata", "a")
+    b = finding(10, "Reject operator default metadata", "b")
+    assert concurs((a.anchor, a.problem), (b.anchor, b.problem))
+
+
+@pytest.mark.parametrize("grouping,count", [("concurring_v2", 1), ("concurring", 2)])
+def test_replay_regroups_by_the_recorded_rule(tmp_path, grouping, count):
+    from scrutare.replay import replay_run
+
+    groups = dedupe_findings([finding(219, PARAPHRASE[0], "security"),
+                              finding(219, PARAPHRASE[1], "senior-dev")], grouping=grouping)
+    assert len(groups) == count
+    original = derive_verdict(groups, VerdictSettings(), grouping=grouping)
+    assert json.loads(original.to_bytes())["grouping"] == grouping
+    (tmp_path / "findings.json").write_text(json.dumps([g.to_dict() for g in groups]))
+    (tmp_path / "config.json").write_text(json.dumps({
+        "strategy": "panel", "rounds": {"max": 3}, "verdict": {
+            "blocking_categories": list(VerdictSettings().blocking_categories),
+            "advisory_categories": list(VerdictSettings().advisory_categories)}}))
+    (tmp_path / "verdict.json").write_bytes(original.to_bytes())
+    result = replay_run(tmp_path)
+    assert result.saved_identical is True
+    assert result.verdict.to_bytes() == original.to_bytes()

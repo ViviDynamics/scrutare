@@ -248,8 +248,9 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         fields += ("degraded",)
     if "grouping" in document:
         fields += ("grouping",)
-        if document["grouping"] != "concurring":
-            raise ReplayError("verdict.grouping: expected concurring when recorded")
+        if document["grouping"] not in ("concurring", "concurring_v2"):
+            raise ReplayError(
+                "verdict.grouping: expected concurring or concurring_v2 when recorded")
     if "incomplete_coverage" in document:
         fields += ("incomplete_coverage",)
     _mapping(document, "verdict", fields)
@@ -279,7 +280,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         if document["schema_version"] != evidence_version:
             raise ReplayError("verdict: evidence version disagrees with schema")
         parse_findings(groups, evidence_version=evidence_version,
-                       grouping="concurring" if "grouping" in document else "exact")
+                       grouping=cast(Grouping, document.get("grouping", "exact")))
     except ReplayError as error:
         raise ReplayError(f"verdict.{error}") from None
     exhaustion = _exhaustion(document["exhaustion"]) if "exhaustion" in document else None

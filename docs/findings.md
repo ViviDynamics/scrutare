@@ -79,19 +79,40 @@ input order, including equal duplicates.
 
 ### Concurring grouping (panel)
 
-`dedupe_findings(findings, grouping="concurring")` also merges one claim that
+`dedupe_findings(findings, grouping="concurring_v2")` also merges one claim that
 independent personas raised in their own words. The panel strategy uses it; debate,
 iterative and the focused discussion keep exact grouping. Two findings concur when
 they share file and side, sit at most `CONCURRING_LINE_WINDOW` (3) lines apart, one
 problem's words contain the other's, the added words include no negation (`not`,
 `no`, `never`, `without`, `missing` and similar), and the Jaccard similarity reaches
 `CONCURRING_SIMILARITY` (0.6). Words are lowercased, common stopwords dropped, and a
-few plural or tense endings trimmed. Equal anchors with equal normalized problems
-always concur. The rule is deliberately strict: a missed merge costs one extra
+few plural or tense endings trimmed; a hyphenated word counts as its parts, so
+"operator-default" reads as "operator default". Equal anchors with equal normalized
+problems always concur. The rule is deliberately strict: a missed merge costs one extra
 comment, a wrong merge would hide a defect. Containment means one swapped word keeps
 two claims apart however much else they share: "null check on the user lookup" and
 "null check on the order lookup", "limit too low" and "limit too high", or
 "liveness probe" and "readiness probe" stay separate findings.
+
+On an identical anchor (same file, side and line) containment is not required:
+two personas describing the same code paraphrase each other, so a Jaccard
+similarity of at least `PARAPHRASE_SIMILARITY` (0.75) merges on its own, provided
+neither problem has a negation the other lacks. Under `concurring_v2` negations are
+read before endings are trimmed (so `unless` counts) and a contraction such as
+`doesn't` reads as `not`, on this path and the containment path alike. "Reject null operator defaults when
+the captured strategy is absent" and "Reject null operator-default metadata when
+strategy is absent" on the same line merge. The threshold is where one swapped word
+among seven content words lands, so one swapped word among six (0.71) still keeps
+"null check on the user lookup result" and "... order lookup result" apart on the
+same line. The trade-off: a longer claim that differs in one word, such as "retry
+count is never reset after a successful request" against "retry delay ...", does
+merge on an identical anchor. The posted comment still shows each source's own
+wording, so neither claim is hidden. Anchors a few lines apart keep the containment
+rule.
+
+`grouping="concurring"` is the earlier rule without the identical-anchor path. It
+stays so that replay of a verdict recorded with it regroups exactly as it was
+grouped.
 
 Grouping uses complete linkage: a finding joins the first group whose every member
 it concurs with, so a chain of small steps cannot merge two different claims. The
@@ -100,12 +121,12 @@ the group's anchor and problem. Sources stay in input order. Every source is sti
 every concurring persona and any blocking source still blocks. Grouping the
 flattened sources again reproduces the groups exactly, which is what lets replay
 recompute them. Pass the same rule to the verdict, so it records
-`"grouping": "concurring"` (absent for exact grouping, so earlier verdicts keep
+`"grouping": "concurring_v2"` (absent for exact grouping, so earlier verdicts keep
 their bytes) and replay regroups the same way:
 
 ```python
-groups = dedupe_findings(result.accepted, grouping="concurring")
-verdict = derive_verdict(groups, config.verdict, grouping="concurring")
+groups = dedupe_findings(result.accepted, grouping="concurring_v2")
+verdict = derive_verdict(groups, config.verdict, grouping="concurring_v2")
 ```
 
 The posted comment adds a `Raised by` line when more than one persona concurs and
@@ -114,8 +135,8 @@ counts the group once.
 
 `MergedFinding(anchor, problem, sources, grouping="exact")` is frozen and validates
 a nonempty tuple of findings with matching anchors and normalized problems; with
-`grouping="concurring"` each source must instead concur with the group's anchor and
-problem. Replay parses recorded groups with the grouping their verdict records, so
+`grouping="concurring"` or `"concurring_v2"` each source must instead concur with the
+group's anchor and problem under that rule. Replay parses recorded groups with the grouping their verdict records, so
 an exact artifact keeps the strict check. Its `categories`
 tuple includes every source category in `CATEGORIES` order; `personas` and
 `reasons` contain unique exact values in first-seen order. An advisory duplicate

@@ -5,7 +5,7 @@ import os
 import re
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scrutare.config import (
     CATEGORIES,
@@ -1578,8 +1578,9 @@ def _captured_grouping(run_dir: Path) -> Grouping:
                                    artifact="verdict.json")
     except ReplayError:
         return "exact"
-    if isinstance(document, dict) and document.get("grouping") == "concurring":
-        return "concurring"
+    if isinstance(document, dict) and document.get("grouping") in ("concurring",
+                                                                   "concurring_v2"):
+        return cast(Grouping, document["grouping"])
     return "exact"
 
 
