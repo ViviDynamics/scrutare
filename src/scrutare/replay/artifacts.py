@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from scrutare.config import CATEGORIES, Category, ConfigError, Strategy, VerdictSettings
-from scrutare.findings.dedupe import Grouping, MergedFinding
+from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import Anchor, FindingError, Side, parse_finding
-from scrutare.findings.verdict import Degradation, Exhaustion, MissingPersona
+from scrutare.findings.verdict import CHECK_PERSONA, Degradation, Exhaustion, MissingPersona
 from scrutare.replay.models import AuditIssue, CapturedPolicy, ReplayError, SavedVerdict
 
 _GROUP_FIELDS = ("file", "line", "side", "problem", "categories", "personas", "reasons", "sources")
@@ -248,9 +248,9 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         fields += ("degraded",)
     if "grouping" in document:
         fields += ("grouping",)
-        if document["grouping"] not in ("concurring", "concurring_v2"):
-            raise ReplayError(
-                "verdict.grouping: expected concurring or concurring_v2 when recorded")
+        if document["grouping"] not in GROUPINGS[1:]:
+            raise ReplayError("verdict.grouping: expected concurring, concurring_v2 or "
+                              "concurring_v3 when recorded")
     if "incomplete_coverage" in document:
         fields += ("incomplete_coverage",)
     _mapping(document, "verdict", fields)
@@ -268,19 +268,25 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
     config = _mapping(document["config"], "verdict.config",
                       ("blocking_categories", "advisory_categories"))
     _settings(config, "verdict.config")
-    groups = []
+    groups: list[dict[str, object]] = []
+    checks: list[dict[str, object]] = []
     for index, item in enumerate(_array(document["findings"], "verdict.findings")):
         path = f"verdict.findings[{index}]"
         group = _mapping(item, path, _GROUP_FIELDS + ("blocking", "blocking_categories"))
         if type(group["blocking"]) is not bool:
             raise ReplayError(f"{path}.blocking: expected a boolean")
         _strings(group["blocking_categories"], f"{path}.blocking_categories", categories=True)
-        groups.append({key: group[key] for key in _GROUP_FIELDS})
+        # The artifact check's findings lead the list and carry no evidence contract.
+        is_check = group["personas"] == [CHECK_PERSONA]
+        if is_check and groups:
+            raise ReplayError(f"{path}: check findings precede model findings")
+        (checks if is_check else groups).append({key: group[key] for key in _GROUP_FIELDS})
     try:
         if document["schema_version"] != evidence_version:
             raise ReplayError("verdict: evidence version disagrees with schema")
         parse_findings(groups, evidence_version=evidence_version,
                        grouping=cast(Grouping, document.get("grouping", "exact")))
+        parse_findings(checks)
     except ReplayError as error:
         raise ReplayError(f"verdict.{error}") from None
     exhaustion = _exhaustion(document["exhaustion"]) if "exhaustion" in document else None
@@ -316,7 +322,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         or document["rule"] == "rounds_exhausted_without_convergence"
     ):
         raise ReplayError("verdict.exhaustion: explicit recorded exhaustion is required")
-    if none_finished and (document["findings"] or any(
+    if none_finished and (groups or any(
             entry.kept_findings for entry in missing)):
         raise ReplayError("verdict.incomplete_coverage: none finished, yet findings remain")
     return SavedVerdict(data, document, exhaustion, degradation, missing, none_finished)

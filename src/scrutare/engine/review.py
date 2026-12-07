@@ -12,6 +12,7 @@ from typing import Any
 
 from scrutare import __version__
 from scrutare.config import ReviewConfig
+from scrutare.engine.artifact_check import ArtifactCheckError, record_artifact_check
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef
 from scrutare.engine.ingestion import ingest_pr
 from scrutare.engine.nare_session import SessionRuntimeError
@@ -179,6 +180,32 @@ def _noop(run_dir: Path) -> dict[str, Any] | None:
     return record
 
 
+def _delivered(run_dir: Path, verdict: Verdict) -> bool:
+    """Whether an earlier local run posted, or may have posted, this verdict for this head.
+
+    Only Scrutare's own posting journals count, never review text on the pull request,
+    which anyone able to review can write.
+    """
+    from hashlib import sha256
+    metadata = json.loads((run_dir / "metadata.json").read_bytes())
+    digest = sha256(verdict.to_bytes()).hexdigest()
+    for sibling in sorted(run_dir.parent.iterdir()):
+        path = sibling / "posting.json"
+        if sibling == run_dir or sibling.is_symlink() or path.is_symlink():
+            continue
+        try:
+            journal = json.loads(path.read_bytes())
+            if (journal["pr_number"] == metadata["pr_number"]
+                    and journal["repository"].lower() == metadata["repository"].lower()
+                    and journal["status"] not in ("prepared", "rejected")
+                    and journal["head_sha"] == metadata["head_sha"]
+                    and journal["verdict_sha256"] == digest):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
 def _covers_some(panel: PanelResult) -> bool:
     """A verdict that names the personas that did not finish, covering the rest.
 
@@ -191,7 +218,8 @@ def _covers_some(panel: PanelResult) -> bool:
 
 def _safe_error(error: Exception) -> str:
     if isinstance(error, (ReviewRunError, GitHubError, ReviewInputError, SessionRuntimeError,
-                          SessionArtifactError, ProvenanceError, StrategyNotImplementedError)):
+                          SessionArtifactError, ProvenanceError, StrategyNotImplementedError,
+                          ArtifactCheckError)):
         return str(error)
     if isinstance(error, OSError):
         return "filesystem operation failed; check run directory access and free disk space."
@@ -234,9 +262,14 @@ async def review_pr(
             # Nothing to review: no session, no tokens, and a COMMENT that says so. A
             # replies-only run (a reply, or a head already reviewed) posts it no second time.
             verdict = derive_verdict((), config.verdict, evidence_version=2 if (
-                config.findings.evidence == "v2") else 1)
-            posted = None if replies_only else post_review(run_dir, verdict,
-                                                           client=review_client)
+                config.findings.evidence == "v2") else 1,
+                checks=record_artifact_check(run_dir, config))
+            # A replies-only run posts no second comment for a head already reviewed, but
+            # a blocking artifact verdict no earlier run delivered for this head is posted.
+            posted = None if replies_only and (
+                verdict.verdict != "changes_requested"
+                or _delivered(run_dir, verdict)) else post_review(
+                    run_dir, verdict, client=review_client)
             confirmed = posted is not None
             delivered = (post_replies(run_dir, config, client=review_client)
                          if config.replies.enabled else None)

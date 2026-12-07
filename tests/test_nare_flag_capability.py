@@ -133,6 +133,24 @@ def test_contract_3_pins_compaction_only_where_advertised():
     assert "--compaction-trigger" not in argv and "--compaction-target" not in argv
 
 
+WRAPUP = {"--budget-wrapup": {"takes_value": True, "choices": None},
+          "--budget-cache-read-weight": {"takes_value": True, "choices": None}}
+
+
+def test_the_final_answer_turn_is_sent_explicitly_where_advertised():
+    rail = ModelRail("openai", None, "m")
+    # nare 2026.12.1: the configured share, or off; never left to nare's own default.
+    found = capability(extra=WRAPUP, version="2026.12.1", contract=4)
+    for share, value in ((0.85, "0.85"), (0.5, "0.5"), (1.0, "1.0"), (None, "off")):
+        argv = module()._rail_argv(rail, found, wrapup=share)
+        assert argv.count("--budget-wrapup") == 1
+        assert argv[argv.index("--budget-wrapup") + 1] == value
+        # The cache-read weight stays at nare's default: every token counts in full.
+        assert "--budget-cache-read-weight" not in argv
+    # A runtime without the option has no final turn and is sent nothing.
+    assert "--budget-wrapup" not in module()._rail_argv(rail, capability(), wrapup=0.85)
+
+
 # Options nare 2026.11.100 lists that no session is sent.
 CAPACITY_FLAGS = {
     **{name: {"takes_value": False, "choices": None}

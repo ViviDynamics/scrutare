@@ -48,9 +48,22 @@ including duplicates. Sources decide classification; redundant categories,
 personas and reasons are checked and reported if inconsistent. Replay preserves
 group order, source order, original text and anchors instead of deduplicating
 the stored groups again. Where replay regroups evidence-v2 sources, it uses the
-grouping the saved verdict records (`"grouping": "concurring_v2"` for current panel
-reviews, `"concurring"` for panel reviews recorded before the identical-anchor
+grouping the saved verdict records (`"grouping": "concurring_v3"` for current panel
+reviews, `"concurring_v2"` for panel reviews recorded before the opposite-claim
+guard, `"concurring"` for panel reviews recorded before the identical-anchor
 paraphrase rule, otherwise exact), never the current default.
+
+When the run holds `artifact-check.json`, replay recomputes the
+[artifact check](findings.md#artifact-check) from the captured `files.json`,
+`diff.patch` and configuration with the patterns the record names, and adds its
+findings (attributed to `check:artifacts`) ahead of the model findings, as the
+saved verdict lists them. A record that disagrees with that recomputation is the
+incomplete issue `artifact_check_disagrees`; a captured configuration that
+cannot be parsed to recompute it is the incomplete issue
+`artifact_check_unverifiable`. Check findings carry no evidence
+contract, so they never enter `findings.json` and evidence v2 validation skips
+them. A run without the record (the check was off, or the run predates it)
+replays with no check findings.
 
 The captured policy must partition all six categories without overlap,
 duplicates or omissions. Replay uses that policy rather than current defaults,
@@ -310,6 +323,17 @@ can coexist with identical confirmed posted verdict bytes and exit 0. An invalid
 request pair or cross-stage link invalidates posted provenance. These statuses
 describe stored evidence, not current GitHub state. See the
 [escalation guide](escalation.md#artifacts-and-restart).
+
+## Final answer turn evidence
+
+Every session recorded with nare 2026.12.1 or later must show `--budget-wrapup`
+once in its `invocation.json`, with the value its kind is owed under the captured
+configuration ([final answer turn](config.md#final-answer-turn-before-the-budget));
+a session recorded with an earlier nare must show none. A bundle that an earlier
+Scrutare recorded with `--nare-executable` pointing at nare 2026.12.1 or later sent
+no option, so its sessions ran on nare's own default of 0.85, and replay reports
+`budget_wrapup_unrecorded` for them: the configuration it saved does not describe
+the turn those sessions were offered.
 
 ## Recorded exhaustion and the trust boundary
 

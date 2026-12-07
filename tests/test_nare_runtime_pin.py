@@ -7,8 +7,17 @@ import yaml
 from nare_pin import COMMIT, PIN_FILE, RELEASE, read_pin
 
 ROOT = Path(__file__).parents[1]
+
+
+def names_release(text):
+    """Whether text names the pinned release as a version, not inside a longer one.
+
+    Scrutare's own CalVer releases share the prefix: 2026.12.19 is not nare 2026.12.1.
+    """
+    return re.search(rf"(?<![0-9.]){re.escape(RELEASE)}(?![0-9])", text) is not None
+
 # The pin before the current one. scripts/bump-nare.py moves it on every bump.
-PREVIOUS = ("2026.11.109", "989636b56ce62375bd67401ab09c970f40c49b5f")
+PREVIOUS = ("2026.11.135", "7518d62a082cab62b84b8278faf7915a188c0845")
 INSTALL = (
     '. ./nare.pin\n'
     'nare_checkout="$RUNNER_TEMP/scrutare-nare-$NARE_RELEASE"\n'
@@ -43,13 +52,14 @@ def test_release_workflow_installs_the_same_release():
         [install] = install_steps("release.yml", job)
         assert INSTALL in install
     text = (ROOT / ".github/workflows/release.yml").read_text()
-    assert not any(value in text for value in (RELEASE, COMMIT, *PREVIOUS))
+    assert not names_release(text)
+    assert not any(value in text for value in (COMMIT, *PREVIOUS))
 
 
 def test_workflows_name_no_release_literally():
     for workflow in (ROOT / ".github/workflows").glob("*.yml"):
         text = workflow.read_text()
-        assert RELEASE not in text and COMMIT not in text, workflow.name
+        assert not names_release(text) and COMMIT not in text, workflow.name
 
 
 def test_action_image_installs_the_same_release():
@@ -58,12 +68,12 @@ def test_action_image_installs_the_same_release():
     assert 'git clone --depth 1 --branch "$NARE_RELEASE" ' in text
     assert 'test "$(git -C /tmp/nare rev-parse HEAD)" = "$NARE_COMMIT"' in text
     assert 'test "$(/opt/nare/bin/nare --version)" = "$NARE_RELEASE"' in text
-    assert RELEASE not in text and COMMIT not in text
+    assert not names_release(text) and COMMIT not in text
     assert "!nare.pin" in (ROOT / ".dockerignore").read_text().splitlines()
     smoke = (ROOT / "scripts/smoke-container.sh").read_text()
     assert '. "$(dirname "$0")/../nare.pin"' in smoke
     assert '"$image" - "$expected" "$NARE_RELEASE" <<' in smoke
-    assert "assert version == sys.argv[2]" in smoke and RELEASE not in smoke
+    assert "assert version == sys.argv[2]" in smoke and not names_release(smoke)
 
 
 # Tests that run the installed console and check the version it reports. Fixtures that
@@ -78,7 +88,7 @@ def test_installed_tests_read_the_expected_release_from_the_pin():
                     for path in (ROOT / "tests").glob(pattern)})
     assert len(paths) > len(INSTALLED_TESTS)
     for path in paths:
-        assert RELEASE not in path.read_text(), path.name
+        assert not names_release(path.read_text()), path.name
 
 
 def test_documented_installation_verifies_selected_release_commit():

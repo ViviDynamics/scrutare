@@ -6,10 +6,9 @@ import subprocess
 
 import pytest
 from nare_pin import RELEASE as NARE_RELEASE
-from test_fanout import configure
 from test_installed_request_retries import FINAL, READ, http_review
 from test_installed_structured_output import MALFORMED
-from test_nare_cli_integration import FINDING, load, offline_runtime
+from test_nare_cli_integration import FINDING, configure, load, offline_runtime
 from test_nare_cli_integration import installed as installed
 from test_review_inputs import capture as capture
 

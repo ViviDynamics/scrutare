@@ -56,7 +56,7 @@ def test_installed_routing_preserves_context_and_all_source_observations(
     conf = parse_config(json.dumps({'strategy': strategy, 'personas': ['junior-dev'],
         'models': {'default': {'provider': 'openai', 'model': 'offline-model',
                               'base_url': 'https://offline.invalid/v1'}},
-        'budgets': {'per_persona_tokens': 400, 'review_max_tokens': 1200},
+        'budgets': {'per_persona_tokens': 400, 'review_max_tokens': 1200, 'wrapup': False},
         'context': {'enabled': True, 'related_paths': ['caller.py']},
         'routing': {'enabled': True, 'mode': 'manual', 'force': ['performance-concurrency'],
                     'groups': [{'name': 'caller-contract', 'implementation': ['app.py'],
