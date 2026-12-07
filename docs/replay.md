@@ -53,6 +53,18 @@ reviews, `"concurring_v2"` for panel reviews recorded before the opposite-claim
 guard, `"concurring"` for panel reviews recorded before the identical-anchor
 paraphrase rule, otherwise exact), never the current default.
 
+When the run holds `artifact-check.json`, replay recomputes the
+[artifact check](findings.md#artifact-check) from the captured `files.json`,
+`diff.patch` and configuration with the patterns the record names, and adds its
+findings (attributed to `check:artifacts`) ahead of the model findings, as the
+saved verdict lists them. A record that disagrees with that recomputation is the
+incomplete issue `artifact_check_disagrees`; a captured configuration that
+cannot be parsed to recompute it is the incomplete issue
+`artifact_check_unverifiable`. Check findings carry no evidence
+contract, so they never enter `findings.json` and evidence v2 validation skips
+them. A run without the record (the check was off, or the run predates it)
+replays with no check findings.
+
 The captured policy must partition all six categories without overlap,
 duplicates or omissions. Replay uses that policy rather than current defaults,
 the saved verdict's classification, or model output. Blocking sources derive

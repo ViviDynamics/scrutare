@@ -65,6 +65,8 @@ Errors identify a field path or YAML location without echoing field values.
 | `findings.citation_check` | `post_session`, or `session` (requires `findings.evidence: v2` and a nare release that advertises `check_command`; excludes both correction turns) | `post_session` |
 | `findings.max_corrections` | Integer from 1 to 3 (requires `citation_check: session`), or `null` | `null` (2 with `session`) |
 | `findings.cited_reads` | Boolean (requires `citation_check: session` and a release that advertises `cited_reads.map`) | `false` (off) |
+| `findings.artifacts.enabled` | Boolean; `false` turns off the deterministic [artifact check](findings.md#artifact-check) for committed binaries, generated output and runtime state | `true` |
+| `findings.artifacts.allow` | List of unique repository-relative path patterns (the `github.paths` pattern rules) for files that are meant to be committed; the check never flags them | `[]` |
 | `replies.enabled` | Boolean; `true` requires `strategy: iterative` | `false` |
 | `replies.trust` | `write` (verified write access), `anyone` (any non-bot account) | `write` |
 

@@ -159,7 +159,8 @@ def _comparison_configs(config: ReviewConfig, *, comparison_set: str = 'baseline
         base = replace(config, strategy='panel', personas=roster,
             budgets=BudgetSettings((total + 3) // 4, total, wrapup),
             context=replace(config.context, enabled=False),
-            findings=FindingSettings(), inspection=InspectionSettings(),
+            findings=FindingSettings(artifacts=config.findings.artifacts),
+            inspection=InspectionSettings(),
             analysis=AnalysisSettings(), routing=replace(config.routing, enabled=False))
         context = replace(base, context=replace(base.context, enabled=True))
         procedures = replace(context, inspection=InspectionSettings('v1'))
@@ -167,7 +168,8 @@ def _comparison_configs(config: ReviewConfig, *, comparison_set: str = 'baseline
         protocol = config.findings.protocol_correction
         correction = config.findings.citation_correction
         # So does the in-session citation check, with its correction budget and read hold.
-        check = replace(FindingSettings('v2'), citation_correction=correction,
+        check = replace(FindingSettings('v2', artifacts=config.findings.artifacts),
+                        citation_correction=correction,
                         protocol_correction=protocol,
                         citation_check=config.findings.citation_check,
                         max_corrections=config.findings.max_corrections,
@@ -706,6 +708,12 @@ async def run_experiment(cases: tuple[Case, ...], config: ReviewConfig, output: 
                 record['findings'] = [source for group in panel.verdict.findings
                                       for source in cast(list[dict[str, Any]],
                                                          group.to_dict()['sources'])]
+                if getattr(panel.verdict, "checks", ()):
+                    # The deterministic artifact check's findings: the same in every arm,
+                    # so recorded apart from the model findings that arms are scored on.
+                    record['checks'] = [source for group in panel.verdict.checks
+                                        for source in cast(list[dict[str, Any]],
+                                                           group.to_dict()['sources'])]
             elif panel.status != 'failed':
                 record['status'] = 'invalid'
         except asyncio.CancelledError:

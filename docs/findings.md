@@ -231,6 +231,80 @@ replacements preserve any prior `verdict.json` and remove the temporary sibling.
 If filesystem permissions also prevent temporary-file cleanup, the error
 identifies that cleanup failure.
 
+## Artifact check
+
+Before the panel, a deterministic check reads the captured file list and patch
+and flags each added, modified, renamed or copied file that is binary (its patch
+says `Binary files ... differ` or holds a binary patch) or whose path looks like
+generated output or runtime state: databases (`*.db`, `*.sqlite`, `*.sqlite3`)
+and their `-journal`, `-wal` and `-shm` files, logs (`*.log`), coverage output
+(`.coverage`, `.coverage.*`, `coverage.xml`, `lcov.info`, `htmlcov/`,
+`.nyc_output/`), bytecode and tool caches (`__pycache__/`, `*.pyc`, `*.pyo`,
+`.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), environments and installed
+dependencies (`.tox/`, `.venv/`, `node_modules/`), build output (`build/`,
+`dist/`, `*.egg-info/`) and operating system metadata (`.DS_Store`,
+`Thumbs.db`). The full list is `RUNTIME_PATTERNS` in
+`scrutare.engine.artifact_check`. A name ending in `/` is a directory: it matches
+a file somewhere beneath a directory of that name, never a file with that name,
+so a script called `bin/build` is not flagged. A source file (`*.py`, `*.go`,
+`*.ts`, `*.sh` and similar) under a `build/` or `dist/` directory is not taken for
+build output either. A deleted file is never flagged, nor is a file the head's
+root `.gitattributes` marks `linguist-generated` (generated output the repository
+commits on purpose; read only while `github.paths.exclude_generated` is on, as
+for path filters). The check reads every changed path, including those path
+filters leave out, runs no model and spends no tokens.
+
+Each flagged file becomes one finding with the `consistency` category, attributed
+to `check:artifacts` (not a persona name), anchored on line 1 of the head side of
+that file. The finding is about the whole file, and a binary file has no diff line
+to comment on, so the review body lists check findings ("Artifact check") instead
+of posting them inline. `verdict.json` lists them first in `findings`, in path
+order, with the usual `blocking` fields; `findings.json` keeps only the model
+findings the strategy produced. The summary's `Findings:` count includes them.
+The body lists at most 50 flagged files in at most 15,000 characters and counts
+the rest, since an author chooses how many files a change commits; every one
+stays in `verdict.json`.
+
+The check is advisory by default, because `consistency` is an advisory category.
+A path rule cannot know intent: fixtures, images and fonts are binary and often
+belong in the repository, and blocking a merge on a guess would make the check a
+nuisance that teams turn off. An advisory finding still names the file on every
+review. A repository that wants a committed database to block the merge moves
+`consistency` into `verdict.blocking_categories` (which also makes model
+consistency findings block). A file that is meant to be committed is listed in
+`findings.artifacts.allow`; `findings.artifacts.enabled: false` turns the check
+off.
+
+When path filters leave every changed file out, no reviewer reads the change, but
+the check still runs: an advisory flag is listed on the usual "Nothing to review"
+comment, and a blocking one makes the review request changes (in `review` post
+mode), with a body that says nothing was read and that the check flagged a
+blocking file.
+A replies-only run still posts that blocking review unless an earlier local run's
+posting journal shows the same verdict delivered for the head (review text on
+the pull request is never trusted for this); otherwise it posts nothing more.
+
+Under the iterative strategy, a head reviewed before this check existed has a
+saved verdict without check findings. If that head commits a flagged file, the
+next run's verdict differs from the delivered one, so one more review is posted
+for it. This happens once per such head, after upgrading.
+
+[Evaluation](evaluation.md) runs keep `findings.artifacts` from the configuration
+in every arm. A run record lists check findings under `checks`, apart from the
+model findings under `findings`: the check is the same in every arm, so arms are
+scored on model findings, and qualification compares `checks` followed by
+`findings` with the saved verdict.
+
+The check records `artifact-check.json` in the run directory: its settings, the
+pattern list it used, the number of files checked, and each flagged file with its
+status, whether it is binary, the pattern and kind it matched, and the finding
+text. [Replay](replay.md) recomputes the flagged list from the captured
+`files.json`, `diff.patch` and configuration with the recorded patterns (so a
+later release with different default patterns still replays an earlier run),
+reports `artifact_check_disagrees` when the record differs, and derives the
+verdict from the model findings plus the recorded check findings. A run without
+the record had no check.
+
 ## Runnable composition
 
 From a checkout with development dependencies installed, run the following

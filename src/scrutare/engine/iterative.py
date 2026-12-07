@@ -432,6 +432,10 @@ async def run_iterative(run_dir: Path, config: ReviewConfig, *,
                                      unresolved_candidates=unresolved,
                                      exhaustion=Exhaustion("iterative", config.rounds.max,
                                                            config.rounds.max))
+        # The artifact check's findings join here, so the hash below names the verdict
+        # that is posted.
+        from scrutare.engine.artifact_check import record_artifact_check, with_checks
+        verdict = with_checks(verdict, record_artifact_check(run, config))
         if reply_document is not None:
             # A new review is needed until the verdict GitHub shows is this one.
             reply_document["review_required"] = delivered_review(

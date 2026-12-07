@@ -10,6 +10,7 @@ from typing import Any
 
 from scrutare import __version__
 from scrutare.config import ReviewConfig
+from scrutare.engine.artifact_check import record_artifact_check
 from scrutare.engine.attributes import capture_attributes
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef, assert_pr_open
 from scrutare.engine.replies import capture_reply_permissions
@@ -104,6 +105,8 @@ def ingest_pr(
             capture_repository_context(client, run_dir, review_config)
             capture_static_analysis(run_dir, review_config, analysis_capture)
             prepare_review_inputs(run_dir, review_config)
+            # Before the panel, from the capture alone: committed artifacts (#195).
+            record_artifact_check(run_dir, review_config)
     except Exception:
         shutil.rmtree(run_dir)
         raise

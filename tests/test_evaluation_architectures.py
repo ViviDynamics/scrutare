@@ -46,6 +46,14 @@ def test_architecture_comparison_clears_inherited_optional_features():
     assert not variants['evidence'].analysis.enabled and not variants['evidence'].routing.enabled
 
 
+def test_architecture_comparison_keeps_the_artifact_check_settings():
+    from scrutare.config import ArtifactSettings
+    artifacts = ArtifactSettings(False, ("fixtures/**",))
+    conf = replace(config(), findings=replace(FindingSettings(), artifacts=artifacts))
+    variants = comparison_configs(conf, comparison_set='architectures')
+    assert all(variant.findings.artifacts == artifacts for variant in variants.values())
+
+
 def test_architecture_snapshot_binds_effective_roster_and_inputs_before_runtime(
         tmp_path, monkeypatch):
     cases = declared(tmp_path / 'corpus')
