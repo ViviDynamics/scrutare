@@ -909,18 +909,18 @@ def test_failure_report_never_prints_secret_values(runner, tmp_path):
     assert "scrutare: failed with ***" in result.stdout.decode()
 
 
-def test_failure_report_redacts_short_and_multiline_secret_values(runner, tmp_path):
+def test_failure_report_redacts_multiline_secret_values(runner, tmp_path):
     env, _, _, _ = review_context(
         runner,
         tmp_path,
         {
             "exit": 1,
             "stdout": "",
-            "stderr": "short key qz9 refused\nmultiline part-one-value\npart-two-value\n"
+            "stderr": "short key qz9k7m refused\nmultiline part-one-value\npart-two-value\n"
             "tabbed tab\tsplit-value\n",
         },
     )
-    env["OPENAI_API_KEY"] = "qz9"
+    env["OPENAI_API_KEY"] = "qz9k7m"
     env["GH_TOKEN"] = "part-one-value\npart-two-value\n"
     env["ANTHROPIC_API_KEY"] = "tab\tsplit-value"
     env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
@@ -928,9 +928,218 @@ def test_failure_report_redacts_short_and_multiline_secret_values(runner, tmp_pa
     assert result.returncode == 1
     shown = result.stdout.decode() + result.stderr.decode()
     shown += Path(env["GITHUB_STEP_SUMMARY"]).read_text()
-    for fragment in ("qz9", "part-one", "part-two", "split-value", "tabsplit"):
+    for fragment in ("qz9k7m", "part-one", "part-two", "split-value", "tabsplit"):
         assert fragment not in shown
     assert "short key *** refused" in shown
+
+
+def test_failure_report_keeps_short_and_common_values_readable(runner, tmp_path):
+    reason = "scrutare: EMPTY response after 5 turns, HTTP 502 at 15:05"
+    env, _, _, _ = review_context(
+        runner, tmp_path, {"exit": 1, "stdout": "", "stderr": "{\n" + reason + "\n"}
+    )
+    env["OPENAI_API_KEY"] = "EMPTY"  # A common placeholder for self-hosted endpoints.
+    env["MAX_TOKENS"] = "5"
+    env["CLOUD_CREDENTIALS"] = '{\n  "kind": "x",\n  "private_key": "synthetic-json-secret"\n}'
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
+    result = invoke(env, "review")
+    assert result.returncode == 1
+    assert result.stdout.decode() == f"::warning title=Scrutare review failed::{reason}\n"
+    stderr = result.stderr.decode()
+    assert "  | " + reason + "\n" in stderr
+    assert "  | {\n" in stderr
+    assert "***" not in stderr
+
+
+def test_secret_values_need_a_credible_length(monkeypatch):
+    from scrutare.interfaces import action
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("OPENAI_API_KEY", "EMPTY")  # A placeholder, below the key floor.
+    monkeypatch.setenv("GH_TOKEN", "abc123")
+    monkeypatch.setenv("MAX_TOKENS", "4096")  # A count, however secret its name looks.
+    monkeypatch.setenv("REQUEST_TOKEN_LIMIT", "abcdefg")
+    monkeypatch.setenv("DEPLOY_TOKEN", "1234567")  # All digits under a token name.
+    monkeypatch.setenv("SESSION_KEY", "k9x2b7")
+    monkeypatch.setenv("DB_PASSWORD", "hunter2")
+    monkeypatch.setenv("ADMIN_PASSWORD", "pw1")  # Below even the password floor.
+    monkeypatch.setenv("APP_SECRET", "4821")  # A short numeric password is still one.
+    monkeypatch.setenv("SIGNING_KEY", "--------")  # Punctuation is never a secret.
+    assert set(action.secret_values()) == {"abc123", "k9x2b7", "hunter2", "4821"}
+
+
+def test_secret_values_redact_every_line_of_a_multiline_credential(monkeypatch):
+    from scrutare.interfaces import action
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    pem = "-----BEGIN KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8\nQw==\n-----END KEY-----\n"
+    monkeypatch.setenv("PRIVATE_KEY_PEM", pem)
+    monkeypatch.setenv("CLOUD_CREDENTIALS", '{\n  "pw": "x1",\n  "id": 7\n}')
+    values = set(action.secret_values())
+    for line in ("Qw==", '"pw": "x1",', '"id": 7', "-----END KEY-----"):
+        assert line in values
+    assert "{" not in values and "}" not in values
+
+
+def test_failure_report_redacts_a_short_password_and_a_pem_tail(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner,
+        tmp_path,
+        {
+            "exit": 1,
+            "stdout": "",
+            "stderr": "scrutare: cannot open postgres://app:hunter2@db/x\n"
+            "key tail:   Qw==\r\n",
+        },
+    )
+    env["DB_PASSWORD"] = "hunter2"
+    env["PRIVATE_KEY_PEM"] = "-----BEGIN KEY-----\nMIIBVgIBADANBgkqhkiG9w0B\nQw==\n"
+    result = invoke(env, "review")
+    shown = result.stdout.decode() + result.stderr.decode()
+    assert "hunter2" not in shown and "Qw==" not in shown
+    assert "postgres://app:***@db/x" in shown
+
+
+def test_redaction_covers_overlapping_and_repeated_secrets():
+    from scrutare.interfaces.action import redact
+
+    assert redact("x abcdefghi y", ["abcdef", "defghi"]) == "x *** y"
+    assert redact("abcdefghi", ["defghi", "abcdef"]) == "***"
+    assert redact("aaaa-aaaa-aaaa", ["aaaa-aaaa"]) == "***"
+    assert redact("one abcdef two abcdef", ["abcdef"]) == "one *** two ***"
+    assert redact("nothing here", ["abcdef"]) == "nothing here"
+
+
+def test_failure_report_redacts_overlapping_secrets_whole(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner,
+        tmp_path,
+        {"exit": 1, "stdout": "", "stderr": "scrutare: rejected synthetic-abcdefghijkl\n"},
+    )
+    env["GH_TOKEN"] = "synthetic-abcdef"
+    env["OPENAI_API_KEY"] = "defghijkl"
+    result = invoke(env, "review")
+    assert result.stdout.decode() == (
+        "::warning title=Scrutare review failed::scrutare: rejected ***\n"
+    )
+    assert "ghijkl" not in result.stderr.decode()
+
+
+@pytest.mark.parametrize(
+    "lines,reason",
+    [
+        (
+            ["Unable to start", "docker: Error response from daemon: no such image.",
+             "Run 'docker run --help' for more information"],
+            "docker: Error response from daemon: no such image.",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/x.py", line 3, in <module>', "main()", "try:",
+             "ValueError: bad input"],
+            "ValueError: bad input",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/x.py", line 3, in <module>', "KeyboardInterrupt"],
+            "KeyboardInterrupt",
+        ),
+        (
+            ["Traceback (most recent call last):", 'File "/app/x.py", line 3, in f',
+             "ValueError: handled", "scrutare: Panel failed", "detail after"],
+            "scrutare: Panel failed",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/config.py", line 9, in load',
+             "pydantic_core._pydantic_core.ValidationError: 1 validation error for Config",
+             "model", "Field required [type=missing]"],
+            "pydantic_core._pydantic_core.ValidationError: 1 validation error for Config",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/config.py", line 9, in load',
+             "yaml.scanner.ScannerError: mapping values are not allowed here",
+             'in "scrutare.yaml", line 3, column 9', "key: value: bad"],
+            "yaml.scanner.ScannerError: mapping values are not allowed here",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/x.py", line 3, in <module>', "model: value", "noise"],
+            "scrutare: reviewing",
+        ),
+        (["scrutare: first", "scrutare: second", "trailing"], "scrutare: second"),
+        (["only a plain line", "last plain line"], "last plain line"),
+        ([], None),
+    ],
+)
+def test_failure_reason_prefers_docker_then_traceback_then_scrutare(lines, reason):
+    from scrutare.interfaces.action import failure_reason
+
+    assert failure_reason(lines) == reason
+
+
+def test_docker_failure_annotation_names_the_daemon_error(runner, tmp_path):
+    stderr = ("docker: Error response from daemon: pull access denied.\n"
+              "Run 'docker run --help' for more information\n")
+    _, _, result = failed_review(runner, tmp_path, stderr=stderr)
+    assert result.stdout.decode() == (
+        "::warning title=Scrutare review failed::"
+        "docker: Error response from daemon: pull access denied.\n"
+    )
+
+
+def test_traceback_after_the_last_scrutare_line_names_the_annotation(runner, tmp_path):
+    stderr = (PANEL_FAILED + "Traceback (most recent call last):\n"
+              '  File "/app/cli.py", line 9, in main\n    post()\n'
+              "RuntimeError: posting crashed\n")
+    _, _, result = failed_review(runner, tmp_path, stderr=stderr)
+    assert result.stdout.decode() == (
+        "::warning title=Scrutare review failed::RuntimeError: posting crashed\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "error,kind",
+    [
+        ("HTTP 429: limit 500 requests per minute", None),
+        ("retried 503 times", None),
+        ("read 401 bytes", None),
+        ("HTTP 401 Unauthorized", "auth"),
+        ("upstream returned HTTP 403", "auth"),
+        ("HTTP/1.1 502 Bad Gateway", "server"),
+        ("HTTP status 503", "server"),
+        ("Error code: 401 - {'error': 'invalid key'}", "auth"),
+        ("Client error '403 Forbidden' for url 'https://example.invalid/v1'", "auth"),
+        ("Server error '502 Bad Gateway' for url 'https://example.invalid/v1'", "server"),
+        ("HTTP Error 503: Service Unavailable", "server"),
+        ("upstream status code 502", "server"),
+        ("API Error: 529 overloaded", "server"),
+        ("http 502 from upstream", "server"),
+        ("limit 500 requests, 401 used", None),
+        ("AuthenticationError: invalid key", "auth"),
+        ("InternalServerError: boom", "server"),
+        ("ConnectError: All connection attempts failed", "connection"),
+    ],
+)
+def test_provider_kind_text_fallback_reads_only_http_status_forms(error, kind):
+    from scrutare.interfaces.action import provider_kind
+
+    assert provider_kind({"type": "result", "error": error}) == kind
+
+
+def test_failure_report_names_a_single_cut_stderr_line(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner, tmp_path, {"exit": 3, "stdout": "", "stderr": "z" * 70_000}
+    )
+    result = invoke(env, "review")
+    assert result.returncode == 3
+    stderr = result.stderr.decode()
+    assert "wrote no stderr" not in stderr
+    assert "its final stderr line is too long to repeat" in stderr
+    assert "z" * 100 not in stderr + result.stdout.decode()
 
 
 def test_failure_after_a_posting_attempt_never_claims_nothing_was_posted(runner, tmp_path):

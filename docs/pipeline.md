@@ -117,15 +117,30 @@ because under `continue-on-error: true` the job still looks green. When the CLI
 exits nonzero, the step log repeats its final stderr lines (at most 20 lines of
 500 characters each, from the last 64 KiB, without Docker image pull progress),
 and the Action emits a `Scrutare review failed` warning annotation naming the
-CLI's last `scrutare:` error line. A failed run can follow a delivered or
+error line: Docker's own `docker: Error` line when the container never started,
+otherwise the exception of an uncaught traceback that follows the CLI's last
+`scrutare:` line, otherwise that `scrutare:` line. When the 64 KiB tail holds
+only part of one long line, none of it is repeated and the log says so. A failed run can follow a delivered or
 uncertain POST, so unless the saved run proves otherwise (below) the annotation
 does not claim nothing was posted; check the pull request before rerunning. When `GITHUB_STEP_SUMMARY` is set, the same
 summary is appended to the job summary. The exit code is unchanged. Repeated
 lines are prefixed so the runner cannot read them as workflow commands, and the
 value of any credential in the environment (`GH_TOKEN`, `GITHUB_TOKEN`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or any variable whose name looks like a
-token, key, secret or password) is replaced with `***`, whatever its length,
-including each line of a multiline value.
+token, key, secret or password) is replaced with `***`, including each line of a
+multiline value. Only values of a credible length are redacted, and never a
+value or line that is only punctuation: 4 characters for a password, secret,
+credential or private variable, 6 for the four names above and other token or key
+names, and 8 for a name that reads as a count or limit (`MAX_TOKENS`,
+`TOKEN_LIMIT`) or an all-digit value under a token or key name. Without a floor a
+placeholder key such as `EMPTY` or a `MAX_TOKENS=5` count would be blanked out
+wherever it occurs and make the error unreadable. The tradeoff is deliberate: a
+real credential shorter than its floor is shown. Real API keys and tokens are far
+longer (GitHub tokens are 40 characters or more), so keep secrets of that kind.
+Every line of a multiline credential, such as a PEM key or a JSON document, is
+redacted down to 2 characters, so its short last line is too, but a line of
+punctuation alone, such as a JSON brace, is not.
+Overlapping values are redacted as one span, so no part of either survives.
 
 When the latest saved run shows every persona failed with a provider error and
 no run holds a `posting.json`, nothing was posted: the annotation is titled
@@ -134,7 +149,11 @@ review problem, for
 example `all 4 personas failed: provider connection error; check the model
 endpoint and key`. A connection that never opened, a 401 or 403, and a 5xx or
 overloaded provider are named apart when every persona's nare result record
-agrees; otherwise the report says `provider error`. The diagnosis reads only
+agrees; otherwise the report says `provider error`. A runtime without nare's
+failure record is classified from its error text, where a status counts only in
+an explicit status form such as `HTTP 502`, `HTTP Error 503`, `status code 502`,
+`Error code: 401` or `Server error '502 Bad Gateway'`, so a count or limit is
+never read as one. The diagnosis reads only
 `panel.json` (or `fanout.json`) and each session's `stdout.jsonl` inside this
 invocation's own `.scrutare/runs`, refusing symlinks and files owned by another
 user, and it never repeats provider error text.
