@@ -211,3 +211,30 @@ def test_reviewers_read_the_record_in_every_strategy(tmp_path, monkeypatch, stra
     assert len(roots) == (2 if strategy == "iterative" else 1)
     assert all((root / CROSS_REFERENCE_FILE).read_bytes()
                == (run / CROSS_REFERENCE_FILE).read_bytes() for root in roots)
+
+
+def test_a_file_also_named_in_related_paths_is_accepted(tmp_path):
+    config = CONFIG.replace(b"context: {enabled: true,", b"context: {enabled: true, "
+                            b"related_paths: [src/app/stage_jobs/reviewer.py],")
+    run, parsed = run_dir(tmp_path, ENV_DIFF, ENV_HEAD, ["agent/entrypoint.sh"], config)
+    assert "src/app/stage_jobs/reviewer.py" in [e["path"] for e in record(run)["files"]]
+    prepare_review_inputs(run, parsed)
+
+
+def test_an_excerpt_whose_file_context_left_out_is_withheld(tmp_path):
+    # Context keeps one file per side: the changed file. Excerpts cannot be checked then.
+    config = CONFIG.replace(b"context: {enabled: true,", b"context: {enabled: true, max_files: 1,")
+    run, parsed = run_dir(tmp_path, ENV_DIFF, ENV_HEAD, ["agent/entrypoint.sh"], config)
+    assert record(run)["files"]
+    shown = json.loads((prepare_review_inputs(run, parsed).root / CROSS_REFERENCE_FILE)
+                       .read_bytes())
+    assert all(entry["excerpt"] == [] and entry["excerpt_withheld"] == "file_limit"
+               for entry in shown["files"])
+
+
+def test_excerpts_never_quote_a_line_past_the_final_newline(tmp_path):
+    run, _ = run_dir(tmp_path, ENV_DIFF, ENV_HEAD, ["agent/entrypoint.sh"])
+    for entry in record(run)["files"]:
+        last = entry["excerpt"][-1]
+        assert last["start_line"] - 1 + len(last["lines"]) <= ALLOWLIST.count(b"\n")
+        assert last["lines"][-1] == ")"

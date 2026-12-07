@@ -148,7 +148,10 @@ hashes. The excerpted files join the context candidates with reason
 usual limits) and reviewers may read and cite them. Preparation copies the record
 into the read root after recomputing the names from the captured diff and
 checking every excerpt against the captured head content; a record that disagrees
-is refused. An iterative round keeps the parent's record with its context.
+is refused. When context limits leave an excerpted file out, its excerpt cannot
+be checked, so the read root copy withholds it: `excerpt` is empty and
+`excerpt_withheld` names the omission. An iterative round keeps the parent's
+record with its context.
 
 Reviewers are told to check whether each excerpted file must also handle the new
 name and, if it must and does not, to report it anchored on the added line that

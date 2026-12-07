@@ -170,6 +170,12 @@ def _needed(name: dict[str, Any]) -> int:
     return min(1 if name["kind"] == "packaged_file" else 2, len(name["siblings"]))
 
 
+def _lines(data: bytes) -> list[str]:
+    """Citeable lines: LF separated, and a final newline starts no further line."""
+    text = data.decode("utf-8")
+    return text[:-1].split("\n") if text.endswith("\n") else text.split("\n") if text else []
+
+
 def _excerpt(lines: list[str], terms: list[re.Pattern[str]], limit: int
              ) -> tuple[list[dict[str, Any]], bool]:
     """Windows around every line that mentions a sibling, merged, within `limit` lines."""
@@ -217,7 +223,7 @@ def search_files(names: list[dict[str, Any]], contents: Iterable[tuple[str, str,
     for path, blob_sha, data, matched, found in candidates[:limit_files]:
         terms = [pattern for name, (_, siblings) in zip(names, patterns)
                  if name["name"] in matched for pattern, term in siblings if term in found]
-        blocks, truncated = _excerpt(data.decode("utf-8").split("\n"), terms, limit_lines)
+        blocks, truncated = _excerpt(_lines(data), terms, limit_lines)
         files.append({"path": path, "blob_sha": blob_sha,
                       "sha256": sha256(data).hexdigest(), "names": matched,
                       "siblings_found": found, "excerpt": blocks,
@@ -342,24 +348,31 @@ def cross_reference_contents(run: Path, config: ReviewConfig,
         if names != document["names"] or omitted != document["names_omitted"]:
             raise ValueError("Cross-reference names disagree with the captured diff.")
     manifest = json.loads(context[MANIFEST])
-    entries = {entry["path"]: entry for entry in manifest["entries"]
-               if entry["side"] == "head" and entry["reason"] == "cross_reference"}
+    # The head entry under any reason: a file may also be an explicit related path.
+    entries = {entry["path"]: entry for entry in manifest["entries"] if entry["side"] == "head"}
+    shown = []
     for item in document["files"]:
         entry = entries.get(item["path"])
-        if entry is None or (entry["blob_sha"] is not None
-                             and entry["blob_sha"] != item["blob_sha"]):
+        if entry is None or entry["changed_path"] is not None:
             raise ValueError("Cross-reference file is not in repository context.")
         used = sum(len(block["lines"]) for block in item["excerpt"])
         if used > settings.max_excerpt_lines:
             raise ValueError("Cross-reference excerpt exceeds its limit.")
-        if entry["status"] == "captured":
-            data = context[entry["artifact"]]
-            if sha256(data).hexdigest() != item["sha256"]:
-                raise ValueError("Cross-reference excerpt source changed.")
-            lines = data.decode("utf-8").split("\n")
-            for block in item["excerpt"]:
-                start = block["start_line"] - 1
-                if (start < 0 or [line[:LINE_CHARACTERS] for line in
-                                  lines[start:start + len(block["lines"])]] != block["lines"]):
-                    raise ValueError("Cross-reference excerpt disagrees with captured content.")
-    return {CROSS_REFERENCE_FILE: raw}
+        if entry["status"] != "captured":
+            # Context limits left the file out, so its excerpt cannot be checked against
+            # captured content: reviewers see that it was withheld, never unchecked text.
+            shown.append(item | {"excerpt": [], "excerpt_withheld": entry["status"]})
+            continue
+        data = context[entry["artifact"]]
+        if entry["blob_sha"] != item["blob_sha"] or sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError("Cross-reference excerpt source changed.")
+        lines = _lines(data)
+        for block in item["excerpt"]:
+            begin = block["start_line"] - 1
+            if (begin < 0 or begin + len(block["lines"]) > len(lines)
+                    or [line[:LINE_CHARACTERS] for line in
+                        lines[begin:begin + len(block["lines"])]] != block["lines"]):
+                raise ValueError("Cross-reference excerpt disagrees with captured content.")
+        shown.append(item)
+    return {CROSS_REFERENCE_FILE: raw if shown == document["files"]
+            else _encoded(document | {"files": shown})}
