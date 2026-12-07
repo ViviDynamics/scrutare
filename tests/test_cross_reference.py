@@ -357,3 +357,46 @@ def test_shared_subtrees_cannot_multiply_the_listing(tmp_path):
     assert scan["truncated"] and scan["tree_requests"] <= 40
     assert scan["listed_files"] < 40 * 6
     prepare_review_inputs(run, parsed)
+
+
+def test_dotted_configuration_keys_are_names():
+    diff = (b"diff --git a/conf.yaml b/conf.yaml\n--- a/conf.yaml\n+++ b/conf.yaml\n"
+            b"@@ -1,2 +1,3 @@\n http.timeout: 3\n http.retries: 1\n+http.backoff: 2\n")
+    names, _ = extract_names(diff, limit=10)
+    assert [(n["name"], n["siblings"]) for n in names] == [
+        ("http.backoff", ["http.retries", "http.timeout"])]
+
+
+def test_one_spelling_of_two_kinds_keeps_both_identities(tmp_path):
+    diff = (b"diff --git a/compose.yaml b/compose.yaml\n--- a/compose.yaml\n"
+            b"+++ b/compose.yaml\n@@ -1,2 +1,3 @@\n"
+            b" HTTP_PROXY_SETTING: ${HTTP_PROXY_URL}\n"
+            b" HTTPS_PROXY_SETTING: ${HTTPS_PROXY_URL}\n"
+            b"+NODE_USE_ENV_PROXY: ${NODE_PROXY_FLAG}\n")
+    head = {"compose.yaml": b"x: 1\n",
+            "scripts/proxy.sh": b'echo "$HTTP_PROXY_URL"\necho "$HTTPS_PROXY_URL"\n'}
+    run, config = run_dir(tmp_path, diff, head, ["compose.yaml"])
+    document = record(run)
+    assert {n["kind"] for n in document["names"] if n["name"] == "NODE_USE_ENV_PROXY"} == {
+        "environment_variable", "configuration_key"}
+    (entry,) = document["files"]
+    # The script qualifies for the environment name only, so preparation accepts the
+    # record even though the same spelling is also a configuration key.
+    assert "environment_variable:NODE_USE_ENV_PROXY" in entry["names"]
+    assert "configuration_key:NODE_USE_ENV_PROXY" not in entry["names"]
+    prepare_review_inputs(run, config)
+
+
+def test_a_large_max_names_cannot_make_an_unusable_record(tmp_path):
+    from scrutare.engine.cross_reference import MAX_RECORD_BYTES
+    count = 1200
+    body = b"".join(b"+setting_number_with_a_long_name_%d: 1\n" % i for i in range(count))
+    diff = (b"diff --git a/conf/app.yaml b/conf/app.yaml\n--- a/conf/app.yaml\n"
+            b"+++ b/conf/app.yaml\n@@ -1,1 +1,%d @@\n top_level: 1\n" % (count + 1) + body)
+    config = CONFIG.replace(b"{enabled: true}}", b"{enabled: true, max_names: 1000}}")
+    run, parsed = run_dir(tmp_path, diff, {"conf/app.yaml": b"top_level: 1\n"},
+                          ["conf/app.yaml"], config)
+    document = record(run)
+    assert document["names_omitted"] > count - 1000
+    assert (run / CROSS_REFERENCE_FILE).stat().st_size <= MAX_RECORD_BYTES
+    prepare_review_inputs(run, parsed)

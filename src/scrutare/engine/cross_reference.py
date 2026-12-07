@@ -43,6 +43,8 @@ LINE_CHARACTERS = 200
 WINDOW = 2
 # The siblings searched for one name: the nearest ones in its hunk.
 MAX_SIBLINGS = 8
+# The names part of the record never exceeds this; later names are counted instead.
+MAX_NAMES_BYTES = 49152
 # Directory listings stop at this many candidate files.
 MAX_LISTED = 50000
 # The record reviewers read never exceeds this; the last-ranked files are dropped first.
@@ -84,7 +86,10 @@ _ENV_CONTEXT = re.compile(r"environ|getenv|\benv\b|\bENV\b|\bexport\s|\$\{?[A-Z_
 _FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\w-])")
 _KEY = re.compile(r"^\s*-?\s*[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\s*[:=]")
 _FILE = re.compile(r"(?<![\w./*-])[\w.-]+(?:/[\w.-]+)*\.[A-Za-z][A-Za-z0-9]*(?![\w./*-])")
-_FILE_LIKE = re.compile(r"(?:/|\.(?:[A-Za-z][A-Za-z0-9]*)$)")
+# A key that is really a file name (a force-include entry, say) ends in a file extension;
+# a dotted key such as `http.timeout` does not.
+_FILE_LIKE = re.compile(r"(?:/|\.(?:ya?ml|json|toml|ini|cfg|conf|txt|md|rst|py|sh|js|ts|lock"
+                        r"|xml|html|css|env|example|sample|j2|tmpl|in|csv)$)")
 _KINDS = ("environment_variable", "configuration_key", "packaged_file", "command_line_flag")
 _SCAN_STATUSES = ("complete", "truncated", "no_names", "unavailable")
 
@@ -213,7 +218,24 @@ def extract_names(diff: bytes, *, limit: int, added: frozenset[str] = frozenset(
                                 break
                         names.append({"kind": kind, "name": token, "file": section.file,
                                       "terms": [term], "siblings": sorted(nearest)})
+    # Long names or a large max_names cannot make the record unusable: the last names
+    # are counted instead, in capture and in validation alike.
+    if len(_encoded(names)) > MAX_NAMES_BYTES:
+        low, high = 0, len(names)  # The longest prefix that fits, by bisection.
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(_encoded(names[:middle])) <= MAX_NAMES_BYTES:
+                low = middle
+            else:
+                high = middle - 1
+        omitted += len(names) - low
+        names = names[:low]
     return names, omitted
+
+
+def _identity(name: dict[str, Any]) -> str:
+    """A name with its kind: one spelling can be both an environment name and a key."""
+    return f"{name['kind']}:{name['name']}"
 
 
 def _alternation(kind: str, terms: list[str]) -> re.Pattern[str]:
@@ -279,7 +301,7 @@ def file_entry(names: list[dict[str, Any]], path: str, blob_sha: str, data: byte
     for name, (own, siblings) in zip(names, compiled):
         hits = set(siblings.findall(text))
         if len(hits) >= _needed(name) and own.search(text) is None:
-            matched.append(name["name"])
+            matched.append(_identity(name))
             found.update(hits)
             patterns.append(siblings)
     if not matched:
@@ -465,7 +487,7 @@ def _check_file(item: object, names: list[dict[str, Any]], limit_lines: int) -> 
             or type(item["excerpt_truncated"]) is not bool
             or not isinstance(item["excerpt"], list)):
         raise ValueError("Cross-reference file entry is invalid.")
-    listed = [name for name in names if name["name"] in item["names"]]
+    listed = [name for name in names if _identity(name) in item["names"]]
     if (len(listed) != len(item["names"]) or not set(item["siblings_found"]) <= {
             term for name in listed for term in name["siblings"]}):
         raise ValueError("Cross-reference file entry names no recorded name.")

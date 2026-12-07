@@ -130,7 +130,12 @@ when no removed or context line of the diff has it. Its siblings are the names o
 the same kind nearest to it in the hunk that adds it, at most eight; a name
 without siblings is dropped, since nothing would show where its kind is listed.
 Names past `max_names` are counted, not kept, and no sibling list is built
-for them.
+for them. The names part of the record never exceeds 48 KiB: later names are counted
+instead. A key that ends in a file extension (`config.minimal.yaml`) is a
+packaged file, not a configuration key; a dotted key such as `http.backoff` is a
+key. A file entry names the names it qualifies for with their kind
+(`environment_variable:NODE_USE_ENV_PROXY`), since one spelling can be both an
+environment name and a key.
 
 The search lists the head tree with the tree reads context already uses, out of
 the same `max_tree_requests` budget and cache: the capture reuses the trees the
