@@ -128,13 +128,18 @@ lines are prefixed so the runner cannot read them as workflow commands, and the
 value of any credential in the environment (`GH_TOKEN`, `GITHUB_TOKEN`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or any variable whose name looks like a
 token, key, secret or password) is replaced with `***`, including each line of a
-multiline value. Only values of a credible length are redacted: 6 characters for
-the four names above and 8 for any other matching name, and never a value or line
-that is only punctuation. Without that floor a placeholder key such as `EMPTY`, a
-`MAX_TOKENS=5` count or a `{` line of a JSON credential would be blanked out
+multiline value. Only values of a credible length are redacted, and never a
+value or line that is only punctuation: 4 characters for a password, secret,
+credential or private variable, 6 for the four names above and other token or key
+names, and 8 for a name that reads as a count or limit (`MAX_TOKENS`,
+`TOKEN_LIMIT`) or an all-digit value under a token or key name. Without a floor a
+placeholder key such as `EMPTY` or a `MAX_TOKENS=5` count would be blanked out
 wherever it occurs and make the error unreadable. The tradeoff is deliberate: a
 real credential shorter than its floor is shown. Real API keys and tokens are far
 longer (GitHub tokens are 40 characters or more), so keep secrets of that kind.
+Every line of a multiline credential, such as a PEM key or a JSON document, is
+redacted down to 2 characters, so its short last line is too, but a line of
+punctuation alone, such as a JSON brace, is not.
 Overlapping values are redacted as one span, so no part of either survives.
 
 When the latest saved run shows every persona failed with a provider error and
@@ -146,7 +151,9 @@ endpoint and key`. A connection that never opened, a 401 or 403, and a 5xx or
 overloaded provider are named apart when every persona's nare result record
 agrees; otherwise the report says `provider error`. A runtime without nare's
 failure record is classified from its error text, where a status counts only in
-an HTTP form such as `HTTP 502`, so a count or limit is never read as one. The diagnosis reads only
+an explicit status form such as `HTTP 502`, `HTTP Error 503`, `status code 502`,
+`Error code: 401` or `Server error '502 Bad Gateway'`, so a count or limit is
+never read as one. The diagnosis reads only
 `panel.json` (or `fanout.json`) and each session's `stdout.jsonl` inside this
 invocation's own `.scrutare/runs`, refusing symlinks and files owned by another
 user, and it never repeats provider error text.

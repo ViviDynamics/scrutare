@@ -334,16 +334,26 @@ EVIDENCE_BYTES = 4 * 1024 * 1024
 # Environment variables whose values never reach the log, plus any name that looks secret.
 SECRET_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"})
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|(?:^|_)KEY(?:$|_)|APIKEY")
-# The shortest value, or line of a multiline value, that is redacted. Every value is
-# replaced wherever it occurs, so a short or common one (a placeholder key such as
-# "EMPTY", a MAX_TOKENS count, a "{" line of a JSON credential) would turn ordinary
-# words, digits and punctuation in the diagnostic into "***". Real credentials are far
-# longer: provider API keys run to dozens of characters and GitHub tokens to 40 or
-# more. The tradeoff is deliberate: a credential shorter than its floor is not
-# redacted. The names known to hold credentials get the lower floor; any other name
-# merely matching the pattern (MAX_TOKENS, KEY_COUNT) needs a value of token length.
-KNOWN_SECRET_FLOOR = 6
-SECRET_FLOOR = 8
+# The shortest value that is redacted. Every value is replaced wherever it occurs, so a
+# short or common one (a placeholder key such as "EMPTY", a MAX_TOKENS count) would turn
+# ordinary words and digits in the diagnostic into "***". The tradeoff is deliberate: a
+# credential shorter than its floor is not redacted, so each floor sits below any
+# credible credential of its kind. Passwords and other secrets can be short, so their
+# names keep the lowest floor. Provider API keys run to dozens of characters and GitHub
+# tokens to 40 or more, while "EMPTY" is the usual placeholder key for a self-hosted
+# endpoint. A name that reads as a count or limit, or an all-digit value under a
+# token or key name, needs token length, since those are numbers and not credentials.
+PASSWORD_FLOOR = 4
+KEY_FLOOR = 6
+COUNT_FLOOR = 8
+# Each line of a multiline credential (a PEM key, a JSON document) is redacted down to
+# this length, since its short final line is as secret as the rest; a line of
+# punctuation alone, such as a JSON brace, never is.
+LINE_FLOOR = 2
+PASSWORD_NAME = re.compile(r"SECRET|PASSW|CREDENTIAL|PRIVATE")
+COUNT_NAME = re.compile(
+    r"TOKENS(?:$|_)|(?:^|_)(?:MAX|MIN|LIMIT|COUNT|BUDGET|SIZE|LEN|LENGTH|TTL|TIMEOUT)(?:$|_)"
+)
 # Docker writes image pull progress to stderr before the CLI starts.
 PULL_NOISE = re.compile(
     r"Unable to find image .* locally"
@@ -355,12 +365,24 @@ PULL_NOISE = re.compile(
 )
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 # "HTTP 502", "HTTP/1.1 502" or "HTTP status 502", before the status digits.
-HTTP_STATUS = r"\bHTTP(?:/[0-9.]+)?(?: status(?: code)?)?:? "
+# An explicit status form before the status digits: "HTTP 502", "HTTP/1.1 502",
+# "HTTP Error 503:" (urllib), "status code 502", "Error code: 401" (OpenAI SDK),
+# "API Error: 529", or httpx's "Server error '502 Bad Gateway'". A bare number is not one.
+HTTP_STATUS = (
+    r"(?i:\bHTTP(?:/[0-9.]+)?(?: error| status(?: code)?)?:? "
+    r"|\bstatus(?: code)?:? |\berror code:? |\bAPI error:? |\b(?:server|client) error ')"
+)
 # The line Docker prints when it cannot start the container at all.
 DOCKER_ERROR = re.compile(r"docker: Error\b")
-# The final line of a Python traceback names the exception, as "module.Name: message".
+# After its frames, a Python traceback names the exception, as "module.Name: message".
 TRACEBACK = "Traceback (most recent call last):"
-EXCEPTION_LINE = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::(?: .*)?)?")
+FRAME = 'File "'
+EXCEPTION_LINE = re.compile(
+    r"(?:[A-Za-z_]\w*\.)*"
+    r"(?:[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Warning|Failure)"
+    r"|StopIteration|StopAsyncIteration)"
+    r"(?:: .*|:)?"
+)
 PROVIDER_KINDS = {
     "connection": "provider connection error",
     "auth": "provider refused the credentials",
@@ -383,21 +405,36 @@ def secret_values() -> list[str]:
     """
     values: set[str] = set()
     for name, value in os.environ.items():
-        if name in SECRET_NAMES:
-            floor = KNOWN_SECRET_FLOOR
-        elif SECRET_NAME.search(name.upper()):
-            floor = SECRET_FLOOR
-        else:
+        upper = name.upper()
+        if name not in SECRET_NAMES and not SECRET_NAME.search(upper):
             continue
+        floor = secret_floor(name, value)
         # Length is judged on the cleaned form, so indentation or a trailing newline
-        # cannot lift a short value or line over the floor.
-        if credible(clean(value), floor):
-            values.add(value)
-        for part in re.split(r"[\r\n]+", value):
+        # cannot lift a short value over the floor.
+        if not credible(clean(value), floor):
+            continue
+        values.add(value)
+        parts = re.split(r"[\r\n]+", value)
+        # A multiline credential's lines are redacted down to LINE_FLOOR, so stderr that
+        # prints it indented or line by line leaks none of them, however short.
+        line_floor = LINE_FLOOR if sum(bool(clean(part)) for part in parts) > 1 else floor
+        for part in parts:
             cleaned = clean(part)
-            if credible(cleaned, floor):
+            if credible(cleaned, line_floor):
                 values.update((part, part.strip(), cleaned))
     return sorted(values, key=len, reverse=True)
+
+
+def secret_floor(name: str, value: str) -> int:
+    """The shortest value of this secret-looking variable that is redacted."""
+    upper = name.upper()
+    if COUNT_NAME.search(upper):
+        return COUNT_FLOOR
+    if name in SECRET_NAMES:
+        return KEY_FLOOR
+    if PASSWORD_NAME.search(upper):
+        return PASSWORD_FLOOR
+    return COUNT_FLOOR if clean(value).isdigit() else KEY_FLOOR
 
 
 def clean(text: str) -> str:
@@ -632,14 +669,19 @@ def failure_reason(lines: Sequence[str]) -> str | None:
         (index for index, line in enumerate(lines) if line.startswith(TRACEBACK)), default=-1
     )
     if traceback > last_scrutare:
-        # Lines are stripped, so the exception line is the last one shaped like one; the
-        # frames ("File ...") and source lines before it hold spaces or quotes.
-        exception = [
-            line for line in lines[traceback + 1:]
-            if EXCEPTION_LINE.fullmatch(line) and not line.startswith(TRACEBACK)
-        ]
-        if exception:
-            return exception[-1]
+        # Lines are stripped, so the exception is the first exception-shaped line after
+        # the last frame; detail lines after it (a validation error's field names, a
+        # parser's snippet) are not.
+        frames = max(
+            (index for index, line in enumerate(lines) if line.startswith(FRAME)),
+            default=traceback,
+        )
+        start = max(traceback, frames) + 1
+        exception = next(
+            (line for line in lines[start:] if EXCEPTION_LINE.fullmatch(line)), None
+        )
+        if exception is not None:
+            return exception
     if last_scrutare >= 0:
         return lines[last_scrutare]
     return lines[-1] if lines else None

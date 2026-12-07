@@ -956,18 +956,50 @@ def test_secret_values_need_a_credible_length(monkeypatch):
 
     for name in list(os.environ):
         monkeypatch.delenv(name)
-    monkeypatch.setenv("OPENAI_API_KEY", "EMPTY")
-    monkeypatch.setenv("GH_TOKEN", "abc123")  # A known name keeps the lower floor.
-    monkeypatch.setenv("MAX_TOKENS", "4096")
-    monkeypatch.setenv("DEPLOY_TOKEN", "1234567")  # Other names need eight characters.
+    monkeypatch.setenv("OPENAI_API_KEY", "EMPTY")  # A placeholder, below the key floor.
+    monkeypatch.setenv("GH_TOKEN", "abc123")
+    monkeypatch.setenv("MAX_TOKENS", "4096")  # A count, however secret its name looks.
+    monkeypatch.setenv("REQUEST_TOKEN_LIMIT", "abcdefg")
+    monkeypatch.setenv("DEPLOY_TOKEN", "1234567")  # All digits under a token name.
+    monkeypatch.setenv("SESSION_KEY", "k9x2b7")
+    monkeypatch.setenv("DB_PASSWORD", "hunter2")
+    monkeypatch.setenv("ADMIN_PASSWORD", "pw1")  # Below even the password floor.
+    monkeypatch.setenv("APP_SECRET", "4821")  # A short numeric password is still one.
     monkeypatch.setenv("SIGNING_KEY", "--------")  # Punctuation is never a secret.
-    monkeypatch.setenv("CLOUD_CREDENTIALS", '{\n  "a": 1,\n  "private_key": "k-0123456789"\n}')
-    assert set(action.secret_values()) == {
-        "abc123",
-        '{\n  "a": 1,\n  "private_key": "k-0123456789"\n}',
-        '  "private_key": "k-0123456789"',
-        '"private_key": "k-0123456789"',
-    }
+    assert set(action.secret_values()) == {"abc123", "k9x2b7", "hunter2", "4821"}
+
+
+def test_secret_values_redact_every_line_of_a_multiline_credential(monkeypatch):
+    from scrutare.interfaces import action
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    pem = "-----BEGIN KEY-----\nMIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8\nQw==\n-----END KEY-----\n"
+    monkeypatch.setenv("PRIVATE_KEY_PEM", pem)
+    monkeypatch.setenv("CLOUD_CREDENTIALS", '{\n  "pw": "x1",\n  "id": 7\n}')
+    values = set(action.secret_values())
+    for line in ("Qw==", '"pw": "x1",', '"id": 7', "-----END KEY-----"):
+        assert line in values
+    assert "{" not in values and "}" not in values
+
+
+def test_failure_report_redacts_a_short_password_and_a_pem_tail(runner, tmp_path):
+    env, _, _, _ = review_context(
+        runner,
+        tmp_path,
+        {
+            "exit": 1,
+            "stdout": "",
+            "stderr": "scrutare: cannot open postgres://app:hunter2@db/x\n"
+            "key tail:   Qw==\r\n",
+        },
+    )
+    env["DB_PASSWORD"] = "hunter2"
+    env["PRIVATE_KEY_PEM"] = "-----BEGIN KEY-----\nMIIBVgIBADANBgkqhkiG9w0B\nQw==\n"
+    result = invoke(env, "review")
+    shown = result.stdout.decode() + result.stderr.decode()
+    assert "hunter2" not in shown and "Qw==" not in shown
+    assert "postgres://app:***@db/x" in shown
 
 
 def test_redaction_covers_overlapping_and_repeated_secrets():
@@ -1019,6 +1051,25 @@ def test_failure_report_redacts_overlapping_secrets_whole(runner, tmp_path):
              "ValueError: handled", "scrutare: Panel failed", "detail after"],
             "scrutare: Panel failed",
         ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/config.py", line 9, in load',
+             "pydantic_core._pydantic_core.ValidationError: 1 validation error for Config",
+             "model", "Field required [type=missing]"],
+            "pydantic_core._pydantic_core.ValidationError: 1 validation error for Config",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/config.py", line 9, in load',
+             "yaml.scanner.ScannerError: mapping values are not allowed here",
+             'in "scrutare.yaml", line 3, column 9', "key: value: bad"],
+            "yaml.scanner.ScannerError: mapping values are not allowed here",
+        ),
+        (
+            ["scrutare: reviewing", "Traceback (most recent call last):",
+             'File "/app/x.py", line 3, in <module>', "model: value", "noise"],
+            "scrutare: reviewing",
+        ),
         (["scrutare: first", "scrutare: second", "trailing"], "scrutare: second"),
         (["only a plain line", "last plain line"], "last plain line"),
         ([], None),
@@ -1060,6 +1111,14 @@ def test_traceback_after_the_last_scrutare_line_names_the_annotation(runner, tmp
         ("upstream returned HTTP 403", "auth"),
         ("HTTP/1.1 502 Bad Gateway", "server"),
         ("HTTP status 503", "server"),
+        ("Error code: 401 - {'error': 'invalid key'}", "auth"),
+        ("Client error '403 Forbidden' for url 'https://example.invalid/v1'", "auth"),
+        ("Server error '502 Bad Gateway' for url 'https://example.invalid/v1'", "server"),
+        ("HTTP Error 503: Service Unavailable", "server"),
+        ("upstream status code 502", "server"),
+        ("API Error: 529 overloaded", "server"),
+        ("http 502 from upstream", "server"),
+        ("limit 500 requests, 401 used", None),
         ("AuthenticationError: invalid key", "auth"),
         ("InternalServerError: boom", "server"),
         ("ConnectError: All connection attempts failed", "connection"),
