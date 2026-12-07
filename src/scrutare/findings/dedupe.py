@@ -59,10 +59,11 @@ def _words(problem: str) -> frozenset[str]:
 
 def _negations(problem: str) -> frozenset[str]:
     # Read before stemming: trimming a plural ending turns "unless" into "unles", which the
-    # containment rule never checked. The paraphrase rule checks every listed negation.
+    # original rule never checked. A contraction ("doesn't", "can't") reads as "not".
+    text = re.sub(r"n['\u2019]t\b", " not", problem.lower())
     return frozenset(
         token if token in _NEGATIONS else _word(token)
-        for token in re.findall(r"[a-z0-9]+", problem.lower())
+        for token in re.findall(r"[a-z0-9]+", text)
     ) & _NEGATIONS
 
 
@@ -91,11 +92,14 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     left_words, right_words = _words(left_problem), _words(right_problem)
     if not left_words or not right_words or (left_words ^ right_words) & _NEGATIONS:
         return False
+    if paraphrases and _negations(left_problem) ^ _negations(right_problem):
+        # The concurring_v2 guard covers both paths; the recorded concurring rule keeps
+        # its original check so replay of earlier verdicts regroups exactly.
+        return False
     smaller, larger = sorted((left_words, right_words), key=len)
     if smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY:
         return True
     return (paraphrases and left_anchor == right_anchor
-            and not _negations(left_problem) ^ _negations(right_problem)
             and _jaccard(left_words, right_words) >= PARAPHRASE_SIMILARITY)
 
 

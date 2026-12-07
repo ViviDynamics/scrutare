@@ -254,6 +254,15 @@ def test_the_recorded_concurring_rule_keeps_its_original_behavior():
      "Cache returns stale user permissions after the authorization token expires"),
     ("Lock is released unless the buffered database write fails",
      "Lock is released after the buffered database write fails"),
+    # Containment does not bypass it: the longer claim only adds a qualifying "unless".
+    ("Cache returns stale user permissions after the authorization token expires",
+     "Cache returns stale user permissions after the authorization token expires unless "
+     "refreshed"),
+    # A contraction is a negation too.
+    ("Request handler does check tenant ownership before returning cached records",
+     "Request handler doesn't check tenant ownership before returning cached records"),
+    ("Retry loop can back off between attempts for every request",
+     "Retry loop can\u2019t back off between attempts for every request"),
     # Different defects at the same spot.
     ("SQL injection through the unescaped name parameter",
      "Unescaped name breaks the HTML rendering"),
