@@ -34,10 +34,10 @@ for outcome in result.outcomes:
 and turn limits. It adds no YAML fields; the review CLI and the MCP server
 build it with the configured
 [`models.session_timeout_seconds`](config.md#session-timeout), or 600 seconds. Scrutare requires Python 3.10 or newer;
-install nare 2026.12.1 separately (supported minimum 2026.10.0) with the interpreter required by its
+install nare 2026.12.3 separately (supported minimum 2026.10.0) with the interpreter required by its
 release. For the pinned integration runtime, clone the public
-[ViviDynamics/nare release](https://github.com/ViviDynamics/nare/tree/2026.12.1),
-verify commit `2193c0e24eec283dc8a353c500501cc066995e57` (the release and commit in
+[ViviDynamics/nare release](https://github.com/ViviDynamics/nare/tree/2026.12.3),
+verify commit `3a5f1f57eecd3502d5d881e1c8a86efe2e1b3619` (the release and commit in
 `nare.pin`), and run
 `uv sync --project /path/to/nare-checkout --python 3.14 --locked --no-dev`.
 Point `NareRuntime.executable`, or the CLI option `--nare-executable`, at that
@@ -65,7 +65,7 @@ Contract 3 was first released in nare 2026.11.33. Its
 redaction rules preserve code expressions while redacting credential values;
 Scrutare continues to decode and replay historical contract 1/2 evidence.
 Unknown contracts and release/contract mismatches fail inspection before review.
-See nare's [machine contract](https://github.com/ViviDynamics/nare/blob/2026.12.1/docs/contract.md).
+See nare's [machine contract](https://github.com/ViviDynamics/nare/blob/2026.12.3/docs/contract.md).
 
 On contract 3, every initial and resumed correction invocation explicitly sets
 `--max-cutoffs 0`, `--request-retries 0`, and `--max-corrections 1`. This retains
@@ -109,7 +109,7 @@ Where the runtime lists them, every contract 3 invocation also sets
 and in `elide` mode nare sends the same requests as before, so this changes no
 request. It keeps a later nare default from changing a review.
 
-Where the runtime lists it (nare 2026.12.1), every invocation also sets
+Where the runtime lists it (nare 2026.12.3), every invocation also sets
 `--budget-wrapup`: the configured
 [`budgets.wrapup`](config.md#final-answer-turn-before-the-budget) share on a
 panel discovery session without assessment, and `off` on every other session,
@@ -117,7 +117,7 @@ correction turn and route preflight. nare's
 command-line default for the option is 0.85, and a run that answers on that
 final turn ends `done` with stop reason `budget_wrapup`, which Scrutare records
 as `partial`, reason `stopped_early`, never `complete`. Inspection refuses a
-runtime from 2026.12.1 on that does not list the option. Replay checks, by the
+runtime from 2026.12.3 on that does not list the option. Replay checks, by the
 release each session recorded rather than by the flag itself, that every session
 on such a runtime sent the value its kind is owed once, that none on an earlier
 runtime sent it, and that each correction sent `off`.
@@ -377,7 +377,7 @@ and replay contracts.
 ## Offline installed CLI proof
 
 Set `SCRUTARE_TEST_NARE_EXECUTABLE` to the absolute installed console path for
-nare 2026.12.1, then run:
+nare 2026.12.3, then run:
 
 ```sh
 uv run --python 3.10 --locked --extra dev pytest tests/test_nare_cli_integration.py
