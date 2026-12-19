@@ -96,7 +96,7 @@ below fresh input.
 
 A persona that reaches its token budget used to stop with nothing: whatever it had
 found was lost, and on a large change every persona could stop that way (#194).
-From nare 2026.12.1 a session can get one final answer turn before its budget
+From nare 2026.12.3 a session can get one final answer turn before its budget
 stops it. `budgets.wrapup` is the share of each session's budget at which nare
 makes the next turn that final turn: tools disabled, and the model told to answer
 now with what it has found. nare also takes it earlier when the next turn is
@@ -114,7 +114,7 @@ ineligible, and fail a review that used to post. The tool-free citation and
 protocol correction turns and the route preflight request also send `off`: each
 is already a single answer turn. Scrutare always sends the option explicitly to
 a runtime that lists it, so a later nare default never changes a review. A
-runtime older than 2026.12.1 does not list the option and is sent nothing; it has
+runtime older than 2026.12.3 does not list the option and is sent nothing; it has
 no final turn.
 
 An answer on the final turn ends nare's run `done` with stop reason
@@ -124,7 +124,7 @@ names the persona as stopped early and never approves
 ([panel](panel.md), [outcomes](session-fanout.md)). A final turn that does not
 give an accepted answer ends as a budget stop, as before.
 
-nare 2026.12.1 can also count cache reads at a weight against the budget
+nare 2026.12.3 can also count cache reads at a weight against the budget
 (`--budget-cache-read-weight`). Scrutare does not send it, so every token
 counts in full, as before. The review ledger grants each session its share of
 `budgets.review_max_tokens` and settles it on nare's raw reported usage; a
@@ -252,7 +252,7 @@ fields; an override can set it alone or clear an inherited value with `null`.
 It is refused before any session launches when the nare runtime does not
 advertise the capability for that rail's provider: the openai rail from nare
 2026.10.12, the anthropic rail on contract 3 or later runtimes that list it (the pinned
-2026.12.1 does). Use it only with a backend that enforces `response_format`
+2026.12.3 does). Use it only with a backend that enforces `response_format`
 json_schema, such as vLLM; an OpenAI-compatible server that ignores the field
 answers unconstrained, and validation still decides.
 
@@ -1010,7 +1010,7 @@ A session's record:
 | `tokens`, `output_tokens` | The session's `usage.total` and `usage.output` |
 | `retries`, `retry_wait_seconds` | Resent requests and the waits nare announced before them (`detail.retry.wait`) |
 | `capacity_wait_seconds`, `capacity_slot_wait_seconds` | The session's recorded [capacity](#capacity-queueing-opt-in) waits, 0 without the block |
-| `requests` | nare's [request timing](https://github.com/ViviDynamics/nare/blob/2026.12.1/docs/contract.md#request-timing) summed over the session's invocations, or `null` when no result line carried it |
+| `requests` | nare's [request timing](https://github.com/ViviDynamics/nare/blob/2026.12.3/docs/contract.md#request-timing) summed over the session's invocations, or `null` when no result line carried it |
 | `first_token_seconds` | Mean time to first token: `requests.first_token_seconds` over `requests.first_tokens`, `null` with none |
 | `decode_tokens_per_second` | `requests.generation_output_tokens` over `requests.generation_seconds`, `null` when that is zero or `null` |
 

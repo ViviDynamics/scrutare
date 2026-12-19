@@ -1,5 +1,5 @@
 # The nare release every Scrutare installation uses: CI, release, the Action image,
 # the smoke scripts and the installed tests. scripts/bump-nare.py rewrites it.
 # Plain KEY=value lines, so sh (`. ./nare.pin`), Docker and Python read it alike.
-NARE_RELEASE=2026.12.1
-NARE_COMMIT=2193c0e24eec283dc8a353c500501cc066995e57
+NARE_RELEASE=2026.12.3
+NARE_COMMIT=3a5f1f57eecd3502d5d881e1c8a86efe2e1b3619
