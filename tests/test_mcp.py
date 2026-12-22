@@ -3,7 +3,6 @@
 import asyncio
 import importlib
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -112,6 +111,8 @@ def test_installed_mcp_matches_cli_real_sessions(tmp_path, installed, wheel_cli)
     from test_nare_cli_integration import offline_runtime, text
     from test_review_inputs import SOURCE
 
+    from scrutare.engine.timing import footer_line
+
     _, python, console, _ = wheel_cli
     runtime = offline_runtime(tmp_path, installed)
     (tmp_path / "offline-spec.json").write_text(json.dumps({
@@ -134,6 +135,7 @@ def test_installed_mcp_matches_cli_real_sessions(tmp_path, installed, wheel_cli)
     env = {"PATH": f"{binary}:/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "C.UTF-8",
            "SCRUTARE_GH_SPEC": str(spec), "SCRUTARE_GH_LOG": str(tmp_path / "gh.jsonl")}
     outputs = []
+    payloads = []
     runs = []
     for name in ("cli", "mcp"):
         working = tmp_path / name
@@ -162,18 +164,25 @@ def test_installed_mcp_matches_cli_real_sessions(tmp_path, installed, wheel_cli)
         assert (run / "sessions/senior-dev/attempt-0001/session.json").is_file()
         posting = json.loads((run / "posting.json").read_bytes())
         marker = posting["run_id"]
-        # Wall clock is a measurement: the two runs agree on everything but the seconds.
+        # Each surface must report its own measured time. Only the elapsed
+        # seconds and the run marker can differ between the two reviews.
+        timing = data["timing"]
+        measured = footer_line(timing)
+        normalized = footer_line({**timing, "wall_seconds": 0, "session_wall_seconds": 0})
+        payload = (run / "review-payload.json").read_text()
+        assert json.loads(payload)["body"].count(measured) == 1
+        assert json.dumps(data).count(measured) == 1
+        payloads.append(payload.replace(measured, normalized).replace(marker, "RUN_ID"))
         for field in ("wall_seconds", "session_wall_seconds", "longest_session_seconds"):
             assert data["timing"].pop(field) >= 0
         for rail in data["timing"]["rails"]:
             assert rail.pop("session_wall_seconds") >= 0
-        text = re.sub(r"Review wall time: [0-9a-z ]+, ([0-9]+ sessions?) \([0-9a-z ]+ summed",
-                      r"Review wall time: T, \1 (T summed", json.dumps(data))
+        text = json.dumps(data).replace(measured, normalized)
         outputs.append(json.loads(text.replace(marker, "RUN_ID")))
         runs.append(run)
     assert outputs[0] == outputs[1]
+    assert payloads[0] == payloads[1]
     markers = [json.loads((run / "posting.json").read_bytes())["run_id"] for run in runs]
-    for artifact in ("findings.json", "verdict.json", "review-payload.json",
-                     "config.yaml", "diff.patch"):
+    for artifact in ("findings.json", "verdict.json", "config.yaml", "diff.patch"):
         assert (runs[0] / artifact).read_text().replace(markers[0], "RUN_ID") == (
             runs[1] / artifact).read_text().replace(markers[1], "RUN_ID")
