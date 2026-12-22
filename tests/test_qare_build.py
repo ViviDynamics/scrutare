@@ -20,11 +20,11 @@ def test_qa_build_uses_the_pinned_runtime_without_cloning():
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
 
 
-def test_qa_vm_only_allows_the_package_hosts():
+def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
     assert caller["with"]["execute-vm"] == "block"
     assert caller["uses"].endswith("@" + caller["with"]["qare-ref"])
     profile = yaml.safe_load((ROOT / ".qa/config.yml").read_text())
     assert sorted(profile["outbound"]["hosts"]) == [
-        "deb.debian.org", "files.pythonhosted.org", "pypi.org",
+        "_http._tcp.deb.debian.org", "deb.debian.org", "files.pythonhosted.org", "pypi.org",
     ]
