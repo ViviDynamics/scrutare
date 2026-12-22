@@ -33,3 +33,11 @@ The stack makes no outbound call. The reconcile loop that asks GitHub for
 missed webhooks is off, the one listed installation and model origin are
 placeholders, and no review is ever queued, so the worker never starts a run
 that would reach GitHub or a model.
+
+The GitHub-hosted execute job uses QARE's VM with `execute-vm: block`.
+The build can fetch Debian and Python packages from `deb.debian.org`,
+`pypi.org` and `files.pythonhosted.org`. QARE imports the base images
+before boot. The QA image copies only the installed nare environment from
+a published linux/amd64 Scrutare image pinned by digest. It builds Scrutare
+from this checkout. When updating `nare.pin`, choose an image that carries
+that release. A mismatch stops the build.
