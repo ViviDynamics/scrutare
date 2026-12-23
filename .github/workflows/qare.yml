@@ -25,10 +25,10 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.53
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.56
     with:
       # Keep the runtime and reusable workflow on the same release.
-      qare-ref: '2026.12.53'
+      qare-ref: '2026.12.56'
       execute-vm: block
       # The planner and judge use QARE's model alias. The code reviewer
       # selects its own model in the Scrutare configuration.
