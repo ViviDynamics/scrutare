@@ -10,6 +10,13 @@ app:
 # no criterion here needs a signed-in browser. The stack dials nothing outside itself (see
 # compose.qa.yaml and QA.md, Egress), so it has no stub.
 stubs: []
+# Only the image build fetches packages. QARE supplies the pinned images offline.
+outbound:
+  hosts:
+    - _http._tcp.deb.debian.org # APT checks this SRV record before downloading.
+    - deb.debian.org
+    - pypi.org
+    - files.pythonhosted.org
 visual:
   widths: [1280]
   themes: [light]

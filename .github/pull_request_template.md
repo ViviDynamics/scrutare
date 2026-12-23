@@ -1,0 +1,15 @@
+## What changed
+
+<!-- Describe the change and link the issue it closes, if any. -->
+
+<!--
+QARE checks criteria from linked issues first. If those issues have no criteria,
+replace this comment with the heading below and one bullet per observable result.
+For example, “A request without a bearer token returns HTTP 401.” Name a relevant test when you know one.
+
+## Acceptance criteria
+-->
+
+## How to verify
+
+<!-- Describe the steps you ran and what you observed. -->
