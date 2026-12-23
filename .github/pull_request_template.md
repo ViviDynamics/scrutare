@@ -5,6 +5,7 @@
 <!--
 QARE checks criteria from linked issues first. If those issues have no criteria,
 replace this comment with the heading below and one bullet per observable result.
+You can also add them later. Saving a description edit reruns QARE on the same commit.
 For example, “A request without a bearer token returns HTTP 401.” Name a relevant test when you know one.
 
 ## Acceptance criteria
