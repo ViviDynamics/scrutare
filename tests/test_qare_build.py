@@ -20,6 +20,18 @@ def test_qa_build_uses_the_pinned_runtime_without_cloning():
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
 
 
+def test_description_edits_verify_without_title_edits_cancelling_active_runs():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize", "edited"}
+    assert workflow["jobs"]["qare"]["if"] == (
+        "github.event.action != 'edited' || github.event.changes.body != null"
+    )
+    group = workflow["concurrency"]["group"]
+    assert "github.event.action == 'edited' && github.event.changes.body == null" in group
+    assert "github.run_id) || github.ref" in group
+
+
 def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
     assert caller["with"]["execute-vm"] == "block"

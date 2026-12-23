@@ -6,17 +6,19 @@ name: QARE
 # GitHub-hosted runners. The main lane is not enabled yet.
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: qare-${{ github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
   qare:
+    if: github.event.action != 'edited' || github.event.changes.body != null
     permissions:
       actions: read
       checks: write
