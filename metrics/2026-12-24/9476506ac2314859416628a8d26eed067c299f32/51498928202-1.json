@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T04:00:37.513Z",
+  "runId": "pr-218",
+  "startedAt": "2026-12-24T03:47:12.599Z",
+  "finishedAt": "2026-12-24T03:48:01.858Z",
+  "wallMs": 49259,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-9a87206e6c648130",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2e588376c82cdddc",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: Only real CI can show this. The nightly schedule (13 5 * * * UTC) and the on-demand workflow_dispatch fire as GitHub Actions runs on the default branch after merge, and 'push and PR activity cannot cause a run on the evidence branch' is the absence of real CI runs on qa-assets; a check inside this pull request run can neither schedule nor dispatch a workflow nor observe runs that must not start, and it cannot show that a future run passes. The pytest suite, which takes a filter, runs tests/test_app.py inside the app stack; none of its tests covers this criterion because they exercise webhook admission behaviour (signatures, durable job queueing), not the workflow's schedule, dispatch, or trigger behaviour on the evidence branch, and no test executed inside the stack can observe a scheduled or dispatched run on the default branch. A static check of the workflow text, such as the test of .github/workflows/qare.yml in tests/test_qare_build.py, would show only the configuration, not that the workflow runs nightly and on demand; and running the webhook-admission suite in this pull request run would show only this run's stack passing, not a default-branch scheduled or dispatched run."
+      },
+      {
+        "id": "c-afccd822b18942b1",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason error), so there is no plan: the model call failed (HTTP 429, after 7 attempts))"
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 13675,
+      "outputTokens": 22557
+    },
+    "judge": {
+      "inputTokens": 10146,
+      "outputTokens": 6862
+    }
+  },
+  "context": {
+    "pr": 218
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T03:16:55Z",
+      "completedAt": "2026-12-24T03:17:16Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T03:17:23Z",
+      "completedAt": "2026-12-24T03:45:58Z",
+      "wallMs": 1715000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T03:46:03Z",
+      "completedAt": "2026-12-24T03:48:13Z",
+      "wallMs": 130000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T03:48:30Z",
+      "completedAt": "2026-12-24T04:00:40Z",
+      "wallMs": 730000
+    }
+  ]
+}
