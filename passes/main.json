@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1",
+  "passes": {
+    "webhook-admission": {
+      "sha": "3e88e5471bdd2c2275d41ec8c198e43265a17c89",
+      "at": "2026-12-24T12:21:17Z",
+      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/51583945950/attempts/1",
+      "recordedAt": "2026-12-24T12:26:41.255Z",
+      "entry": "sha256:c273d9c0556d4326a1d46c81304424aa56d48d3ac09e8e5c98de4bfe48051a3e"
+    }
+  }
+}
