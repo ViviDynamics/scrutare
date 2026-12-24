@@ -2,6 +2,9 @@
 
 import json
 import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -43,24 +46,55 @@ def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     ]
 
 
-def test_main_runs_the_webhook_admission_suite_nightly_and_records_passes():
+def test_nightly_and_manual_main_runs_use_the_qa_stack_and_exclude_qa_assets():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     assert "workflow_dispatch" in events and "push" not in events
     assert events["schedule"] == [{"cron": "13 5 * * *"}]
-    settings = workflow["jobs"]["qare"]["with"]
-    assert settings["main-lane"] == "true"
-    assert settings["main-lane-dry-run"] == "false"
-    assert settings["main-lane-record-passes"] == "true"
+    assert events["pull_request"]["branches-ignore"] == ["qa-assets"]
+    caller = workflow["jobs"]["qare"]
+    assert caller["with"]["main-lane"] == "true"
+    # The reusable workflow limits main runs to the repository's default branch.
+    assert caller["uses"] == (
+        "ViviDynamics/qare/.github/workflows/pipeline.yml@" + caller["with"]["qare-ref"]
+    )
+    boot = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["app"]["boot"]
+    assert (boot["compose"], boot["service"]) == ("compose.qa.yaml", "app")
+
+
+def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes(tmp_path):
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
-    entry = next(item for item in entries if item["criterion"] == "webhook-admission")
+    (entry,) = [item for item in entries if item["criterion"] == "webhook-admission"]
     assert entry["status"] == "active"
+    assert entry["proof"] == "command"
     assert entry["checks"] == ["suite:webhook-admission"]
+    name = entry["checks"][0].removeprefix("suite:")
     suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
-    suite = next(item for item in suites if item["name"] == "webhook-admission")
-    assert "filter" not in suite
+    (suite,) = [item for item in suites if item["name"] == name]
+    assert suite["kind"] == "command" and "filter" not in suite
+    tests = [
+        "tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs",
+        "tests/test_app.py::test_invalid_signatures_never_admit",
+    ]
     assert suite["command"] == (
         "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest "
-        "tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs "
-        "tests/test_app.py::test_invalid_signatures_never_admit"
+        + " ".join(tests)
     )
+
+    # Run the two known selectors directly. Never execute a shell command from the profile.
+    report = tmp_path / "webhook.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--junitxml", str(report), *tests],
+        cwd=ROOT, check=True, timeout=60,
+    )
+    cases = ET.parse(report).findall(".//testcase")
+    names = [case.attrib["name"].split("[")[0] for case in cases]
+    assert tests[0].split("::")[1] in names
+    assert names.count(tests[1].split("::")[1]) >= 3
+    assert all(case.find("skipped") is None for case in cases)
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    settings = workflow["jobs"]["qare"]["with"]
+    assert settings["main-lane-dry-run"] == "false"
+    assert settings["main-lane-record-passes"] == "true"

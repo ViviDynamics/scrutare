@@ -6,6 +6,7 @@ name: QARE
 # GitHub-hosted runners.
 on:
   pull_request:
+    branches-ignore: [qa-assets]
     types: [opened, reopened, synchronize, edited]
   # One nightly run on the default branch. No push trigger on qa-assets.
   schedule:

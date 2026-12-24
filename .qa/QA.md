@@ -54,3 +54,13 @@ The ledger selects this suite without a planner. See the workflow's
 evidence for the result. QARE records passes on `qa-assets` and updates
 one issue per finding until recovery. Change the criterion through a
 reviewed ledger import.
+
+Pushes and pull requests targeting `qa-assets` cannot start this workflow.
+To check the wiring separately from webhook behaviour, use these `pytest`
+suite filters in the QA stack.
+
+- `tests/test_qare_build.py::test_nightly_and_manual_main_runs_use_the_qa_stack_and_exclude_qa_assets`
+  checks the caller, trigger restrictions and Compose service.
+- `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
+  resolves the active ledger entry, runs its exact cases against temporary job
+  stores and checks the publishing settings. It makes no GitHub writes.
