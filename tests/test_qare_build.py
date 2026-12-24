@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -52,6 +53,13 @@ def test_pr_planner_groups_three_criteria_and_judges_each_separately():
     inputs = workflow["jobs"]["qare"]["with"]
     assert inputs.get("plan-batch-size") == "3"
     assert inputs.get("verify-batch-size", "1") == "1"
+
+
+def test_grouped_planning_leaves_room_for_the_answer_after_reasoning():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    assert inputs.get("max-output-tokens") == "32768"
+    assert inputs.get("nare-context-window") == "262144"
 
 
 def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
@@ -113,6 +121,22 @@ def test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_asse
         record_testsuite_property(key, inputs[key])
 
 
+def _report_original_rehearsal(suite, record_testsuite_property):
+    # Only the public summary belongs in JUnit. The raw publisher log stays private.
+    summary = json.loads((ROOT / "docs/plans/2026-12-23-webhook-rehearsal.json").read_text())
+    assert summary["suite"] == suite["name"] and summary["cases_passed"] == 4
+    assert summary["proposed_passes"] == 1 and summary["proposed_issue_changes"] == 0
+    assert summary["first_live_settings_commit"] == "5a60c09"
+    times = ("suite_finished_at", "publisher_dry_run_log_modified_at", "committed_at")
+    finished, logged, committed = (
+        datetime.strptime(summary[key], "%Y-%m-%dT%H:%M:%SZ") for key in times
+    )
+    assert finished <= logged < committed
+    for key in (*times, "suite", "cases_passed", "proposed_passes", "proposed_issue_changes",
+                "first_live_settings_commit"):
+        record_testsuite_property("original_" + key, summary[key])
+
+
 def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes(
     tmp_path, record_testsuite_property,
 ):
@@ -135,3 +159,4 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     record_testsuite_property("command", suite["command"])
     record_testsuite_property("passed_cases", len(cases))
     record_testsuite_property("rejected_signatures", names.count(tests[1].split("::")[1]))
+    _report_original_rehearsal(suite, record_testsuite_property)

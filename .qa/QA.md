@@ -62,7 +62,9 @@ this repository's `qa-assets` branch. Other PRs run with the main lane
 disabled, including PRs from a fork with a branch of the same name.
 
 On PRs, QARE plans up to three criteria together and verifies each
-separately. If the planner hits its output limit, all three can remain
+separately. Each turn can use up to 32,768 tokens for reasoning and the
+answer within a 262,144-token context window. A long turn can cost more.
+If the planner cannot return a valid plan, all three criteria can remain
 unverified. The nightly ledger still selects its suite directly.
 
 Use a distinct check for each behavior in the QA stack.
@@ -76,5 +78,6 @@ Use a distinct check for each behavior in the QA stack.
 - The `pytest` filter `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
   resolves the active ledger entry, runs its exact cases against temporary job
   stores and reports the configured command, pass count and signature rejections
-  in JUnit. It makes no GitHub writes. The [activation plan](../docs/plans/2026-12-23-webhook-admission.md#rehearsal-before-activation)
-  records the dry run before publication was enabled.
+  in JUnit. It makes no GitHub writes. The report also checks the order
+  of the original rehearsal, the publisher's dry run and the first PR
+  commit with live settings. See the [activation plan](../docs/plans/2026-12-23-webhook-admission.md#rehearsal-before-activation).

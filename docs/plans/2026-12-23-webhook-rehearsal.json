@@ -1,0 +1,10 @@
+{
+  "suite": "webhook-admission",
+  "cases_passed": 4,
+  "suite_finished_at": "2026-12-24T00:52:32Z",
+  "publisher_dry_run_log_modified_at": "2026-12-24T00:53:05Z",
+  "proposed_passes": 1,
+  "proposed_issue_changes": 0,
+  "first_live_settings_commit": "5a60c09",
+  "committed_at": "2026-12-24T00:54:33Z"
+}
