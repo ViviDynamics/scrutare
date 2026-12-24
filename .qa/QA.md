@@ -44,3 +44,13 @@ QARE imports the base images before boot. The QA image copies only the
 installed nare environment from a published linux/amd64 Scrutare image
 pinned by digest. It builds Scrutare from this checkout. When updating
 `nare.pin`, choose an image that carries that release. A mismatch stops the build.
+
+## Standing check on main
+
+The `webhook-admission` suite runs nightly (`13 5 * * *` UTC) and on manual dispatch
+of the QARE workflow on main. A valid signed pull request delivery queues one durable job even on redelivery. A missing or invalid webhook signature queues no job.
+
+The ledger selects this suite without a planner. See the workflow's
+evidence for the result. QARE records passes on `qa-assets` and updates
+one issue per finding until recovery. Change the criterion through a
+reviewed ledger import.
