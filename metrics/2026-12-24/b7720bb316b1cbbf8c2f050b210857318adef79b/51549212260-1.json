@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T09:29:31.016Z",
+  "runId": "pr-218",
+  "startedAt": "2026-12-24T09:14:06.751Z",
+  "finishedAt": "2026-12-24T09:15:04.950Z",
+  "wallMs": 58199,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-9a87206e6c648130",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2e588376c82cdddc",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: its only check is another criterion's, after one correction: criterion c-2e588376c82cdddc leans only on suite pytest with filter tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets, inferred, which criterion c-afccd822b18942b1 uses to show its own subject"
+      },
+      {
+        "id": "c-afccd822b18942b1",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "proven": 2,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 51735,
+      "outputTokens": 46724
+    },
+    "judge": {
+      "inputTokens": 34152,
+      "outputTokens": 21082
+    }
+  },
+  "context": {
+    "pr": 218
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T08:49:58Z",
+      "completedAt": "2026-12-24T08:50:23Z",
+      "wallMs": 25000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T08:50:30Z",
+      "completedAt": "2026-12-24T09:12:52Z",
+      "wallMs": 1342000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T09:12:58Z",
+      "completedAt": "2026-12-24T09:15:15Z",
+      "wallMs": 137000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T09:15:34Z",
+      "completedAt": "2026-12-24T09:29:35Z",
+      "wallMs": 841000
+    }
+  ]
+}
