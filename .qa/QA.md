@@ -45,15 +45,25 @@ installed nare environment from a published linux/amd64 Scrutare image
 pinned by digest. It builds Scrutare from this checkout. When updating
 `nare.pin`, choose an image that carries that release. A mismatch stops the build.
 
-## Standing check on main
+## Standing checks on main
 
-The `webhook-admission` suite runs nightly (`13 5 * * *` UTC) and on manual dispatch
-of the QARE workflow on main. A valid signed pull request delivery queues one
-durable job even on redelivery. A missing or invalid webhook signature queues no job.
+Three suites run nightly (`13 5 * * *` UTC) and on manual dispatch
+of the QARE workflow on main.
 
-The ledger selects this suite without a planner. See the workflow's
+- `webhook-admission` checks that a signed delivery queues one durable job
+  even on redelivery. A missing or invalid signature queues no job.
+- `draft-reviews` pushes three draft revisions. Marking the draft ready twice
+  must produce one review of the last revision, with none while in draft.
+- `required-checks` checks that a failed revision stays on hold, including
+  after another check event. The next eligible revision gets one review.
+
+The last two suites run the worker against a temporary job store, simulated
+GitHub events and a local review recorder. Their JUnit reports include review
+counts and whether the worker selected the expected revision.
+
+The ledger selects these suites without a planner. See the workflow's
 evidence for the result. QARE records passes on `qa-assets` and updates
-one issue per finding until recovery. Change the criterion through a
+one issue per finding until recovery. Change criteria through a
 reviewed ledger import.
 
 Only scheduled and manual runs on the default branch can publish findings

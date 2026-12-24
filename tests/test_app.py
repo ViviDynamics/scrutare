@@ -542,7 +542,9 @@ def check_suite(head, *, number=12, repository_id=7, action="completed"):
                  "base": {"repo": {"id": repository_id}}}]}}
 
 
-def test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head(tmp_path):
+def test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head(
+    tmp_path, record_testsuite_property,
+):
     """A draft with three pushes and then `ready_for_review` produces exactly one review,
     of the final head."""
     store = JobStore(tmp_path / "jobs.sqlite")
@@ -556,6 +558,8 @@ def test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head(
         held = store.get(jobs[-1]["id"])
         assert (held["status"], held["result"]) == ("held", {"reason": "draft", "head": head})
     assert cli.reviewed == []
+    record_testsuite_property("draft_pushes", len(jobs))
+    record_testsuite_property("draft_reviews", len(cli.reviewed))
     # Each push replaced the held head before it, so the job table holds one waiting head.
     assert [store.get(job["id"])["status"] for job in jobs] == ["superseded", "superseded",
                                                                 "held"]
@@ -570,9 +574,13 @@ def test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head(
     deliver(tmp_path, store, payload("ready_for_review", "c" * 40))
     assert not work(tmp_path, store, client, cli)
     assert cli.reviewed == ["c" * 40]
+    record_testsuite_property("ready_reviews_after_redelivery", len(cli.reviewed))
+    record_testsuite_property("only_final_revision", cli.reviewed == ["c" * 40])
 
 
-def test_required_checks_hold_a_red_head_and_review_the_next_green_head(tmp_path):
+def test_required_checks_hold_a_red_head_and_review_the_next_green_head(
+    tmp_path, record_testsuite_property,
+):
     """With `require_checks`, a red head produces no review and the next green head is
     reviewed."""
     store = JobStore(tmp_path / "jobs.sqlite")
@@ -592,6 +600,8 @@ def test_required_checks_hold_a_red_head_and_review_the_next_green_head(tmp_path
     assert work(tmp_path, store, client, cli)
     assert store.get(red["id"])["result"]["reason"] == "checks_failed"
     assert cli.reviewed == []
+    record_testsuite_property("hold_reason", held["result"]["reason"])
+    record_testsuite_property("failed_revision_reviews", len(cli.reviewed))
     client.check("b" * 40, "test", "completed", "success")
     client.check("b" * 40, "lint", "completed", "skipped")
     green = push(tmp_path, store, client, "b" * 40)
@@ -599,6 +609,8 @@ def test_required_checks_hold_a_red_head_and_review_the_next_green_head(tmp_path
     assert cli.reviewed == ["b" * 40]
     assert store.get(green["id"])["status"] == "posted"
     assert store.get(red["id"])["status"] == "superseded"
+    record_testsuite_property("eligible_revision_reviews", len(cli.reviewed))
+    record_testsuite_property("only_next_revision", cli.reviewed == ["b" * 40])
     assert client.check_reads == [("a" * 40, ("test", "lint"))] * 2 + [
         ("b" * 40, ("test", "lint"))]
 

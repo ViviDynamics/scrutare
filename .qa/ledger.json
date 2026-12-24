@@ -2,6 +2,30 @@
   "entries": [
     {
       "checks": [
+        "suite:draft-reviews"
+      ],
+      "criterion": "draft-reviews",
+      "proof": "command",
+      "source": [
+        "https://github.com/ViviDynamics/scrutare/issues/219"
+      ],
+      "status": "active",
+      "text": "With draft reviews disabled, pushes to a draft produce no reviews. Marking the pull request ready produces exactly one review of its final revision."
+    },
+    {
+      "checks": [
+        "suite:required-checks"
+      ],
+      "criterion": "required-checks",
+      "proof": "command",
+      "source": [
+        "https://github.com/ViviDynamics/scrutare/issues/219"
+      ],
+      "status": "active",
+      "text": "With required checks enabled, a revision that fails a required check receives no review. The next eligible revision receives exactly one review."
+    },
+    {
+      "checks": [
         "suite:webhook-admission"
       ],
       "criterion": "webhook-admission",
@@ -22,8 +46,17 @@
       "reason": "Activate the maintainer-approved standing check for #217",
       "criteria": [],
       "digest": "sha256:1f2112375d93e25393b50c521331e68670904c1dc8dadaaa813e35764d63b351"
+    },
+    {
+      "seq": 2,
+      "kind": "import",
+      "actor": "Codex",
+      "timestamp": "2026-12-24T14:07:51.703Z",
+      "reason": "Add the two owner-approved nightly suites from #219",
+      "criteria": [],
+      "digest": "sha256:2c69dfe6899ba0e465ea365d390d7ff6f4d5a0742dd2d6544816543f0197e772"
     }
   ],
   "schemaVersion": "1",
-  "integrity": "sha256:7666cde4143ee201d9845a82f6a68f7e3dd1459b3254e3ce246a5cbb3f8419b8"
+  "integrity": "sha256:fed221adf58db29493f80bcb9fc404daf558635176b5a95cf6b3616990946fa2"
 }
