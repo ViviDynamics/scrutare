@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T07:23:56.960Z",
+  "runId": "pr-218",
+  "startedAt": "2026-12-24T07:16:28.684Z",
+  "finishedAt": "2026-12-24T07:17:36.837Z",
+  "wallMs": 68153,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-9a87206e6c648130",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2e588376c82cdddc",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-afccd822b18942b1",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: its only check is another criterion's, after one correction: criterion c-afccd822b18942b1 leans only on suite webhook-admission, inferred, which criterion c-9a87206e6c648130 uses to show its own subject; criterion c-afccd822b18942b1 leans only on suite pytest with filter tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes, inferred, which criterion c-2e588376c82cdddc uses to show its own subject"
+      }
+    ],
+    "counts": {
+      "proven": 2,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 44796,
+      "outputTokens": 38237
+    },
+    "judge": {
+      "inputTokens": 19031,
+      "outputTokens": 11582
+    }
+  },
+  "context": {
+    "pr": 218
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T06:57:04Z",
+      "completedAt": "2026-12-24T06:57:29Z",
+      "wallMs": 25000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T06:57:35Z",
+      "completedAt": "2026-12-24T07:15:08Z",
+      "wallMs": 1053000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T07:15:16Z",
+      "completedAt": "2026-12-24T07:17:45Z",
+      "wallMs": 149000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T07:17:53Z",
+      "completedAt": "2026-12-24T07:24:00Z",
+      "wallMs": 367000
+    }
+  ]
+}
