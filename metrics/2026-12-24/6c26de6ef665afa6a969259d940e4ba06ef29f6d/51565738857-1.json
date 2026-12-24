@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T10:41:21.709Z",
+  "runId": "pr-218",
+  "startedAt": "2026-12-24T10:39:54.969Z",
+  "finishedAt": "2026-12-24T10:40:54.354Z",
+  "wallMs": 59385,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-9a87206e6c648130",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason schema_violation, the answer did not satisfy its schema after nare asked again once naming the error), so there is no plan)"
+      },
+      {
+        "id": "c-2e588376c82cdddc",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason schema_violation, the answer did not satisfy its schema after nare asked again once naming the error), so there is no plan)"
+      },
+      {
+        "id": "c-afccd822b18942b1",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason schema_violation, the answer did not satisfy its schema after nare asked again once naming the error), so there is no plan)"
+      }
+    ],
+    "counts": {
+      "unverified": 3
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 28183,
+      "outputTokens": 19994
+    }
+  },
+  "context": {
+    "pr": 218
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T10:28:51Z",
+      "completedAt": "2026-12-24T10:29:13Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T10:29:19Z",
+      "completedAt": "2026-12-24T10:38:38Z",
+      "wallMs": 559000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T10:38:46Z",
+      "completedAt": "2026-12-24T10:41:03Z",
+      "wallMs": 137000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T10:41:09Z",
+      "completedAt": "2026-12-24T10:41:24Z",
+      "wallMs": 15000
+    }
+  ]
+}
