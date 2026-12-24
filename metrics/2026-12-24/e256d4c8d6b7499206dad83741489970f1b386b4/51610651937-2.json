@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T15:15:33.332Z",
+  "runId": "pr-220",
+  "startedAt": "2026-12-24T15:13:55.850Z",
+  "finishedAt": "2026-12-24T15:14:54.135Z",
+  "wallMs": 58285,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-efb0b59b50ade831",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason error), so there is no plan: the model call failed (HTTP 429, after 7 attempts))"
+      },
+      {
+        "id": "c-e93a68163abd3266",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason error), so there is no plan: the model call failed (HTTP 429, after 7 attempts))"
+      }
+    ],
+    "counts": {
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.64",
+  "model": {
+    "plan": {
+      "inputTokens": 0,
+      "outputTokens": 0
+    }
+  },
+  "context": {
+    "pr": 220
+  },
+  "jobs": [
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T15:10:47Z",
+      "completedAt": "2026-12-24T15:12:41Z",
+      "wallMs": 114000
+    },
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T15:03:46Z",
+      "completedAt": "2026-12-24T15:04:08Z",
+      "wallMs": 22000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T15:12:48Z",
+      "completedAt": "2026-12-24T15:15:04Z",
+      "wallMs": 136000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T15:15:11Z",
+      "completedAt": "2026-12-24T15:15:37Z",
+      "wallMs": 26000
+    }
+  ]
+}
