@@ -21,6 +21,8 @@ visual:
   widths: [1280]
   themes: [light]
 suites:
+  - { name: draft-reviews, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit tests/test_app.py::test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head", kind: command }
+  - { name: required-checks, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit tests/test_app.py::test_required_checks_hold_a_red_head_and_review_the_next_green_head", kind: command }
   - { name: webhook-admission, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs tests/test_app.py::test_invalid_signatures_never_admit", kind: command }
   - { name: app, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest tests/test_app.py", kind: command }
   - { name: pytest, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit {{test}}", kind: command, filter: test, report: junit-xml }

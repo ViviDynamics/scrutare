@@ -35,13 +35,13 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.61
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.64
     with:
       # The reusable workflow takes strings. PRs cannot publish main findings or passes.
       main-lane: ${{ toJSON(github.event_name != 'pull_request') }}
       main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
       main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
-      qare-ref: '2026.12.61'
+      qare-ref: '2026.12.64'
       # Let the planner see related criteria together and assign distinct checks.
       plan-batch-size: '3'
       # Reasoning and the JSON answer share the output limit. The first

@@ -160,3 +160,32 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     record_testsuite_property("passed_cases", len(cases))
     record_testsuite_property("rejected_signatures", names.count(tests[1].split("::")[1]))
     _report_original_rehearsal(suite, record_testsuite_property)
+
+
+def test_nightly_suites_use_the_verified_release_and_report_named_cases():
+    caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
+    ref = caller["with"]["qare-ref"]
+    assert caller["uses"] == f"ViviDynamics/qare/.github/workflows/pipeline.yml@{ref}"
+    assert re.fullmatch(r"20[0-9]{2}\.[0-9]+\.[0-9]+", ref)
+    assert tuple(map(int, ref.split("."))) >= (2026, 12, 64)
+
+    entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
+    suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
+    selected = {
+        "draft-reviews": (
+            "tests/test_app.py::"
+            "test_draft_pushes_are_held_and_ready_for_review_reviews_only_the_final_head"
+        ),
+        "required-checks": (
+            "tests/test_app.py::"
+            "test_required_checks_hold_a_red_head_and_review_the_next_green_head"
+        ),
+    }
+    prefix = "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit "
+    for name, test in selected.items():
+        (entry,) = [item for item in entries if item["criterion"] == name]
+        assert entry["status"] == "active" and entry["proof"] == "command"
+        assert entry["checks"] == ["suite:" + name]
+        (suite,) = [item for item in suites if item["name"] == name]
+        assert suite["kind"] == "command" and "filter" not in suite
+        assert suite["command"] == prefix + test
