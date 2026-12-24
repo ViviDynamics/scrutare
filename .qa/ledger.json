@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "checks": [
+        "suite:webhook-admission"
+      ],
+      "criterion": "webhook-admission",
+      "proof": "command",
+      "source": [
+        "https://github.com/ViviDynamics/scrutare/issues/217"
+      ],
+      "status": "active",
+      "text": "A valid signed pull request delivery queues one durable job even on redelivery. A missing or invalid webhook signature queues no job."
+    }
+  ],
+  "changes": [
+    {
+      "seq": 1,
+      "kind": "import",
+      "actor": "Codex",
+      "timestamp": "2026-12-24T00:50:01.006Z",
+      "reason": "Activate the maintainer-approved standing check for #217",
+      "criteria": [],
+      "digest": "sha256:1f2112375d93e25393b50c521331e68670904c1dc8dadaaa813e35764d63b351"
+    }
+  ],
+  "schemaVersion": "1",
+  "integrity": "sha256:7666cde4143ee201d9845a82f6a68f7e3dd1459b3254e3ce246a5cbb3f8419b8"
+}

@@ -21,9 +21,12 @@ visual:
   widths: [1280]
   themes: [light]
 suites:
+  - { name: webhook-admission, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs tests/test_app.py::test_invalid_signatures_never_admit", kind: command }
   - { name: app, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest tests/test_app.py", kind: command }
   - { name: pytest, command: "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit {{test}}", kind: command, filter: test, report: junit-xml }
 base:
   # Compare every criterion at the base, including ones this pull request introduces.
   criteria: all
 flavour: core
+findings:
+  fallback: Jason733i

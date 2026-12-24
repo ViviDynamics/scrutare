@@ -1,6 +1,11 @@
 """The hosted QA build runs without access to GitHub."""
 
+import json
 import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -20,16 +25,41 @@ def test_qa_build_uses_the_pinned_runtime_without_cloning():
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
 
 
+def _assert_trigger_guard(caller):
+    pr = (
+        "github.event_name == 'pull_request' && "
+        "(github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) && "
+        "(github.event.action != 'edited' || github.event.changes.body != null)"
+    )
+    main = (
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && "
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+    )
+    assert caller["if"] == f"({pr}) || ({main})"
+
+
 def test_description_edits_verify_without_title_edits_cancelling_active_runs():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize", "edited"}
-    assert workflow["jobs"]["qare"]["if"] == (
-        "github.event.action != 'edited' || github.event.changes.body != null"
-    )
+    _assert_trigger_guard(workflow["jobs"]["qare"])
     group = workflow["concurrency"]["group"]
     assert "github.event.action == 'edited' && github.event.changes.body == null" in group
     assert "github.run_id) || github.ref" in group
+
+
+def test_pr_planner_groups_three_criteria_and_judges_each_separately():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    assert inputs.get("plan-batch-size") == "3"
+    assert inputs.get("verify-batch-size", "1") == "1"
+
+
+def test_grouped_planning_leaves_room_for_the_answer_after_reasoning():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    assert inputs.get("max-output-tokens") == "32768"
+    assert inputs.get("nare-context-window") == "262144"
 
 
 def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
@@ -40,3 +70,93 @@ def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     assert sorted(profile["outbound"]["hosts"]) == [
         "_http._tcp.deb.debian.org", "deb.debian.org", "files.pythonhosted.org", "pypi.org",
     ]
+
+
+def _active_webhook_suite():
+    entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
+    (entry,) = [item for item in entries if item["criterion"] == "webhook-admission"]
+    assert entry["status"] == "active"
+    assert entry["proof"] == "command"
+    assert entry["checks"] == ["suite:webhook-admission"]
+    name = entry["checks"][0].removeprefix("suite:")
+    suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
+    (suite,) = [item for item in suites if item["name"] == name]
+    assert suite["kind"] == "command" and "filter" not in suite
+    tests = [
+        "tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs",
+        "tests/test_app.py::test_invalid_signatures_never_admit",
+    ]
+    assert suite["command"] == (
+        "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest "
+        + " ".join(tests)
+    )
+    return suite, tests
+
+
+def test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets(
+    record_testsuite_property,
+):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert set(events) == {"pull_request", "schedule", "workflow_dispatch"}
+    assert events["schedule"] == [{"cron": "13 5 * * *"}]
+    assert events["pull_request"]["branches-ignore"] == ["qa-assets"]
+    caller = workflow["jobs"]["qare"]
+    _assert_trigger_guard(caller)
+    inputs = caller["with"]
+    assert inputs["main-lane"] == "${{ toJSON(github.event_name != 'pull_request') }}"
+    assert inputs["main-lane-dry-run"] == "${{ toJSON(github.event_name == 'pull_request') }}"
+    assert inputs["main-lane-record-passes"] == inputs["main-lane"]
+    assert caller["uses"] == (
+        "ViviDynamics/qare/.github/workflows/pipeline.yml@" + inputs["qare-ref"]
+    )
+    boot = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["app"]["boot"]
+    assert (boot["compose"], boot["service"]) == ("compose.qa.yaml", "app")
+    suite, _ = _active_webhook_suite()
+    record_testsuite_property("scheduled_suite", suite["name"])
+    record_testsuite_property("cron", events["schedule"][0]["cron"])
+    record_testsuite_property("excluded_pr_targets", events["pull_request"]["branches-ignore"][0])
+    record_testsuite_property("job_guard", caller["if"])
+    for key in ("main-lane", "main-lane-dry-run", "main-lane-record-passes"):
+        record_testsuite_property(key, inputs[key])
+
+
+def _report_original_rehearsal(suite, record_testsuite_property):
+    # Only the public summary belongs in JUnit. The raw publisher log stays private.
+    summary = json.loads((ROOT / "docs/plans/2026-12-23-webhook-rehearsal.json").read_text())
+    assert summary["suite"] == suite["name"] and summary["cases_passed"] == 4
+    assert summary["proposed_passes"] == 1 and summary["proposed_issue_changes"] == 0
+    assert summary["first_live_settings_commit"] == "5a60c09"
+    times = ("suite_finished_at", "publisher_dry_run_log_modified_at", "committed_at")
+    finished, logged, committed = (
+        datetime.strptime(summary[key], "%Y-%m-%dT%H:%M:%SZ") for key in times
+    )
+    assert finished <= logged < committed
+    for key in (*times, "suite", "cases_passed", "proposed_passes", "proposed_issue_changes",
+                "first_live_settings_commit"):
+        record_testsuite_property("original_" + key, summary[key])
+
+
+def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes(
+    tmp_path, record_testsuite_property,
+):
+    suite, tests = _active_webhook_suite()
+
+    # Run the two known selectors directly. Never execute a shell command from the profile.
+    report = tmp_path / "webhook.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--basetemp", str(tmp_path / "cases"), "--junitxml", str(report), *tests],
+        cwd=ROOT, check=True, timeout=60,
+    )
+    cases = ET.parse(report).findall(".//testcase")
+    names = [case.attrib["name"].split("[")[0] for case in cases]
+    assert tests[0].split("::")[1] in names
+    assert names.count(tests[1].split("::")[1]) >= 3
+    assert all(case.find("skipped") is None for case in cases)
+
+    record_testsuite_property("active_ledger_check", "suite:" + suite["name"])
+    record_testsuite_property("command", suite["command"])
+    record_testsuite_property("passed_cases", len(cases))
+    record_testsuite_property("rejected_signatures", names.count(tests[1].split("::")[1]))
+    _report_original_rehearsal(suite, record_testsuite_property)

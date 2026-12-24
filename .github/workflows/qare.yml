@@ -3,10 +3,14 @@ name: QARE
 # Caller of qare's reusable pipeline; the jobs live in the pinned release's pipeline.yml.
 # QARE checks criteria from linked issues or the PR against the QA stack
 # in compose.qa.yaml (.qa/config.yml). This repository is public, so every job runs on
-# GitHub-hosted runners. The main lane is not enabled yet.
+# GitHub-hosted runners.
 on:
   pull_request:
+    branches-ignore: [qa-assets]
     types: [opened, reopened, synchronize, edited]
+  # One nightly run on the default branch. No push trigger on qa-assets.
+  schedule:
+    - cron: '13 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -18,17 +22,32 @@ concurrency:
 
 jobs:
   qare:
-    if: github.event.action != 'edited' || github.event.changes.body != null
+    # Exclude our evidence branch as a source, too. A fork may use the same name.
+    if: >-
+      (github.event_name == 'pull_request' &&
+      (github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) &&
+      (github.event.action != 'edited' || github.event.changes.body != null)) ||
+      ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     permissions:
       actions: read
       checks: write
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.56
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.61
     with:
-      # Keep the runtime and reusable workflow on the same release.
-      qare-ref: '2026.12.56'
+      # The reusable workflow takes strings. PRs cannot publish main findings or passes.
+      main-lane: ${{ toJSON(github.event_name != 'pull_request') }}
+      main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
+      main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
+      qare-ref: '2026.12.61'
+      # Let the planner see related criteria together and assign distinct checks.
+      plan-batch-size: '3'
+      # Reasoning and the JSON answer share the output limit. The first
+      # grouped plan reached the default 16384 tokens before it finished.
+      max-output-tokens: '32768'
+      nare-context-window: '262144'
       execute-vm: block
       # The planner and judge use QARE's model alias. The code reviewer
       # selects its own model in the Scrutare configuration.

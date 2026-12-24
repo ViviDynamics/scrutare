@@ -44,3 +44,40 @@ QARE imports the base images before boot. The QA image copies only the
 installed nare environment from a published linux/amd64 Scrutare image
 pinned by digest. It builds Scrutare from this checkout. When updating
 `nare.pin`, choose an image that carries that release. A mismatch stops the build.
+
+## Standing check on main
+
+The `webhook-admission` suite runs nightly (`13 5 * * *` UTC) and on manual dispatch
+of the QARE workflow on main. A valid signed pull request delivery queues one
+durable job even on redelivery. A missing or invalid webhook signature queues no job.
+
+The ledger selects this suite without a planner. See the workflow's
+evidence for the result. QARE records passes on `qa-assets` and updates
+one issue per finding until recovery. Change the criterion through a
+reviewed ledger import.
+
+Only scheduled and manual runs on the default branch can publish findings
+and passes. The workflow has no push trigger. It excludes PRs to or from
+this repository's `qa-assets` branch. Other PRs run with the main lane
+disabled, including PRs from a fork with a branch of the same name.
+
+On PRs, QARE plans up to three criteria together and verifies each
+separately. Each turn can use up to 32,768 tokens for reasoning and the
+answer within a 262,144-token context window. A long turn can cost more.
+If the planner cannot return a valid plan, all three criteria can remain
+unverified. The nightly ledger still selects its suite directly.
+
+Use a distinct check for each behavior in the QA stack.
+
+- `suite:webhook-admission` exercises signed delivery, redelivery and
+  signature rejection in isolated job stores.
+- The `pytest` filter `tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets`
+  checks the schedule, manual dispatch, branch restrictions, publication
+  settings and the named suite's command in the Compose service. Its JUnit
+  report includes the schedule, suite name and branch guard.
+- The `pytest` filter `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
+  resolves the active ledger entry, runs its exact cases against temporary job
+  stores and reports the configured command, pass count and signature rejections
+  in JUnit. It makes no GitHub writes. The report also checks the order
+  of the original rehearsal, the publisher's dry run and the first PR
+  commit with live settings. See the [activation plan](../docs/plans/2026-12-23-webhook-admission.md#rehearsal-before-activation).
