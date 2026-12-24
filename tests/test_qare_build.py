@@ -85,7 +85,7 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     report = tmp_path / "webhook.xml"
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         "--junitxml", str(report), *tests],
+         "--basetemp", str(tmp_path / "cases"), "--junitxml", str(report), *tests],
         cwd=ROOT, check=True, timeout=60,
     )
     cases = ET.parse(report).findall(".//testcase")
