@@ -61,13 +61,19 @@ and passes. The workflow has no push trigger. It excludes PRs to or from
 this repository's `qa-assets` branch. Other PRs run with the main lane
 disabled, including PRs from a fork with a branch of the same name.
 
-Use the `pytest` suite in the QA stack for these two independent checks.
+On PRs, QARE plans up to three criteria together and verifies each
+separately. If the planner hits its output limit, all three can remain
+unverified. The nightly ledger still selects its suite directly.
 
-- `tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets`
-  checks the schedule and manual dispatch, branch restrictions, publication
+Use a distinct check for each behavior in the QA stack.
+
+- `suite:webhook-admission` exercises signed delivery, redelivery and
+  signature rejection in isolated job stores.
+- The `pytest` filter `tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets`
+  checks the schedule, manual dispatch, branch restrictions, publication
   settings and the named suite's command in the Compose service. Its JUnit
   report includes the schedule, suite name and branch guard.
-- `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
+- The `pytest` filter `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
   resolves the active ledger entry, runs its exact cases against temporary job
   stores and reports the configured command, pass count and signature rejections
   in JUnit. It makes no GitHub writes. The [activation plan](../docs/plans/2026-12-23-webhook-admission.md#rehearsal-before-activation)

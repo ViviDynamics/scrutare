@@ -47,6 +47,13 @@ def test_description_edits_verify_without_title_edits_cancelling_active_runs():
     assert "github.run_id) || github.ref" in group
 
 
+def test_pr_planner_groups_three_criteria_and_judges_each_separately():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    assert inputs.get("plan-batch-size") == "3"
+    assert inputs.get("verify-batch-size", "1") == "1"
+
+
 def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
     assert caller["with"]["execute-vm"] == "block"
