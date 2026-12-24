@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-24T06:10:54.392Z",
+  "runId": "pr-218",
+  "startedAt": "2026-12-24T06:06:45.170Z",
+  "finishedAt": "2026-12-24T06:07:47.656Z",
+  "wallMs": 62486,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-9a87206e6c648130",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-2e588376c82cdddc",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: its only check is another criterion's, after one correction: criterion c-2e588376c82cdddc leans only on suite pytest with filter tests/test_qare_build.py::test_main_runs_the_webhook_admission_suite_nightly_and_records_passes, inferred, which criterion c-afccd822b18942b1 uses to show its own subject"
+      },
+      {
+        "id": "c-afccd822b18942b1",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: its only check is another criterion's, after one correction: criterion c-afccd822b18942b1 leans only on suite pytest with filter tests/test_qare_build.py::test_main_runs_the_webhook_admission_suite_nightly_and_records_passes, inferred, which criterion c-2e588376c82cdddc uses to show its own subject; criterion c-afccd822b18942b1 leans only on suite webhook-admission, inferred, which criterion c-9a87206e6c648130 uses to show its own subject"
+      }
+    ],
+    "counts": {
+      "proven": 1,
+      "unverified": 2
+    }
+  },
+  "qareVersion": "2026.12.57",
+  "model": {
+    "plan": {
+      "inputTokens": 62095,
+      "outputTokens": 81988
+    },
+    "judge": {
+      "inputTokens": 7764,
+      "outputTokens": 3536
+    }
+  },
+  "context": {
+    "pr": 218
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-24T04:30:15Z",
+      "completedAt": "2026-12-24T04:30:44Z",
+      "wallMs": 29000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-24T04:30:53Z",
+      "completedAt": "2026-12-24T06:05:05Z",
+      "wallMs": 5652000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-24T06:05:32Z",
+      "completedAt": "2026-12-24T06:07:58Z",
+      "wallMs": 146000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-24T06:08:12Z",
+      "completedAt": "2026-12-24T06:10:59Z",
+      "wallMs": 167000
+    }
+  ]
+}
