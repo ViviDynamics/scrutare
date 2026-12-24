@@ -1,5 +1,6 @@
 """The hosted QA build runs without access to GitHub."""
 
+import json
 import re
 from pathlib import Path
 
@@ -40,3 +41,26 @@ def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     assert sorted(profile["outbound"]["hosts"]) == [
         "_http._tcp.deb.debian.org", "deb.debian.org", "files.pythonhosted.org", "pypi.org",
     ]
+
+
+def test_main_runs_the_webhook_admission_suite_nightly_and_records_passes():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert "workflow_dispatch" in events and "push" not in events
+    assert events["schedule"] == [{"cron": "13 5 * * *"}]
+    settings = workflow["jobs"]["qare"]["with"]
+    assert settings["main-lane"] == "true"
+    assert settings["main-lane-dry-run"] == "false"
+    assert settings["main-lane-record-passes"] == "true"
+    entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
+    entry = next(item for item in entries if item["criterion"] == "webhook-admission")
+    assert entry["status"] == "active"
+    assert entry["checks"] == ["suite:webhook-admission"]
+    suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
+    suite = next(item for item in suites if item["name"] == "webhook-admission")
+    assert "filter" not in suite
+    assert suite["command"] == (
+        "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest "
+        "tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs "
+        "tests/test_app.py::test_invalid_signatures_never_admit"
+    )
