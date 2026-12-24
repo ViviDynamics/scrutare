@@ -24,13 +24,24 @@ def test_qa_build_uses_the_pinned_runtime_without_cloning():
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
 
 
+def _assert_trigger_guard(caller):
+    pr = (
+        "github.event_name == 'pull_request' && "
+        "(github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) && "
+        "(github.event.action != 'edited' || github.event.changes.body != null)"
+    )
+    main = (
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && "
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+    )
+    assert caller["if"] == f"({pr}) || ({main})"
+
+
 def test_description_edits_verify_without_title_edits_cancelling_active_runs():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     events = workflow.get("on", workflow.get(True))
     assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize", "edited"}
-    assert workflow["jobs"]["qare"]["if"] == (
-        "github.event.action != 'edited' || github.event.changes.body != null"
-    )
+    _assert_trigger_guard(workflow["jobs"]["qare"])
     group = workflow["concurrency"]["group"]
     assert "github.event.action == 'edited' && github.event.changes.body == null" in group
     assert "github.run_id) || github.ref" in group
@@ -46,23 +57,7 @@ def test_qa_vm_only_allows_the_package_hosts_and_apt_service_lookup():
     ]
 
 
-def test_nightly_and_manual_main_runs_use_the_qa_stack_and_exclude_qa_assets():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
-    events = workflow.get("on", workflow.get(True))
-    assert "workflow_dispatch" in events and "push" not in events
-    assert events["schedule"] == [{"cron": "13 5 * * *"}]
-    assert events["pull_request"]["branches-ignore"] == ["qa-assets"]
-    caller = workflow["jobs"]["qare"]
-    assert caller["with"]["main-lane"] == "true"
-    # The reusable workflow limits main runs to the repository's default branch.
-    assert caller["uses"] == (
-        "ViviDynamics/qare/.github/workflows/pipeline.yml@" + caller["with"]["qare-ref"]
-    )
-    boot = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["app"]["boot"]
-    assert (boot["compose"], boot["service"]) == ("compose.qa.yaml", "app")
-
-
-def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes(tmp_path):
+def _active_webhook_suite():
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
     (entry,) = [item for item in entries if item["criterion"] == "webhook-admission"]
     assert entry["status"] == "active"
@@ -80,6 +75,41 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
         "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest "
         + " ".join(tests)
     )
+    return suite, tests
+
+
+def test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets(
+    record_testsuite_property,
+):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    events = workflow.get("on", workflow.get(True))
+    assert set(events) == {"pull_request", "schedule", "workflow_dispatch"}
+    assert events["schedule"] == [{"cron": "13 5 * * *"}]
+    assert events["pull_request"]["branches-ignore"] == ["qa-assets"]
+    caller = workflow["jobs"]["qare"]
+    _assert_trigger_guard(caller)
+    inputs = caller["with"]
+    assert inputs["main-lane"] == "${{ toJSON(github.event_name != 'pull_request') }}"
+    assert inputs["main-lane-dry-run"] == "${{ toJSON(github.event_name == 'pull_request') }}"
+    assert inputs["main-lane-record-passes"] == inputs["main-lane"]
+    assert caller["uses"] == (
+        "ViviDynamics/qare/.github/workflows/pipeline.yml@" + inputs["qare-ref"]
+    )
+    boot = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["app"]["boot"]
+    assert (boot["compose"], boot["service"]) == ("compose.qa.yaml", "app")
+    suite, _ = _active_webhook_suite()
+    record_testsuite_property("scheduled_suite", suite["name"])
+    record_testsuite_property("cron", events["schedule"][0]["cron"])
+    record_testsuite_property("excluded_pr_targets", events["pull_request"]["branches-ignore"][0])
+    record_testsuite_property("job_guard", caller["if"])
+    for key in ("main-lane", "main-lane-dry-run", "main-lane-record-passes"):
+        record_testsuite_property(key, inputs[key])
+
+
+def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes(
+    tmp_path, record_testsuite_property,
+):
+    suite, tests = _active_webhook_suite()
 
     # Run the two known selectors directly. Never execute a shell command from the profile.
     report = tmp_path / "webhook.xml"
@@ -94,7 +124,7 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     assert names.count(tests[1].split("::")[1]) >= 3
     assert all(case.find("skipped") is None for case in cases)
 
-    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
-    settings = workflow["jobs"]["qare"]["with"]
-    assert settings["main-lane-dry-run"] == "false"
-    assert settings["main-lane-record-passes"] == "true"
+    record_testsuite_property("active_ledger_check", "suite:" + suite["name"])
+    record_testsuite_property("command", suite["command"])
+    record_testsuite_property("passed_cases", len(cases))
+    record_testsuite_property("rejected_signatures", names.count(tests[1].split("::")[1]))

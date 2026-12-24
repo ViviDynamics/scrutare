@@ -48,19 +48,27 @@ pinned by digest. It builds Scrutare from this checkout. When updating
 ## Standing check on main
 
 The `webhook-admission` suite runs nightly (`13 5 * * *` UTC) and on manual dispatch
-of the QARE workflow on main. A valid signed pull request delivery queues one durable job even on redelivery. A missing or invalid webhook signature queues no job.
+of the QARE workflow on main. A valid signed pull request delivery queues one
+durable job even on redelivery. A missing or invalid webhook signature queues no job.
 
 The ledger selects this suite without a planner. See the workflow's
 evidence for the result. QARE records passes on `qa-assets` and updates
 one issue per finding until recovery. Change the criterion through a
 reviewed ledger import.
 
-Pushes and pull requests targeting `qa-assets` cannot start this workflow.
-To check the wiring separately from webhook behaviour, use these `pytest`
-suite filters in the QA stack.
+Only scheduled and manual runs on the default branch can publish findings
+and passes. The workflow has no push trigger. It excludes PRs to or from
+this repository's `qa-assets` branch. Other PRs run with the main lane
+disabled, including PRs from a fork with a branch of the same name.
 
-- `tests/test_qare_build.py::test_nightly_and_manual_main_runs_use_the_qa_stack_and_exclude_qa_assets`
-  checks the caller, trigger restrictions and Compose service.
+Use the `pytest` suite in the QA stack for these two independent checks.
+
+- `tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets`
+  checks the schedule and manual dispatch, branch restrictions, publication
+  settings and the named suite's command in the Compose service. Its JUnit
+  report includes the schedule, suite name and branch guard.
 - `tests/test_qare_build.py::test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_passes`
   resolves the active ledger entry, runs its exact cases against temporary job
-  stores and checks the publishing settings. It makes no GitHub writes.
+  stores and reports the configured command, pass count and signature rejections
+  in JUnit. It makes no GitHub writes. The [activation plan](../docs/plans/2026-12-23-webhook-admission.md#rehearsal-before-activation)
+  records the dry run before publication was enabled.

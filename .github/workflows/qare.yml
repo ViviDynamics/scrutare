@@ -22,7 +22,13 @@ concurrency:
 
 jobs:
   qare:
-    if: github.event.action != 'edited' || github.event.changes.body != null
+    # Exclude our evidence branch as a source, too. A fork may use the same name.
+    if: >-
+      (github.event_name == 'pull_request' &&
+      (github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) &&
+      (github.event.action != 'edited' || github.event.changes.body != null)) ||
+      ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     permissions:
       actions: read
       checks: write
@@ -31,9 +37,10 @@ jobs:
       pull-requests: write
     uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.57
     with:
-      main-lane: 'true'
-      main-lane-dry-run: 'false'
-      main-lane-record-passes: 'true'
+      # The reusable workflow takes strings. PRs cannot publish main findings or passes.
+      main-lane: ${{ toJSON(github.event_name != 'pull_request') }}
+      main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
+      main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
       qare-ref: '2026.12.57'
       execute-vm: block
       # The planner and judge use QARE's model alias. The code reviewer
