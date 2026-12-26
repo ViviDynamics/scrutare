@@ -167,7 +167,7 @@ def test_nightly_suites_use_the_verified_release_and_report_named_cases():
     ref = caller["with"]["qare-ref"]
     assert caller["uses"] == f"ViviDynamics/qare/.github/workflows/pipeline.yml@{ref}"
     assert re.fullmatch(r"20[0-9]{2}\.[0-9]+\.[0-9]+", ref)
-    assert tuple(map(int, ref.split("."))) >= (2026, 12, 64)
+    assert tuple(map(int, ref.split("."))) >= (2026, 12, 66)
 
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
     suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
