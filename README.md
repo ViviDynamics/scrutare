@@ -202,6 +202,19 @@ alone does not confirm posting; recorded exhaustion does not prove strategy
 execution. See the [replay guide](docs/replay.md) for target availability,
 request delivery status, evidence formats and the trust boundary.
 
+## Draft acceptance criteria with QARE
+
+In Codex, Claude Code or OpenCode, ask your agent to use
+[qare-author](.agents/skills/qare-author/SKILL.md). For example,
+
+> Use qare-author to draft criteria for a repeated webhook delivery.
+> Show what each check could prove and ask about any missing decisions.
+> Leave the draft here for review.
+
+The skill reads this project's QA profile and looks for relevant tests.
+Review the exact wording and destination before saving. Criteria from
+issues the PR closes take precedence over its description.
+
 ## Development checks
 
 CI checks Python 3.10 and 3.14. Use the same commands locally:
