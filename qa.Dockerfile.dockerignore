@@ -5,6 +5,9 @@
 .agents
 .superpowers
 .claude
+# Only the two tracked skill documents are inputs to the QA tests.
+!.agents/skills/qare-author/SKILL.md
+!.claude/skills/qare-author/SKILL.md
 .venv
 **/.venv
 **/__pycache__
