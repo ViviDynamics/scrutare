@@ -29,6 +29,7 @@ def _assert_trigger_guard(caller):
     pr = (
         "github.event_name == 'pull_request' && "
         "(github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) && "
+        "github.event.pull_request.state == 'open' && "
         "(github.event.action != 'edited' || github.event.changes.body != null)"
     )
     main = (
@@ -44,8 +45,12 @@ def test_description_edits_verify_without_title_edits_cancelling_active_runs():
     assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize", "edited"}
     _assert_trigger_guard(workflow["jobs"]["qare"])
     group = workflow["concurrency"]["group"]
-    assert "github.event.action == 'edited' && github.event.changes.body == null" in group
-    assert "github.run_id) || github.ref" in group
+    assert group == (
+        "qare-${{ github.event.action == 'edited' && github.event.changes.body == null && "
+        "format('metadata-{0}', github.run_id) || github.event_name == 'pull_request' && "
+        "format('pr-{0}', github.event.number) || github.ref }}"
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] is True
 
 
 def test_pr_planner_groups_three_criteria_and_judges_each_separately():
@@ -167,7 +172,7 @@ def test_nightly_suites_use_the_verified_release_and_report_named_cases():
     ref = caller["with"]["qare-ref"]
     assert caller["uses"] == f"ViviDynamics/qare/.github/workflows/pipeline.yml@{ref}"
     assert re.fullmatch(r"20[0-9]{2}\.[0-9]+\.[0-9]+", ref)
-    assert tuple(map(int, ref.split("."))) >= (2026, 12, 66)
+    assert tuple(map(int, ref.split("."))) >= (2026, 12, 67)
 
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
     suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
