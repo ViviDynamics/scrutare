@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.ref }}
+  group: qare-${{ github.event.action == 'edited' && github.event.changes.body == null && format('metadata-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,6 +26,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' &&
       (github.head_ref != 'qa-assets' || github.event.pull_request.head.repo.fork) &&
+      github.event.pull_request.state == 'open' &&
       (github.event.action != 'edited' || github.event.changes.body != null)) ||
       ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
@@ -35,13 +36,13 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.66
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.67
     with:
       # The reusable workflow takes strings. PRs cannot publish main findings or passes.
       main-lane: ${{ toJSON(github.event_name != 'pull_request') }}
       main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
       main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
-      qare-ref: '2026.12.66'
+      qare-ref: '2026.12.67'
       # Let the planner see related criteria together and assign distinct checks.
       plan-batch-size: '3'
       # Reasoning and the JSON answer share the output limit. The first
