@@ -50,6 +50,7 @@ def test_feature_issue_template_offers_qare_author_without_collecting_an_example
     assert "What should the user see?" in visible
     assert "What evidence would prove it?" in visible
     assert "## Acceptance criteria" in template
+    assert "## Acceptance criteria" not in template.splitlines()
     assert "## Acceptance criteria" not in visible
     assert "When " not in visible
 
