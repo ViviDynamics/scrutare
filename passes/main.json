@@ -2,24 +2,24 @@
   "schemaVersion": "1",
   "passes": {
     "draft-reviews": {
-      "sha": "bb6afd7ce9fa36e53a8de8e767784a470712981c",
-      "at": "2026-12-26T18:35:42Z",
-      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/51990825372/attempts/1",
-      "recordedAt": "2026-12-26T18:45:01.292Z",
+      "sha": "9fac75dac54b3e24aaa5c48c5a5fa36ddf87259f",
+      "at": "2026-12-26T22:10:42Z",
+      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/52061640307/attempts/1",
+      "recordedAt": "2026-12-27T05:23:36.982Z",
       "entry": "sha256:2e807db074ea10e84b1c1c473e573454808ce530b10b8143b40eaa0134a6c0dd"
     },
     "required-checks": {
-      "sha": "bb6afd7ce9fa36e53a8de8e767784a470712981c",
-      "at": "2026-12-26T18:35:42Z",
-      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/51990825372/attempts/1",
-      "recordedAt": "2026-12-26T18:45:01.292Z",
+      "sha": "9fac75dac54b3e24aaa5c48c5a5fa36ddf87259f",
+      "at": "2026-12-26T22:10:42Z",
+      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/52061640307/attempts/1",
+      "recordedAt": "2026-12-27T05:23:36.982Z",
       "entry": "sha256:fd5c875913ee59b25d3dff5f95a884fc662ee408368fdcaded11e07a748304c1"
     },
     "webhook-admission": {
-      "sha": "bb6afd7ce9fa36e53a8de8e767784a470712981c",
-      "at": "2026-12-26T18:35:42Z",
-      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/51990825372/attempts/1",
-      "recordedAt": "2026-12-26T18:45:01.292Z",
+      "sha": "9fac75dac54b3e24aaa5c48c5a5fa36ddf87259f",
+      "at": "2026-12-26T22:10:42Z",
+      "run": "https://github.com/ViviDynamics/scrutare/actions/runs/52061640307/attempts/1",
+      "recordedAt": "2026-12-27T05:23:36.982Z",
       "entry": "sha256:c273d9c0556d4326a1d46c81304424aa56d48d3ac09e8e5c98de4bfe48051a3e"
     }
   }
