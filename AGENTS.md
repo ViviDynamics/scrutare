@@ -34,3 +34,13 @@ can collect, such as the number of reviews queued when a draft becomes ready.
 Flag missing proof. Keep drafts in chat until you have explicit human approval of
 the wording and destination. Use the pull request description only when the
 closing issues supply no criteria. Leave nightly checks unchanged.
+
+### Before implementation with ship-issue
+
+At the issue-reading step, check for approved criteria in the current issue.
+Match each one to an observable result and a test or fixture. If criteria are
+missing, offer to draft them with qare-author unless the author declined.
+Keep drafts in chat until you have human approval of the wording and destination.
+In unattended runs, record the gap and continue under the existing project rules.
+Before opening the PR, recheck all closing issues and compare the effective
+criteria with the approved list. Flag malformed sections or displaced items.
