@@ -1,5 +1,6 @@
 """Keep project-local acceptance criteria guidance consistent across agent clients."""
 
+import re
 from pathlib import Path
 
 import yaml
@@ -25,3 +26,18 @@ def test_qare_author_maps_evidence_and_requires_human_approval_before_saving() -
     assert "## Evidence" in text
     assert "map each bullet" in text
     assert "explicit human approval of the wording and destination" in text
+
+
+def test_project_offers_qare_author_at_both_planning_steps() -> None:
+    guide = " ".join((ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
+    assert "issue planning" in guide
+    assert "pull request preparation" in guide
+    assert ".agents/skills/qare-author/SKILL.md" in guide
+    assert "map each outcome to evidence" in guide
+    assert "human approval of the wording and destination" in guide
+
+
+def test_template_offers_qare_author_outside_collected_criteria() -> None:
+    template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
+    assert "qare-author" in template
+    assert "qare-author" not in re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
