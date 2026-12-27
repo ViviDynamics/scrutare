@@ -20,3 +20,17 @@ file). `private_terms: false` means the list is missing on this machine: stop ra
 push unchecked. A `private_term` hit cannot be justified; remove it. A generic hit that is
 not a real host or person (for example a made-up address in a test fixture) is justified by
 naming its file under `### Disclosure review` in the PR body.
+
+## Acceptance criteria with QARE
+
+During issue planning, offer to draft acceptance criteria with
+[qare-author](.agents/skills/qare-author/SKILL.md). During pull request preparation,
+read the closing issues and description first. If criteria are missing or stale,
+offer to use qare-author to draft or revise them. Skip the offer if the author
+already declined.
+
+Ask only about unresolved decisions and map each outcome to evidence the project
+can collect, such as the number of reviews queued when a draft becomes ready.
+Flag missing proof. Keep drafts in chat until you have explicit human approval of
+the wording and destination. Use the pull request description only when the
+closing issues supply no criteria. Leave nightly checks unchanged.
