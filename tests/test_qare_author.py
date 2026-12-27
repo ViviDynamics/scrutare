@@ -41,3 +41,24 @@ def test_template_offers_qare_author_outside_collected_criteria() -> None:
     template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
     assert "qare-author" in template
     assert "qare-author" not in re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+
+
+def test_feature_issue_template_offers_qare_author_without_collecting_an_example() -> None:
+    template = (ROOT / ".github/ISSUE_TEMPLATE/feature.md").read_text(encoding="utf-8")
+    visible = re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+    assert "qare-author" in template
+    assert "What should the user see?" in visible
+    assert "What evidence would prove it?" in visible
+    assert "## Acceptance criteria" in template
+    assert "## Acceptance criteria" not in template.splitlines()
+    assert "## Acceptance criteria" not in visible
+    assert "When " not in visible
+
+
+def test_ship_issue_checks_approved_criteria_and_offers_help_before_implementation() -> None:
+    guide = " ".join((ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
+    step = guide.split("### Before implementation with ship-issue", 1)[1]
+    assert "check for approved criteria" in step
+    assert "offer to draft" in step and "qare-author" in step
+    assert "human approval of the wording and destination" in step
+    assert "unattended" in step
