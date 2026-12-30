@@ -43,11 +43,17 @@ jobs:
       main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
       main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
       qare-ref: '2026.12.71'
+      # Keep the generated hashes out of the planner and verifier prompts.
+      # QARE retains the full diff and the QA build still verifies the lock.
+      planner-diff-exclude: .qa/nare-requirements.txt
       # Let the planner see related criteria together and assign distinct checks.
       plan-batch-size: '3'
-      # Reasoning and the JSON answer share the output limit. The first
-      # grouped plan reached the default 16384 tokens before it finished.
-      max-output-tokens: '32768'
+      # Grouped plans exhausted 16384 tokens. On large PRs the verifier's
+      # JSON diff also needs room, so reserve 8192 fewer tokens for output.
+      max-output-tokens: >-
+        ${{ github.event_name == 'pull_request' &&
+        (github.event.pull_request.additions >= 10000 || github.event.pull_request.deletions >= 10000)
+        && '24576' || '32768' }}
       nare-context-window: '262144'
       execute-vm: block
       # The planner and judge use QARE's model alias. The code reviewer

@@ -75,10 +75,23 @@ def test_pr_planner_groups_three_criteria_and_judges_each_separately():
     assert inputs.get("verify-batch-size", "1") == "1"
 
 
+def test_planner_omits_the_generated_nare_lock_but_the_qa_build_uses_it():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    lock = ".qa/nare-requirements.txt"
+    assert inputs.get("planner-diff-exclude") == lock
+    assert f"COPY {lock} /tmp/nare-requirements.txt" in (ROOT / "qa.Dockerfile").read_text()
+
+
 def test_grouped_planning_leaves_room_for_the_answer_after_reasoning():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     inputs = workflow["jobs"]["qare"]["with"]
-    assert inputs.get("max-output-tokens") == "32768"
+    assert inputs.get("max-output-tokens") == (
+        "${{ github.event_name == 'pull_request' && "
+        "(github.event.pull_request.additions >= 10000 || "
+        "github.event.pull_request.deletions >= 10000) "
+        "&& '24576' || '32768' }}"
+    )
     assert inputs.get("nare-context-window") == "262144"
 
 

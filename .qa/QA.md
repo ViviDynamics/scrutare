@@ -80,10 +80,16 @@ this repository's `qa-assets` branch. Other PRs run with the main lane
 disabled, including PRs from a fork with a branch of the same name.
 
 On PRs, QARE plans up to three criteria together and verifies each
-separately. Each turn can use up to 32,768 tokens for reasoning and the
-answer within a 262,144-token context window. A long turn can cost more.
-If the planner cannot return a valid plan, all three criteria can remain
-unverified. The nightly ledger still selects its suite directly.
+separately. Nare reserves 32,768 of the 262,144 context tokens for reasoning
+and the answer. A PR with at least 10,000 additions or 10,000 deletions
+reserves 24,576 instead, leaving more room for the verifier's JSON diff.
+Line counts approximate prompt size. A very large diff can still leave
+criteria unverified.
+
+The planner and verifier omit the generated `.qa/nare-requirements.txt`
+alongside QARE's default lockfile exclusions. The full diff stays in the QA
+inputs and the build still checks the hashes. The nightly ledger selects
+its suite directly.
 
 Use a distinct check for each behavior in the QA stack.
 
