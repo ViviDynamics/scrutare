@@ -99,9 +99,11 @@ installation uses: its release tag and commit as `NARE_RELEASE` and `NARE_COMMIT
 The Dockerfile copies it into the builder stage, the CI and release workflows and
 `scripts/smoke-container.sh` source it, and the installed tests read the expected
 version from it. Source installations check the tag's commit. The restricted
-QA build takes the matching wheel and hashed dependencies from the nare release
-image and checks the installed version. The documents above keep literal versions
-so they can be copied. The bump script rewrites them.
+QA build checks the wheel digest recorded in the pinned public QARE Core image
+before repacking the Python package. It installs dependencies from
+`.qa/nare-requirements.txt` with hash checks and verifies the installed nare
+version against `nare.pin`. The bump script keeps the literal versions in the
+examples above in sync.
 
 `scripts/bump-nare.py` moves the pin:
 
