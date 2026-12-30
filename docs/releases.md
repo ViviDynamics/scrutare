@@ -116,10 +116,18 @@ It reads nare's published releases through `gh api` (drafts and prereleases are
 skipped), verifies the target tag's commit with `git ls-remote`, rewrites
 `nare.pin`, the literal versions in the user documents and the previous pin in
 `tests/test_nare_runtime_pin.py`, and prints the release notes in the range.
-For a newer pin, both the dry run and the update require Docker Buildx to look up
-the release image digest for `qa.Dockerfile`. If the image is missing or its
-digest is invalid, the script stops before writing any files. Given
-both releases' `nare contract` output it also lists the contract version, added,
+For a newer pin, both the dry run and the update check that the latest
+published QARE Core release installs that exact nare wheel and SHA-256.
+The script uses curl to resolve the image digest anonymously, as the QA
+runner does. If the image is inaccessible or QARE Core does not yet carry
+the release, the bump stops before writing files. Retry when a matching
+public image is available.
+
+The script updates `qa.Dockerfile` and uses `uv export --offline --frozen`
+with the verified commit's project and lock files to regenerate
+`.qa/nare-requirements.txt`. The QA build can then install the locked runtime
+without reaching GitHub from the VM. Given both releases' `nare contract`
+output the script also lists the contract version, added,
 removed and changed flags and entries, and every changed default. A pin that is
 already current is a no-op; an older target, an unpublished release, a missing
 tag or a tag that no longer names the pinned commit is refused before anything is

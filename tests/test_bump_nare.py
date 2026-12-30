@@ -23,7 +23,8 @@ YEAR, MONTH, PATCH = (int(part) for part in RELEASE.split("."))
 NEXT = f"{YEAR}.{MONTH}.{PATCH + 1}"
 LATEST = f"{YEAR}.{MONTH}.{PATCH + 2}"
 DRAFT = f"{YEAR}.{MONTH}.{PATCH + 3}"
-TRACKED = [bump_nare.PIN_FILE, bump_nare.PIN_TEST, Path("qa.Dockerfile"), *bump_nare.DOCUMENTS]
+TRACKED = [bump_nare.PIN_FILE, bump_nare.PIN_TEST, Path("qa.Dockerfile"),
+           Path(".qa/nare-requirements.txt"), *bump_nare.DOCUMENTS]
 DIGEST = "sha256:" + "a" * 64
 
 
@@ -53,15 +54,62 @@ def remote(tmp_path):
 def tree(tmp_path, remote, monkeypatch):
     """The real pin, documents and pin test, with the pinned commit the fake remote's."""
     _, commits = remote
-    docker = tmp_path / "docker"
-    docker.write_text(
-        '#!/bin/sh\nset -eu\n'
-        'test "$1 $2 $3" = "buildx imagetools inspect"\n'
-        'case "$4" in ghcr.io/vividynamics/nare:*) ;; *) exit 1 ;; esac\n'
-        'test "$5 $6" = "--format {{.Manifest.Digest}}"\n'
-        'echo "$TEST_DIGEST"\n'
-    )
-    docker.chmod(0o755)
+    # Model the public release metadata, a two-package upstream lock and an
+    # anonymous registry. The real script still checks the remote and runs uv.
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/sh
+set -eu
+case "$2" in
+    repos/ViviDynamics/qare/releases/latest)
+        echo '{"tag_name":"2027.1.7"}' ;;
+    repos/ViviDynamics/qare/contents/images/core/Dockerfile?ref=2027.1.7)
+        t="$TEST_QARE_NARE"
+        root="https://github.com/ViviDynamics/nare/releases/download"
+        echo "ARG NARE_WHEEL=$root/$t/nare-$t-py3-none-any.whl"
+        echo "ARG NARE_SHA256=$TEST_WHEEL" ;;
+    repos/ViviDynamics/nare/releases/tags/*)
+        t="${2##*/}"
+        printf '{"assets":[{"name":"nare-%s-py3-none-any.whl","digest":"sha256:%s"}]}' \\
+            "$t" "$TEST_ASSET" ;;
+    repos/ViviDynamics/nare/contents/uv.lock?ref=*) cat "$TEST_LOCK" ;;
+    repos/ViviDynamics/nare/contents/pyproject.toml?ref=*)
+        printf '[project]\\nname = "nare"\\nversion = "1.0"\\nrequires-python = ">=3.12"\\n'
+        echo 'dependencies = ["click"]' ;;
+    *) exit 1 ;;
+esac
+""")
+    gh.chmod(0o755)
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+    *"ghcr.io/token?"*) echo '{"token":"public"}' ;;
+    *"ghcr.io/v2/vividynamics/qare-core/manifests/2027.1.7"*)
+        test "$TEST_PRIVATE" = no || exit 22
+        printf '%s' "$TEST_DIGEST" ;;
+    *) exit 1 ;;
+esac
+""")
+    curl.chmod(0o755)
+    lock = tmp_path / "upstream.lock"
+    lock.write_text('''version = 1
+requires-python = ">=3.12"
+[[package]]
+name = "nare"
+version = "1.0"
+source = { editable = "." }
+dependencies = [{ name = "click" }]
+[[package]]
+name = "click"
+version = "8.1.8"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{url = "https://files.pythonhosted.org/click-8.1.8-py3-none-any.whl",hash = "sha256:''' +
+                    "a" * 64 + '"}]\n')
+    monkeypatch.setenv("TEST_LOCK", str(lock))
+    monkeypatch.setenv("TEST_WHEEL", "b" * 64)
+    monkeypatch.setenv("TEST_ASSET", "b" * 64)
+    monkeypatch.setenv("TEST_PRIVATE", "no")
+
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("TEST_DIGEST", DIGEST)
     root = tmp_path / "scrutare"
@@ -101,7 +149,10 @@ def run(tree, releases, *args, remote=None):
                "--outputs", str(tree / "outputs"), *args]
     if remote is not None:
         command += ["--remote", str(remote[0])]
-    return subprocess.run(command, capture_output=True, text=True)
+    env = os.environ.copy()
+    if args[0] == "bump":
+        env.setdefault("TEST_QARE_NARE", LATEST if args[1] == "latest" else args[1])
+    return subprocess.run(command, capture_output=True, text=True, env=env)
 
 
 def outputs(tree):
@@ -161,7 +212,9 @@ def test_dry_run_reports_the_range_and_writes_nothing(tree, releases, remote):
     assert "Not collected" in out
     assert f"\n-NARE_RELEASE={RELEASE}\n" in out and f"\n+NARE_RELEASE={LATEST}\n" in out
     assert f"\n+NARE_COMMIT={commits[LATEST]}\n" in out
-    assert f"+COPY --from=ghcr.io/vividynamics/nare:{LATEST}@{DIGEST} " in out
+    assert f"+FROM ghcr.io/vividynamics/qare-core:2027.1.7@{DIGEST} AS nare-source" in out
+    assert f"+ENV NARE_WHEEL=nare-{LATEST}-py3-none-any.whl" in out
+    assert "+click==8.1.8" in out
     assert outputs(tree) == {"changed": "true", "previous": RELEASE, "release": LATEST,
                              "commit": commits[LATEST], "contract_changed": "false"}
 
@@ -178,7 +231,12 @@ def test_bump_rewrites_the_pin_documents_and_previous_pin(tree, releases, remote
         text = (tree / path).read_text()
         assert NEXT in text and RELEASE not in text and commits[RELEASE] not in text, path
     assert commits[NEXT] in (tree / "docs/releases.md").read_text()
-    assert f"nare:{NEXT}@{DIGEST} " in (tree / "qa.Dockerfile").read_text()
+    qa = (tree / "qa.Dockerfile").read_text()
+    assert f"qare-core:2027.1.7@{DIGEST} " in qa
+    assert f"nare-{NEXT}-py3-none-any.whl" in qa
+    assert "NARE_WHEEL_SHA256=" + "b" * 64 in qa
+    exported = (tree / ".qa/nare-requirements.txt").read_text()
+    assert "click==8.1.8" in exported and "--hash=" + DIGEST in exported
     # Versions that are not the pin, such as the contract 3 release, stay.
     assert "2026.11.33" in (tree / "docs/session-fanout.md").read_text()
     test = (tree / bump_nare.PIN_TEST).read_text()
@@ -219,9 +277,32 @@ def test_an_invalid_qa_image_digest_stops_the_bump(tree, releases, remote, monke
     assert snapshot(tree) == before
 
 
+@pytest.mark.parametrize(("variable", "value", "reason"), [
+    ("TEST_PRIVATE", "yes", "anonymously"),
+    ("TEST_WHEEL", "f" * 64, "does not yet supply"),
+    ("TEST_QARE_NARE", RELEASE, "does not yet supply"),
+    ("TEST_ASSET", "invalid", "invalid release digest"),
+])
+def test_bump_requires_an_anonymous_image_with_the_exact_wheel(
+        tree, releases, remote, monkeypatch, variable, value, reason):
+    monkeypatch.setenv(variable, value)
+    before = snapshot(tree)
+    result = run(tree, releases, "bump", NEXT, remote=remote)
+    assert result.returncode == 1 and reason in result.stderr
+    assert snapshot(tree) == before
+
+
+def test_a_broken_runtime_lock_does_not_partially_bump_the_pin(tree, releases, remote):
+    Path(os.environ["TEST_LOCK"]).write_text("invalid lock")
+    before = snapshot(tree)
+    result = run(tree, releases, "bump", NEXT, remote=remote)
+    assert result.returncode == 1 and "uv" in result.stderr
+    assert snapshot(tree) == before
+
+
 def test_a_stale_qa_image_stops_the_bump(tree, releases, remote):
     qa = tree / "qa.Dockerfile"
-    qa.write_text(qa.read_text().replace(f"nare:{RELEASE}@", "nare:2025.1.0@"))
+    qa.write_text(qa.read_text().replace(f"nare-{RELEASE}-", "nare-2025.1.0-"))
     before = snapshot(tree)
     result = run(tree, releases, "bump", NEXT, remote=remote)
     assert result.returncode == 1 and "qa.Dockerfile" in result.stderr

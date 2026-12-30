@@ -17,14 +17,14 @@ ROOT = Path(__file__).parents[1]
 def test_qa_build_uses_the_pinned_runtime_without_cloning():
     dockerfile = (ROOT / "qa.Dockerfile").read_text()
     assert "git clone" not in dockerfile
+    assert not re.search(r"(?:FROM |--from=)ghcr\.io/vividynamics/nare[:@]", dockerfile)
     assert re.search(
-        rf"^COPY --from=ghcr\.io/vividynamics/nare:{re.escape(RELEASE)}"
-        r"@sha256:[0-9a-f]{64} /opt/nare-dist /tmp/nare-dist$",
+        r"^FROM ghcr\.io/vividynamics/qare-core:[0-9.]+@sha256:[0-9a-f]{64} AS nare-source$",
         dockerfile, re.MULTILINE,
     )
+    assert f"nare-{RELEASE}-py3-none-any.whl" in dockerfile
+    assert "--require-hashes -r /tmp/nare-requirements.txt" in dockerfile
     assert "uv venv --python /usr/local/bin/python /opt/nare" in dockerfile
-    assert "--require-hashes -r /tmp/nare-dist/requirements.txt" in dockerfile
-    assert '--no-deps "/tmp/nare-dist/nare-$NARE_RELEASE-py3-none-any.whl"' in dockerfile
     assert "uv pip check --python /opt/nare/bin/python" in dockerfile
     assert 'test "$(/opt/nare/bin/nare --version)" = "$NARE_RELEASE"' in dockerfile
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
