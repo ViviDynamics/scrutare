@@ -4,6 +4,33 @@ Routing is opt-in and consumes selected captured current and previous paths plus
 trusted configuration. It does not inspect repository instructions or invoke a
 model to select reviewers. Filename signals are hypotheses, not proof of a defect.
 
+## Set priorities with your team
+
+In a Scrutare checkout, ask a compatible coding agent to
+`Use $scrutare-priorities to help us decide what to check in billing and exports.`
+For another project, copy the complete
+[skill directory](../.agents/skills/scrutare-priorities/) into its
+`.agents/skills/` directory or your personal skills directory. The skill
+drafts a proposal. Only rules added to the trusted review configuration
+affect future reviews.
+
+To try the [sample](../.agents/skills/scrutare-priorities/assets/example.yaml)
+offline, run this from the checkout in an environment with Scrutare installed.
+
+```sh
+skill=.agents/skills/scrutare-priorities
+python -I "$skill/scripts/preview.py" --config "$skill/assets/example.yaml" \
+  src/billing/retries.py tests/billing/test_retry.py
+```
+
+The implementation change activates `payment-retries` alongside `senior-dev`
+and `security`. The test belongs to the billing group. Try the test path
+alone to see how grouping differs from reviewer selection. Profiles that
+use `inspection.batch_lines` require a separate unbatched configuration
+to try routing.
+
+## Configure a specialist
+
 ```yaml
 routing:
   enabled: true

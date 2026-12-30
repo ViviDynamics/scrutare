@@ -105,7 +105,7 @@ def ingest_pr(
             capture_repository_context(client, run_dir, review_config)
             capture_static_analysis(run_dir, review_config, analysis_capture)
             prepare_review_inputs(run_dir, review_config)
-            # Before the panel, from the capture alone: committed artifacts (#195).
+            # All deterministic checks run on the immutable capture before the panel.
             record_artifact_check(run_dir, review_config)
     except Exception:
         shutil.rmtree(run_dir)

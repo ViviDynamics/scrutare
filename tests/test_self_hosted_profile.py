@@ -63,6 +63,17 @@ def test_the_profile_resolves_to_exactly_the_explicit_settings():
     assert replace(config, profile=None) == parse_config(EXPLICIT)
 
 
+def test_pilot_example_is_comment_only_and_limits_concurrent_requests():
+    example = Path(__file__).resolve().parents[1] / "examples/self-hosted-pilot.yaml"
+    config = parse_config(example.read_bytes())
+    assert config.profile == "self-hosted@1"
+    assert config.github.post_mode == "comment" and config.github.inline_comments == "blocking"
+    assert not config.github.review_drafts and not config.github.human_reviewers
+    assert config.models.capacity.mode == "adaptive" and config.models.capacity.ceiling == 1
+    assert config.context.enabled and config.findings.evidence == "v2"
+    assert parse_config(json.dumps(config.to_dict())) == config
+
+
 @pytest.mark.parametrize("path,value", [
     ("models.default.structured_output", "json_schema"),
     ("models.default.max_output_tokens", 20000),
@@ -192,7 +203,7 @@ def test_an_error_on_a_filled_value_names_the_profile():
         parse_config(PROFILED + "budgets: {review_max_tokens: 50000}\n" + SHAPE)
 
 
-def test_a_configuration_without_a_profile_records_and_launches_as_before():
+def test_a_configuration_without_a_profile_keeps_unprofiled_model_settings():
     config = parse_config(RAIL)
     assert config.profile is None
     # The exact config.json bytes a review writes, as before this change.
@@ -204,7 +215,7 @@ def test_a_configuration_without_a_profile_records_and_launches_as_before():
                                "model": "onprem/m"}, "overrides": {}},
         "verdict": {"blocking_categories": ["correctness", "security", "regression"],
                     "advisory_categories": ["style", "consistency", "docs"]},
-        "github": {"post_mode": "review", "human_reviewers": [],
+        "github": {"post_mode": "comment", "human_reviewers": [],
                    # Deliberate: the default exclude list grew (#113); docs with code (#169).
                    "paths": {"include": [], "exclude": list(PathSettings().exclude),
                              "review_docs_with_code": True}},

@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 from test_review_inputs import capture as capture
 
-from scrutare.engine.session_models import TokenUsage
+from scrutare.engine.session_models import SessionCost, TokenUsage
 
 
 def module():
@@ -252,6 +252,106 @@ def test_omitted_cost_events_cannot_manufacture_complete_accounting(tmp_path):
     events, saved = fixture(tmp_path)
     with pytest.raises(module().SessionProtocolError):
         decode(tmp_path, events[1:], saved)
+
+
+def interrupted(tmp_path, *, after_charge=False):
+    events, saved = fixture(tmp_path, status="error", stop=None, limit=100)
+    result = events[-1]
+    result["error"] = "Stream interrupted"
+    if after_charge:
+        events[0]["detail"]["cost"] = 0.125
+    else:
+        events.pop(0)
+        result["budget"]["used_tokens"] = 0
+    for record in (result, saved):
+        record.update(contract=4, nare="2026.12.18", output=None, turns=int(after_charge))
+        if after_charge:
+            record["usage"].update(incomplete=True, known_cost=0.125)
+        else:
+            record["usage"] = usage(input=0, output=0, cache_read=0, cache_write=0,
+                                    incomplete=True, estimated=False)
+    return events, saved
+
+
+def test_interruption_before_the_first_receipt_has_unknown_cost(tmp_path):
+    events, saved = interrupted(tmp_path)
+    decoded = decode(tmp_path, events, saved, exit_code=1, limit=100)
+    assert decoded.status == "error" and decoded.usage == TokenUsage()
+    assert decoded.cost == SessionCost() and not decoded.output_available
+
+
+@pytest.mark.parametrize("change", ["unmarked", "non_boolean", "saved", "budget", "tokens",
+                                    "subtotal"])
+def test_interruption_still_requires_consistent_accounting(tmp_path, change):
+    events, saved = interrupted(tmp_path)
+    result = events[-1]
+    if change == "unmarked":
+        for record in (result, saved):
+            del record["usage"]["incomplete"]
+    elif change == "non_boolean":
+        for record in (result, saved):
+            record["usage"]["incomplete"] = 1
+    elif change == "saved":
+        del saved["usage"]["incomplete"]
+    elif change == "budget":
+        result["budget"]["used_usd"] = 0
+    elif change == "tokens":
+        result["usage"]["input"] = saved["usage"]["input"] = 1
+        result["budget"]["used_tokens"] = 1
+    elif change == "subtotal":
+        result["usage"]["known_cost"] = saved["usage"]["known_cost"] = 0.25
+    with pytest.raises(module().SessionProtocolError):
+        decode(tmp_path, events, saved, exit_code=1, limit=100)
+
+
+@pytest.mark.parametrize("subtotal", [None, False, 0, -1, 0.25])
+def test_incomplete_subtotal_must_match_observed_charges(tmp_path, subtotal):
+    events, saved = interrupted(tmp_path, after_charge=True)
+    for record in (events[-1], saved):
+        if subtotal is None:
+            del record["usage"]["known_cost"]
+        else:
+            record["usage"]["known_cost"] = subtotal
+    with pytest.raises(module().SessionProtocolError):
+        decode(tmp_path, events, saved, exit_code=1, limit=100)
+
+
+def test_resumed_answer_reconciles_the_previous_subtotal_without_reporting_it(tmp_path):
+    events, saved = interrupted(tmp_path, after_charge=True)
+    first = module()._decode_evidence(
+        b"\n".join(json.dumps(item).encode() for item in events), json.dumps(saved).encode(),
+        exit_code=1, expected_limit=100, expected_root=tmp_path)
+    events, saved = fixture(tmp_path, limit=100)
+    events[0]["detail"]["cost"] = 0.25
+    events[-1]["budget"]["used_tokens"] = 52
+    saved["policy"]["tools"] = []
+    for record in (events[-1], saved):
+        record.update(contract=4, nare="2026.12.18", turns=2)
+        record["usage"] = usage(input=6, output=10, cache_read=14, cache_write=22,
+                                incomplete=True, known_cost=0.375)
+
+    def resume():
+        return module().decode_session(
+            b"\n".join(json.dumps(item).encode() for item in events), json.dumps(saved).encode(),
+            persona="security", exit_code=0, expected_limit=100, expected_root=tmp_path,
+            baseline=first)
+
+    resumed = resume()
+    assert resumed.usage.total == 52 and resumed.cost == SessionCost()
+    events[-1]["usage"]["known_cost"] = saved["usage"]["known_cost"] = 0.25
+    with pytest.raises(module().SessionProtocolError):
+        resume()
+
+
+@pytest.mark.parametrize("amount", [0.0, 0.125])
+def test_missing_token_counts_can_still_have_an_explicit_charge(tmp_path, amount):
+    events, saved = fixture(tmp_path)
+    events[0]["detail"].update(incomplete=True, cost=amount, estimated=False)
+    for record in (events[-1], saved):
+        record.update(contract=4, nare="2026.12.18")
+        record["usage"].update(incomplete=True, cost=amount, estimated=False)
+    events[-1]["budget"]["used_usd"] = amount
+    assert decode(tmp_path, events, saved).cost == SessionCost(amount, "provider_reported")
 
 
 def test_unknown_additive_fields_and_types_are_accepted_without_cost_inference(tmp_path):

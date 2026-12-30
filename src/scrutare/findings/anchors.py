@@ -372,28 +372,50 @@ def parse_diff(diff: bytes | str) -> frozenset[Anchor]:
     return frozenset(anchor for section in parse_diff_sections(diff) for anchor in section.anchors)
 
 
-def diff_line_text(diff: bytes | str) -> dict[Anchor, str]:
+def diff_line_text(diff: bytes | str, *, additions_only: bool = False,
+                   changes_only: bool = False,
+                   hunk_ids: dict[Anchor, int] | None = None,
+                   deletion_starts: dict[Anchor, int] | None = None) -> dict[Anchor, str]:
     """Map every anchorable line of a valid Git patch to its text, without the +/-/space prefix.
 
     The patch is validated by parse_diff_sections first, so the walk only has to follow
     hunk headers: inside a hunk every payload line starts with a prefix, never with "@@".
+    With changes_only, skip context on both sides while still counting its lines.
+    Optional hunk IDs include context so a comment can identify its own hunk.
+    If requested, also index the first base line of each uninterrupted run of deletions.
     """
     text: dict[Anchor, str] = {}
+    hunk_id = 0
     for section in parse_diff_sections(diff):
         left = right = 0
         in_hunk = False
+        start = None
         for raw in section.data.decode("utf-8").split("\n"):
             line = raw.removesuffix("\r")
+            if not line.startswith("-"):
+                start = None
             header = re.match(r"@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", line)
             if header is not None:
                 left, right, in_hunk = int(header[1]), int(header[2]), True
+                hunk_id += 1
                 continue
             if not in_hunk or not line or line[0] not in " +-":
                 continue
             if line[0] in " -":
-                text[Anchor(section.file, left, "LEFT")] = line[1:]
+                anchor = Anchor(section.file, left, "LEFT")
+                if hunk_ids is not None:
+                    hunk_ids[anchor] = hunk_id
+                if not additions_only and (not changes_only or line[0] == "-"):
+                    text[anchor] = line[1:]
+                if deletion_starts is not None and line[0] == "-":
+                    if start is None:
+                        start = left
+                    deletion_starts[anchor] = start
                 left += 1
             if line[0] in " +":
-                text[Anchor(section.file, right, "RIGHT")] = line[1:]
+                if hunk_ids is not None:
+                    hunk_ids[Anchor(section.file, right, "RIGHT")] = hunk_id
+                if not (additions_only or changes_only) or line[0] == "+":
+                    text[Anchor(section.file, right, "RIGHT")] = line[1:]
                 right += 1
     return text

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Iterable
 from hashlib import sha1, sha256
+from itertools import chain
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -90,6 +92,12 @@ def _candidates(files_data: object, config: ReviewConfig, run: Path) -> list[dic
                                "reason": "cross_reference", "eligible": False,
                                "absent": False})
                 seen.add((side, path))
+    if config.inspection.targeted:
+        from scrutare.engine.code_checks import additions, imported_paths
+        for path in imported_paths(additions(regular(run / "diff.patch"), eligible)):
+            if ("head", path) not in seen:
+                result.append({"side": "head", "path": path, "changed_path": None,
+                               "reason": "direct_import", "eligible": False, "absent": False})
     for candidate in result:
         _path(candidate["path"])
         if "\\" in candidate["path"]:
@@ -116,8 +124,21 @@ def captured_line_count(content: bytes) -> int:
     return content.count(b"\n") + int(bool(content) and not content.endswith(b"\n"))
 
 
-def _artifact(side: str, path: str) -> str:
+def _artifact(side: str, path: str, ordinal: int | None = None) -> str:
+    if ordinal is not None:
+        return f"f{ordinal:03d}.txt"
     return f"repository-{side}-{sha256(path.encode()).hexdigest()}.txt"
+
+
+def _support(candidates: list[dict[str, Any]], config: ReviewConfig,
+             listing: Callable[[str], Iterable[str]]) -> Iterable[dict[str, Any]]:
+    """Defer optional discovery until changed files and explicit dependencies have priority."""
+    if config.context.tests_and_contracts:
+        from scrutare.engine.contract_context import discover
+        selected = [c["path"] for c in candidates if c["side"] == "head" and c["eligible"]
+                    and _policy_status(c, config) is None]
+        known = {c["path"] for c in candidates if c["side"] == "head"}
+        yield from discover(selected, known, listing)
 
 
 def _capture_repository_context(client: RepositoryObjectClient, run: Path, config: ReviewConfig,
@@ -136,10 +157,35 @@ def _capture_repository_context(client: RepositoryObjectClient, run: Path, confi
     roots: dict[str, str | None] = {}
     for side, (repository, sha) in revisions.items():
         roots[side] = client.get_commit(repository, sha) if repository is not None else None
+
+    def listing(directory: str) -> Iterable[str]:
+        repository, _ = revisions["head"]
+        tree = roots["head"]
+        if repository is None or tree is None:
+            return
+        for part in [*(directory.split("/") if directory else []), ""]:
+            key = repository, tree
+            if key not in trees:
+                if len(trees) >= config.context.max_tree_requests:
+                    return
+                trees[key] = client.get_tree(repository, tree)
+            if not part:
+                yield from (node["path"] for node in trees[key] if node["type"] == "blob"
+                            and node["mode"] in ("100644", "100755"))
+                if directory == "packages":
+                    yield from (node["path"] + "/" for node in trees[key]
+                                if node["type"] == "tree" and node["mode"] == "040000")
+                return
+            child = next((n for n in trees[key] if n["path"] == part), None)
+            if child is None or child["type"] != "tree" or child["mode"] != "040000":
+                return
+            tree = child["sha"]
+
     retained: dict[str, bytes] = {}
     entries = []
     used = 0
-    for candidate in candidates:
+    ordered = chain(candidates, _support(candidates, config, listing))
+    for number, candidate in enumerate(ordered, 1):
         side, path = candidate["side"], candidate["path"]
         repository, revision = revisions[side]
         entry = {key: value for key, value in candidate.items() if key != "absent"}
@@ -195,7 +241,8 @@ def _capture_repository_context(client: RepositoryObjectClient, run: Path, confi
                     except (UnicodeError, ValueError):
                         status = "binary"
                     else:
-                        artifact = _artifact(side, path)
+                        artifact = _artifact(side, path,
+                                             number if config.inspection.short_paths else None)
                         retained[artifact] = content
                         used += len(content)
                         entry.update(artifact=artifact, retained_bytes=len(content),
@@ -236,6 +283,18 @@ def _context_contents(run: Path, config: ReviewConfig) -> dict[str, bytes]:
     source = run / "context-source-files.json"
     if source.exists() or source.is_symlink():
         candidates = _candidates(_json(source), config, run)
+    if (config.context.tests_and_contracts and isinstance(manifest, dict)
+            and isinstance(manifest.get("entries"), list)):
+        # Re-run package, filename, ordering, duplicate and count checks offline.
+        names: dict[str, list[str]] = {}
+        for extra in manifest["entries"][len(candidates):]:
+            if not isinstance(extra, dict) or not isinstance(extra.get("path"), str):
+                raise ValueError("Invalid supporting file entry.")
+            parent, _, name = extra["path"].rpartition("/")
+            names.setdefault(parent, []).append(name)
+            if extra.get("reason") == "sibling_test" and parent.startswith("packages/"):
+                names.setdefault("packages", []).append(parent.split("/")[1] + "/")
+        candidates += list(_support(candidates, config, lambda d: names.get(d, [])))
     if (not isinstance(manifest, dict) or set(manifest) != {
                 "schema_version", "source", "settings", "revisions", "entries",
                 "retained_bytes", "tree_requests", "truncated"}
@@ -285,7 +344,7 @@ def _context_contents(run: Path, config: ReviewConfig) -> dict[str, bytes]:
               "blob_sha", "mode", "size_bytes", "retained_bytes", "sha256", "artifact", "status"}
     if config.context.line_counts:
         fields.add("line_count")
-    for candidate, entry in zip(candidates, manifest["entries"]):
+    for number, (candidate, entry) in enumerate(zip(candidates, manifest["entries"]), 1):
         if not isinstance(entry, dict) or set(entry) != fields:
             raise ValueError("Repository context manifest entries are invalid.")
         if any(entry[key] != value or type(entry[key]) is not type(value)
@@ -307,7 +366,8 @@ def _context_contents(run: Path, config: ReviewConfig) -> dict[str, bytes]:
                 or entry["mode"] not in (None, "100644", "100755", "040000", "120000", "160000")):
             raise ValueError("Repository context object metadata is invalid.")
         if entry["status"] == "captured":
-            artifact = _artifact(entry["side"], entry["path"])
+            artifact = _artifact(entry["side"], entry["path"],
+                                 number if config.inspection.short_paths else None)
             data = regular(directory / artifact)
             data.decode("utf-8")
             blob_sha = sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
@@ -337,6 +397,56 @@ def _context_contents(run: Path, config: ReviewConfig) -> dict[str, bytes]:
             or {p.name for p in directory.iterdir()} != set(contents)):
         raise ValueError("Repository context inventory or limits disagree.")
     return contents
+
+
+def source_indexes(contents: dict[str, bytes], selected: frozenset[str], *,
+                   short_paths: bool = False) -> dict[str, bytes]:
+    """Project the validated manifest into small, line-addressable discovery indexes.
+
+    Each source still maps to the original captured bytes for reads and citations.
+    Keep related files available to every task and record omissions explicitly.
+    """
+    manifest = json.loads(contents[MANIFEST])
+    revisions = {side: rev["sha"] for side, rev in manifest["revisions"].items()}
+
+    from scrutare.engine.contract_context import identifiers, matching_lines, removed_phrases
+
+    def index(paths: frozenset[str], patch: str) -> bytes:
+        symbols = (identifiers(contents[patch]) if manifest["settings"].get("tests_and_contracts")
+                   else set())
+        phrases = None
+        rows: list[dict[str, Any]] = [{"revisions": revisions}]
+        for entry in manifest["entries"]:
+            changed = entry["changed_path"]
+            if changed is not None and changed not in paths:
+                continue
+            row = {key: entry[key] for key in ("path", "side", "status")}
+            if entry["reason"] in ("related_test", "sibling_test", "api_contract"):
+                sibling = entry["reason"] == "sibling_test"
+                row["role"] = "related_test" if sibling else entry["reason"]
+                if entry["status"] == "captured":
+                    if sibling and phrases is None:
+                        phrases = removed_phrases(contents[patch])
+                    row["matches"] = matching_lines(contents[entry["artifact"]], symbols,
+                                                    phrases if sibling else None)
+            if changed is not None and changed != entry["path"]:
+                row["changed_path"] = changed
+            if entry["status"] == "captured":
+                row.update(artifact=entry["artifact"], sha256=entry["sha256"])
+                if "line_count" in entry:
+                    row["line_count"] = entry["line_count"]
+            rows.append(row)
+        listing = b"".join((json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+                           .encode("utf-8") for row in rows)
+        return listing + b"\n" + contents[patch] if short_paths else listing
+
+    suffix = "review.txt" if short_paths else "sources.jsonl"
+    indexes = {suffix: index(selected, "diff.patch")}
+    for name, raw in contents.items():
+        if name.startswith("batch-") and name.endswith(".json"):
+            indexes[name.removesuffix(".json") + "-" + suffix] = index(
+                frozenset(json.loads(raw)), name.removesuffix(".json") + ".patch")
+    return indexes
 
 
 def supporting_dependencies(root: Path) -> list[dict[str, Any]]:

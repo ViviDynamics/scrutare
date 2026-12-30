@@ -79,7 +79,7 @@ input order, including equal duplicates.
 
 ### Concurring grouping (panel)
 
-`dedupe_findings(findings, grouping="concurring_v4")` also merges one claim that
+`dedupe_findings(findings, grouping="concurring_v5")` also merges one claim that
 independent personas raised in their own words. The panel strategy uses it; debate,
 iterative and the focused discussion keep exact grouping. Two findings concur when
 they share file and side, sit at most `CONCURRING_LINE_WINDOW` (3) lines apart, one
@@ -137,12 +137,17 @@ released before the write completes" and "... after ..." on the same line, or "N
 of the callers handle the error" and "All of the callers ...", stay separate findings.
 The guard only blocks merges, so its cost is an occasional extra comment.
 
+The current rule also compares the sequence of comparison operators before
+merging similar wording. For example, `count < limit` and `count >= limit`
+stay separate even with identical anchors or shared citations. This guard
+also separates a claim written with a symbol from one written out in words.
+
 #### Evidence-linked anchors
 
 Personas often anchor one claim in different places: the helper that builds a
 field in one file and the guard that skips it in another, a loop's closing brace
 and the `if` one line below, or lines 83 and 88 of one function. Under
-`concurring_v4` two findings on the same side whose anchors are farther apart,
+`concurring_v4` and `concurring_v5` two findings on the same side whose anchors are farther apart,
 even in different files, also concur when their evidence links the anchors and
 one problem's words contain the other's at `CONCURRING_SIMILARITY` (the
 containment rule above, opposite-claim guard included). The looser paraphrase rule
@@ -168,20 +173,19 @@ file can merge when one's words contain the other's, and the posted comment then
 shows each source's wording and line. Paths compare as written, so a `base`
 citation of a renamed file's old path does not link a `LEFT` anchor on its new path.
 
-The remaining cost is missed merges, never wrong ones: a paraphrase on another line
-(neither problem's words containing the other's) stays a separate comment even when
-the evidence links it, as do links across a rename. Findings without v2 evidence
-group exactly as under `concurring_v3`. Complete linkage still applies: every pair
-in a group must concur, directly or through linked evidence.
+Grouping is a heuristic. A paraphrase on another line can stay separate even
+when the evidence links it. Findings without v2 evidence cannot use evidence
+links. Every pair in a group must concur, directly or through linked evidence.
 
 The best-evidenced source leads the group and supplies the posted anchor. Every
 source keeps its wording, and a source anchored elsewhere shows its line, and its
 file when that differs, in the posted comment.
 
-`grouping="concurring_v3"` is the rule without evidence links,
+`grouping="concurring_v4"` omits the comparison operator check.
+`grouping="concurring_v3"` also omits evidence links,
 `grouping="concurring_v2"` also lacks the opposite-claim guard and reads
 contractions as written, and `grouping="concurring"` also lacks the identical-anchor
-path. All three stay so that replay of a verdict recorded with them regroups exactly
+path. All four stay so that replay of a verdict recorded with them regroups exactly
 as it was grouped.
 
 Grouping uses complete linkage: a finding joins the first group whose every member
@@ -191,12 +195,12 @@ the group's anchor and problem. Sources stay in input order. Every source is sti
 every concurring persona and any blocking source still blocks. Grouping the
 flattened sources again reproduces the groups exactly, which is what lets replay
 recompute them. Pass the same rule to the verdict, so it records
-`"grouping": "concurring_v4"` (absent for exact grouping, so earlier verdicts keep
+`"grouping": "concurring_v5"` (absent for exact grouping, so earlier verdicts keep
 their bytes) and replay regroups the same way:
 
 ```python
-groups = dedupe_findings(result.accepted, grouping="concurring_v4")
-verdict = derive_verdict(groups, config.verdict, grouping="concurring_v4")
+groups = dedupe_findings(result.accepted, grouping="concurring_v5")
+verdict = derive_verdict(groups, config.verdict, grouping="concurring_v5")
 ```
 
 The posted comment adds a `Raised by` line when more than one persona concurs and
@@ -206,7 +210,7 @@ counts the group once.
 `MergedFinding(anchor, problem, sources, grouping="exact")` is frozen and validates
 a nonempty tuple of findings with matching anchors and normalized problems; with
 `grouping="concurring"`, `"concurring_v2"` or `"concurring_v3"` each source must instead concur with the
-group's anchor and problem under that rule; with `"concurring_v4"` each source must
+group's anchor and problem under that rule. With `"concurring_v4"` or `"concurring_v5"` each source must
 concur with the lead source, the one whose anchor and problem the group carries. Replay parses recorded groups with the grouping their verdict records, so
 an exact artifact keeps the strict check. Its `categories`
 tuple includes every source category in `CATEGORIES` order; `personas` and
@@ -307,6 +311,13 @@ findings the strategy produced. The summary's `Findings:` count includes them.
 The body lists at most 50 flagged files in at most 15,000 characters and counts
 the rest, since an author chooses how many files a change commits; every one
 stays in `verdict.json`.
+
+If all discovery sessions stop without a usable answer, Scrutare can still
+deliver the verified warnings from the capture. The result reports partial
+coverage with `incomplete_coverage.none_finished: true`. No model findings
+survive, and this result can never approve. With the default category policy
+it escalates for human review. A failed check, an empty list of warnings or
+a failure in a later model phase cannot trigger this fallback.
 
 The check is advisory by default, because `consistency` is an advisory category.
 A path rule cannot know intent: fixtures, images and fonts are binary and often

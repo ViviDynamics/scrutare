@@ -10,6 +10,8 @@ from typing import Literal
 
 from scrutare import __version__
 from scrutare.config import ReviewConfig
+from scrutare.engine.artifact_check import verify_artifact_check
+from scrutare.engine.deadline import RETAINED_DEADLINES
 from scrutare.engine.fanout import (
     _await_wave,
     _ExecutionContext,
@@ -40,6 +42,7 @@ from scrutare.engine.session_models import (
     TokenUsage,
 )
 from scrutare.findings import dedupe_findings, derive_verdict, parse_diff
+from scrutare.findings.dedupe import PANEL_GROUPING
 from scrutare.findings.models import artifact_data as asdict
 from scrutare.findings.verdict import Degradation, MissingPersona, Verdict
 from scrutare.findings.verification import (
@@ -90,15 +93,23 @@ async def _correct(context: _ExecutionContext, descriptors: tuple[PersonaReancho
     attempts = tuple(create_attempt_directory(context.run_dir, d.persona.name, 2,
                                               prepared_root=context.inputs.root)
                      for d in descriptors)
-    leases = tuple(context.ledger.admit(d.persona.name, f"{d.persona.name}/attempt-0002")
-                   for d in descriptors)
+    runtime = context.runtime
+    expired = False
+    if context.deadline is not None:
+        seconds = context.deadline - asyncio.get_running_loop().time()
+        expired = seconds <= 0
+        if not expired:
+            runtime = replace(runtime, timeout_seconds=seconds)
+    leases = tuple(None if expired else context.ledger.admit(
+        d.persona.name, f"{d.persona.name}/attempt-0002") for d in descriptors)
     outcomes: list[ReanchorOutcome | None] = [None] * len(descriptors)
     tasks: list[asyncio.Task[ReanchorOutcome]] = []
     admitted: list[int] = []
     try:
         for index, (descriptor, attempt, lease) in enumerate(zip(descriptors, attempts, leases)):
             if lease is None:
-                outcome = ReanchorOutcome(descriptor.persona.name, "not_started", "review_budget",
+                outcome = ReanchorOutcome(descriptor.persona.name, "not_started",
+                                          "timeout" if expired else "review_budget",
                                           (), False, TokenUsage(), True, 0, 0, None, attempt, 0)
                 outcomes[index] = outcome
                 write_owned_json(attempt / "result.json", {
@@ -119,7 +130,7 @@ async def _correct(context: _ExecutionContext, descriptors: tuple[PersonaReancho
             admitted.append(index)
             tasks.append(asyncio.create_task(run_reanchor_session(
                 descriptor, context.config.models.for_persona(descriptor.persona.name), lease,
-                ledger=context.ledger, artifact_directory=attempt, runtime=context.runtime,
+                ledger=context.ledger, artifact_directory=attempt, runtime=runtime,
                 capability=context.capability,
             )))
     completed = await _await_wave(tasks)
@@ -163,13 +174,14 @@ def _document(context: _ExecutionContext, result: PanelResult, reason: str,
 
 def _usable(outcome: SessionOutcome) -> bool:
     return (outcome.status in ("complete", "partial") and outcome.output_available
-            and outcome.accounting_complete)
+            and (outcome.accounting_complete
+                 or outcome.status == "partial" and outcome.reason in RETAINED_DEADLINES))
 
 
 def _stopped_early(outcome: SessionOutcome) -> bool:
     # A budget overrun that still answered finished its review; only a session nare cut
     # short (a wrap-up turn, or an unknown stop with valid output) is marked.
-    return _usable(outcome) and outcome.reason == EARLY_STOP
+    return _usable(outcome) and outcome.reason in (EARLY_STOP, *RETAINED_DEADLINES)
 
 
 def _coverage(outcome: SessionOutcome) -> MissingPersona:
@@ -177,8 +189,32 @@ def _coverage(outcome: SessionOutcome) -> MissingPersona:
     if not _stopped_early(outcome):
         return MissingPersona(outcome.persona, outcome.status, outcome.reason)
     # The note names nare's own stop (``budget_wrapup``, say) when it gave one.
-    return MissingPersona(outcome.persona, outcome.status,
-                          outcome.stop_reason or outcome.reason, kept_findings=True)
+    reason = outcome.reason if outcome.reason in RETAINED_DEADLINES else (
+        outcome.stop_reason or outcome.reason)
+    return MissingPersona(outcome.persona, outcome.status, reason, kept_findings=True)
+
+
+def checks_without_answers(run: Path, config: ReviewConfig, initial: FanOutResult,
+                            *, batched: bool = False) -> Verdict | None:
+    """Keep independently verified checks when every discovery session stopped.
+
+    Only an ingested check can stand alone. Never promote a damaged capture, a
+    failed later phase or any model output from an unsuccessful attempt.
+    """
+    stops = {"provider", "timeout", "budget", "output_cap", "review_budget",
+             "accounting_incomplete", "protocol", "batch_scope"}
+    if (not (config.findings.artifacts.enabled or config.inspection.targeted)
+            or not initial.outcomes or any(
+            _usable(o) or o.reason not in stops for o in initial.outcomes)):
+        return None
+    checks = verify_artifact_check(run, config)
+    if not checks:
+        return None
+    missing = tuple(MissingPersona(f"{o.persona}-batch-{i}" if batched else o.persona,
+                                   o.status, o.reason)
+                    for i, o in enumerate(initial.outcomes, start=1))
+    return derive_verdict((), config.verdict, checks=checks, none_finished=True, missing=missing,
+                          evidence_version=2 if config.findings.evidence == "v2" else 1)
 
 
 async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime,
@@ -190,9 +226,9 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     verdict covers the personas that finished, names the others, and never approves. A
     persona that stopped early but still answered keeps its findings and is named as
     stopped early. When no persona answered and at least one ran out of budget (the rest
-    failing on the budget or the provider), the verdict has no findings and says no
-    persona finished. Without assessment only; the default keeps every caller's original
-    all-or-nothing rule.
+    failing on the budget or the provider), the verdict says no persona finished.
+    Independent artifact warnings can also stand alone on model failure. The default
+    keeps the all-or-nothing rule for callers that manage their own coverage.
     """
     preflight_panel(run_dir)
     context = await _prepare_execution(run_dir, config, runtime=runtime)
@@ -240,15 +276,17 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
         if not eligible and unfinished and (len(unfinished) < len(initial.outcomes)
                                             or none_finished):
             eligible, sealed = True, not context.ledger.accounting_complete
-        elif not eligible and stopped and context.ledger.accounting_complete and all(
-                _usable(outcome) for outcome in initial.outcomes):
+        elif not eligible and stopped and all(_usable(outcome) for outcome in initial.outcomes):
             # Every persona answered, some only after stopping early: their findings
             # count, marked below.
-            eligible = True
+            eligible, sealed = True, not context.ledger.accounting_complete
         if eligible:
             # A persona that stopped early but still answered (a budget wrap-up turn, or
             # an unknown stop with valid output) adds its findings, marked.
-            missing = tuple(_coverage(outcome) for outcome in initial.outcomes
+            missing = tuple(replace(_coverage(outcome),
+                                    persona=f"{outcome.persona}-batch-{index}")
+                            if context.batches else _coverage(outcome)
+                            for index, outcome in enumerate(initial.outcomes, start=1)
                             if not _usable(outcome) or _stopped_early(outcome))
     none_finished = none_finished and bool(missing)
     if config.findings.assessment.enabled and initial.partial:
@@ -265,8 +303,10 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
             reason = "correction"
             if (context.ledger.accounting_complete or sealed) and not any(
                     _fatal_correction(outcome) for outcome in corrections):
-                verification = finish_reanchor(check, (correction for outcome in corrections
-                                                       for correction in outcome.corrections))
+                verification = finish_reanchor(
+                    check, (c for outcome in corrections for c in outcome.corrections),
+                    trace_policy=config.verdict if config.findings.match_reanchored_lines else None,
+                    root=context.inputs.root)
                 status = ("partial" if initial.partial or missing or any(
                     outcome.status != "complete" for outcome in corrections) else "complete")
                 reason = "converged"
@@ -294,14 +334,20 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                     # Independent personas often raise one defect each in their own
                     # words: one comment credits them all and counts once.
                     verdict = derive_verdict(
-                        dedupe_findings(accepted, grouping="concurring_v4"), config.verdict,
+                        dedupe_findings(accepted, grouping=PANEL_GROUPING), config.verdict,
                         evidence_version=2 if config.findings.evidence == "v2" else 1,
-                        unresolved_candidates=unresolved, grouping="concurring_v4",
-                        missing=missing, none_finished=none_finished)
+                        unresolved_candidates=unresolved, grouping=PANEL_GROUPING,
+                        missing=missing, none_finished=none_finished,
+                        dropped_blockers=verification.dropped_blockers(config.verdict))
                     if degradation is not None:
                         # Default runs keep the established call exactly.
                         verdict = replace(verdict, degradation=degradation)
         _validate_binding(context, hashes)
+        if partial_coverage and verdict is None and reason in ("initial", "discovery_incomplete"):
+            verdict = checks_without_answers(context.run_dir, config, initial,
+                                             batched=bool(context.batches))
+            if verdict is not None:
+                status, missing = "partial", verdict.missing
     except ReviewInputError:
         status, reason, verdict = "failed", "inputs", None
     except SessionArtifactError:

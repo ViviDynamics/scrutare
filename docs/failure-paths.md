@@ -1,17 +1,18 @@
 # Failure paths
 
-`scrutare review` returns 0 only after confirmed delivery and required result
-and manifest persistence. Approval and changes requested both use exit 0.
+`scrutare review` returns 0 after saving the result and manifest for a
+delivered review, a [preview](cli.md#preview-a-review) or an unchanged
+replies-only run. Approval, changes requested and escalation can all exit 0.
 Execution or delivery failures return 1 with empty stdout and a diagnostic on
 stderr. After capture, stderr identifies the retained `.scrutare/runs/` directory.
 Usage errors return 2; interruption returns 130. See the [CLI reference](cli.md).
 
 | Situation | Evidence to inspect | Outcome |
 | --- | --- | --- |
-| A required initial persona fails or cannot be admitted | `panel.json`, `fanout.json`, and `sessions/<persona>/attempt-*/result.json` identify coverage, status, reason and accounting. Raw `stdout.jsonl`, `stderr.txt` and `session.json` retain private execution detail. | Exit 1, no panel verdict or POST. A clean sibling or an earlier valid document cannot conceal later execution failure. |
+| A persona fails, stops early or cannot be admitted | Inspect `incomplete_coverage` and the session results in `panel.json`. | The default [panel](panel.md) can retain other findings or escalate on a budget stop. With no usable discovery answers, a verified [artifact warning](findings.md#artifact-check) can still reach the summary. An outage with no warnings fails with exit 1. |
 | A budget-stopped or overshooting persona has a validated document | Session result and `panel.json` show partial status, available output, actual usage and overshoot. `findings.json` and `verdict.json` record the accepted evidence and derived verdict. | Eligible partial coverage can deliver with exit 0. An explicit empty findings array can approve; partial coverage alone does not mean failure. |
-| Initial output is missing or invalid | Session result records unavailable validated output; raw session captures explain what was returned. | Exit 1, no verdict or POST. Missing output never becomes an empty review. |
-| Accounting is missing, corrupt or uncertain | Session results and the `panel.json` ledger show accounting confidence and retained usage. | Exit 1, no verdict or POST. Uncertain allowance closes admission to further invocations. |
+| Initial output is missing or invalid | The session result records unavailable validated output. | The persona counts as missing under the coverage rules above. |
+| Accounting is missing, corrupt or uncertain | Session results and the `panel.json` ledger show accounting confidence and retained usage. | Uncertain allowance closes admission to further invocations. An eligible incomplete panel can still return `accounting_complete: false`. |
 | The PR closes or merges after capture | Stderr reports the lifecycle failure. Captured `metadata.json` records the earlier identity; any existing panel/verdict artifacts describe local computation, not delivery. | Exit 1, abort delivery and post nothing when the lifecycle check sees closure. Retained evidence is not a posted review. |
 | The live head changes after capture | `metadata.json`, payload `commit_id`, summary Head SHA, `posting.json` and the receipt/result identify the captured SHA. | An open PR may still receive the captured-head review with exit 0. A rejection of the old commit returns 1; the poster never silently switches heads. |
 | Findings need anchor correction | `panel.json` records correction requests, outcomes and dropped anchors; session attempts retain the correction evidence. | At most one fresh correction invocation per affected persona. Denied or known budget-stopped corrections without output drop their originals; validated partial corrections count. Failed, protocol-invalid or uncertain corrections fail the panel with exit 1 and no verdict. |

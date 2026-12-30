@@ -33,6 +33,15 @@ from scrutare.config import (
 )
 from scrutare.engine.assessment_inputs import AssessmentInput
 from scrutare.engine.budgets import BudgetLease, ReviewBudgetLedger
+from scrutare.engine.deadline import (
+    FINAL_PROMPT,
+    SOFT_DEADLINE,
+    TRACE_TIMEOUT,
+    ReadDeadline,
+    checkpoint,
+    final_answer,
+    final_argv,
+)
 from scrutare.engine.debate_inputs import DebateInput
 from scrutare.engine.persona_inputs import PersonaReanchorInput, PersonaReviewInput
 from scrutare.engine.reanchor import reanchor_schema
@@ -55,6 +64,7 @@ from scrutare.engine.session_output import (
     DecodedSession,
     ProtocolCorrectionOffered,
     SessionProtocolError,
+    TraceCorrectionOffered,
     capacity_events,
     citation_check_record,
     constrained_turns,
@@ -63,6 +73,7 @@ from scrutare.engine.session_output import (
     decode_reanchor_session,
     decode_session,
     findings_schema,
+    interrupted_trace,
     request_timing_events,
     require_sent_effort,
     retry_events,
@@ -470,7 +481,8 @@ async def inspect_nare_runtime(runtime: NareRuntime) -> NareCapability:
     executable = _executable(runtime)
     try:
         with tempfile.TemporaryDirectory(prefix="scrutare-inspect-") as directory:
-            root = Path(directory)
+            # HOME and TMPDIR must match the physical cwd even under a symlinked temp root.
+            root = Path(directory).resolve(strict=True)
             version = (await _probe(executable, ("--version",), root, runtime)).decode().strip()
             _version(version)
             contract = json.loads(await _probe(executable, ("contract",), root, runtime),
@@ -719,6 +731,7 @@ class _Evidence:
     slot_seconds: float = 0.0
     # The resumed correction turn's stream, kept for counters when no result decodes.
     correction_stdout: bytes = b""
+    read_deadline: ReadDeadline | None = None
 
     def event(self, line: bytes, ledger: ReviewBudgetLedger, lease: BudgetLease) -> None:
         if not line.strip():
@@ -736,6 +749,8 @@ class _Evidence:
             if cost is not None:
                 self.cost = cost if self.cost is None else self.cost + cost
             if usage is not None:
+                if self.read_deadline is not None:
+                    self.read_deadline.turns += 1
                 cumulative = TokenUsage(*(getattr(self.usage, field) + getattr(usage, field)
                                           for field in
                                           ("input", "output", "cache_read", "cache_write")))
@@ -747,7 +762,9 @@ class _Evidence:
 
 
 async def _stdout(stream: asyncio.StreamReader, destination: BinaryIO, evidence: _Evidence,
-                  ledger: ReviewBudgetLedger, lease: BudgetLease) -> None:
+                  ledger: ReviewBudgetLedger, lease: BudgetLease,
+                  process: asyncio.subprocess.Process,
+                  credit: Callable[[], float] | None) -> None:
     chunks: list[bytes] = []
     pending = b""
     try:
@@ -758,12 +775,16 @@ async def _stdout(stream: asyncio.StreamReader, destination: BinaryIO, evidence:
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
                 evidence.event(line, ledger, lease)
+                if evidence.read_deadline is not None and not evidence.corrupt:
+                    evidence.read_deadline.observe(line, process, credit)
         if pending:
             evidence.event(pending, ledger, lease)
     except OSError:
         ledger.mark_uncertain(lease)
         raise
     finally:
+        if evidence.read_deadline is not None:
+            evidence.read_deadline.cancel()
         evidence.stdout = b"".join(chunks)
 
 
@@ -784,7 +805,8 @@ async def _execute(argv: list[str], environment: dict[str, str], cwd: Path,
     process, cancelled = await _start_process(argv, environment, cwd)
     evidence.started = True
     assert process.stdout is not None and process.stderr is not None
-    drainage = asyncio.gather(_stdout(process.stdout, stdout, evidence, ledger, lease),
+    drainage = asyncio.gather(_stdout(process.stdout, stdout, evidence, ledger, lease,
+                                      process, credit),
                               _stderr(process.stderr, stderr, ledger, lease), process.wait(),
                               return_exceptions=True)
     try:
@@ -1051,12 +1073,12 @@ def _rail_options(rail: ModelRail) -> list[str]:
 
 
 async def _correct_citations(
-    offered: CitationCorrectionOffered | ProtocolCorrectionOffered,
+    offered: CitationCorrectionOffered | ProtocolCorrectionOffered | TraceCorrectionOffered,
     descriptor: PersonaReviewInput, rail: ModelRail,
     lease: BudgetLease, *, ledger: ReviewBudgetLedger, directory: int, artifact_directory: Path,
     executable: Path, runtime: NareRuntime, capability: NareCapability, evidence: _Evidence,
     deadline: float, record: dict[str, object], capacity: list[str],
-    settings: CapacitySettings,
+    settings: CapacitySettings, trace_timeout: float | None,
 ) -> DecodedSession:
     """Resume the refused session for one tool-free correction turn within its own budget.
 
@@ -1066,7 +1088,11 @@ async def _correct_citations(
     root = descriptor.inputs.root
     protocol = isinstance(offered, ProtocolCorrectionOffered)
     stem = "protocol-correction" if protocol else "citation-correction"
-    if isinstance(offered, ProtocolCorrectionOffered):
+    limit = trace_timeout if isinstance(offered, TraceCorrectionOffered) else None
+    if isinstance(offered, TraceCorrectionOffered):
+        stem = "trace-correction"
+        prompt, schema = offered.request.prompt, offered.request.schema
+    elif isinstance(offered, ProtocolCorrectionOffered):
         from scrutare.findings.protocol_correction import protocol_correction_prompt
         prompt = protocol_correction_prompt(offered.defects, offered.context)
         schema = offered.context.schema
@@ -1112,52 +1138,25 @@ async def _correct_citations(
         "defects": [defect.to_dict() for defect in offered.defects],
         "prompt": prompt, "prompt_sha256": sha256(prompt.encode("utf-8")).hexdigest(),
         "argv": argv, "max_turns": 1, "invocation_limit": lease.limit_tokens,
+        **({"timeout_seconds": limit} if limit is not None else {}),
     }, prepared_root=root)
-    # The turn continues the session's deadline, with the capacity waits credited so far.
-    first = (evidence.queue_seconds, evidence.slot_seconds)
-    credited = _capacity_credit(settings, *first) if capacity else 0.0
-    remaining = deadline + credited - asyncio.get_running_loop().time()
-    if remaining <= 0:
-        raise asyncio.TimeoutError
-    if isinstance(offered, ProtocolCorrectionOffered):
+    if isinstance(offered, (ProtocolCorrectionOffered, TraceCorrectionOffered)):
         validate_prepared_inputs(descriptor.inputs)
-    correction = _Evidence(evidence.usage, started=True, cost=evidence.cost)
     try:
-        with ExitStack() as stack:
-            stdout = stack.enter_context(_new_capture(directory, "correction.stdout.jsonl"))
-            stderr = stack.enter_context(_new_capture(directory, "correction.stderr.txt"))
-            exit_code = await _execute(
-                argv, _environment(artifact_directory / "home", artifact_directory / "tmp",
-                                   rail.provider), artifact_directory / "cwd",
-                replace(runtime, timeout_seconds=remaining), stdout, stderr, correction,
-                ledger, lease,
-                (lambda: _capacity_credit(settings, first[0] + correction.queue_seconds,
-                                          first[1] + correction.slot_seconds) - credited)
-                if capacity else None)
-        record["exit_code"] = exit_code
-    finally:
-        # Usage is cumulative across both turns of the session, whatever happened.
-        evidence.usage = correction.usage
-        evidence.cost = correction.cost
-        evidence.corrupt = evidence.corrupt or correction.corrupt
-        evidence.retries += correction.retries
-        evidence.queued += correction.queued
-        evidence.queue_seconds += correction.queue_seconds
-        evidence.limits += correction.limits
-        evidence.slot_seconds += correction.slot_seconds
-        evidence.correction_stdout = correction.stdout
-    saved = _session_document(directory, "correction-session.json")
-    if correction.corrupt:
-        raise SessionProtocolError("session: corrupted correction evidence")
-    if _unasked_capacity(capacity, queued=correction.queued > 0, limited=correction.limits > 0):
-        raise SessionProtocolError("session: unrequested capacity evidence")
-    # A constrained-turn record must match the rail, as in the first stream.
-    constrained_turns(correction.stdout, rail.structured_output)
-    require_sent_effort(saved, rail.effort)
+        exit_code, saved = await _resume(
+            argv, "correction", rail, lease, ledger=ledger, directory=directory,
+            artifact_directory=artifact_directory, runtime=runtime, evidence=evidence,
+            deadline=deadline, record=record, capacity=capacity, settings=settings,
+            timeout_cap=limit)
+    except asyncio.TimeoutError:
+        if not isinstance(offered, TraceCorrectionOffered) or record["outcome"] != "timed_out":
+            raise
+        validate_prepared_inputs(descriptor.inputs)
+        return interrupted_trace(offered.evidence, offered.original, evidence.correction_stdout)
     validate_prepared_inputs(descriptor.inputs)
     try:
         decoded = decode_citation_correction(
-            correction.stdout, saved, offered=offered, persona=lease.persona,
+            evidence.correction_stdout, saved, offered=offered, persona=lease.persona,
             exit_code=exit_code, expected_limit=lease.limit_tokens, expected_root=root,
             candidate_namespace=str(artifact_directory),
             discard_cut_off=rail.max_output_tokens is not None)
@@ -1169,6 +1168,11 @@ async def _correct_citations(
         raise SessionProtocolError("citation correction: refused corrected answer") from None
     evidence.usage = decoded.usage
     evidence.cost = decoded.cost
+    if isinstance(offered, TraceCorrectionOffered) and decoded.findings == offered.original:
+        if (decoded.status == "done" or decoded.status == "error"
+                and decoded.stop_reason in ("max_turns", "schema_violation", "budget")):
+            record["outcome"] = "retained"
+            return replace(decoded, output_available=True)
     if decoded.status != "done" or not decoded.output_available:
         record["outcome"] = "no_answer"
         if offered.citation_reason is not None:
@@ -1176,6 +1180,63 @@ async def _correct_citations(
         raise SessionProtocolError("citation correction: no corrected answer")
     # "corrected" is recorded by the caller once the session has completed with it.
     return decoded
+
+
+async def _resume(
+    argv: list[str], stem: str, rail: ModelRail, lease: BudgetLease, *,
+    ledger: ReviewBudgetLedger, directory: int, artifact_directory: Path,
+    runtime: NareRuntime, evidence: _Evidence, deadline: float,
+    record: dict[str, object], capacity: list[str], settings: CapacitySettings,
+    timeout_cap: float | None = None,
+) -> tuple[int, bytes | None]:
+    """One tool-free invocation on the same lease, clock and capacity allowance."""
+    first = (evidence.queue_seconds, evidence.slot_seconds)
+    credited = _capacity_credit(settings, *first) if capacity else 0.0
+    remaining = deadline + credited - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise asyncio.TimeoutError
+    # A dedicated repair cap is wall time, including any new capacity wait.
+    bounded = timeout_cap is not None and timeout_cap < remaining
+    if timeout_cap is not None:
+        remaining = min(remaining, timeout_cap)
+    correction = _Evidence(evidence.usage, started=True, cost=evidence.cost)
+    try:
+        with ExitStack() as stack:
+            stdout = stack.enter_context(_new_capture(directory, stem + ".stdout.jsonl"))
+            stderr = stack.enter_context(_new_capture(directory, stem + ".stderr.txt"))
+            exit_code = await _execute(
+                argv, _environment(artifact_directory / "home", artifact_directory / "tmp",
+                                   rail.provider), artifact_directory / "cwd",
+                replace(runtime, timeout_seconds=remaining), stdout, stderr, correction,
+                ledger, lease,
+                (lambda: _capacity_credit(settings, first[0] + correction.queue_seconds,
+                                          first[1] + correction.slot_seconds) - credited)
+                if capacity and timeout_cap is None else None)
+        record["exit_code"] = exit_code
+    except asyncio.TimeoutError:
+        if bounded and correction.started and not correction.corrupt:
+            record["outcome"] = "timed_out"
+        raise
+    finally:
+        # Usage is cumulative across both turns of the session, whatever happened.
+        evidence.usage = correction.usage
+        evidence.cost = correction.cost
+        evidence.corrupt = evidence.corrupt or correction.corrupt
+        evidence.retries += correction.retries
+        evidence.queued += correction.queued
+        evidence.queue_seconds += correction.queue_seconds
+        evidence.limits += correction.limits
+        evidence.slot_seconds += correction.slot_seconds
+        evidence.correction_stdout = correction.stdout
+    saved = _session_document(directory, stem + "-session.json")
+    if correction.corrupt:
+        raise SessionProtocolError("session: corrupted correction evidence")
+    if _unasked_capacity(capacity, queued=correction.queued > 0, limited=correction.limits > 0):
+        raise SessionProtocolError("session: unrequested capacity evidence")
+    # A constrained-turn record must match the rail, as in the first stream.
+    constrained_turns(correction.stdout, rail.structured_output)
+    require_sent_effort(saved, rail.effort)
+    return exit_code, saved
 
 
 async def _run_session(
@@ -1204,6 +1265,8 @@ async def _run_session(
     binding: dict[str, object] = {}
     constrained: int | None = None
     correction: dict[str, object] | None = None
+    timed_answer: dict[str, object] | None = None
+    trace_summary_accounted = False
     answered = False
     protocol = None
     # The capacity flags this session's invocations carry, and whether one was recorded.
@@ -1249,6 +1312,10 @@ async def _run_session(
         from scrutare.config import load_config
         from scrutare.engine.discussion_inputs import DiscussionInput
         run_config = load_config(prepared_root.parent / "config.yaml")
+        soft = (run_config.models.wrapup_after(runtime.timeout_seconds)
+                if type(descriptor) is PersonaReviewInput else None)
+        turn_limit = (run_config.models.read_turn_limit
+                      if type(descriptor) is PersonaReviewInput else None)
         settings = run_config.models.capacity
         _require_capacity(settings, capability)
         capacity = capacity_argv(rail, settings, prepared_root.parent)
@@ -1263,6 +1330,9 @@ async def _run_session(
         checked = purpose == "review" and _carries_citation_check(descriptor, run_config.findings)
         if checked:
             require_findings_options(run_config.findings, capability)
+            if run_config.findings.trace_correction:
+                correction_key = "trace_correction"
+                correction = {"offered": False, "defects": 0, "outcome": None, "exit_code": None}
         reason = "artifacts"
         if purpose == "reanchor" and artifact_directory.name != "attempt-0002":
             raise SessionArtifactError("artifact_directory: expected the correction attempt")
@@ -1295,10 +1365,12 @@ async def _run_session(
             schema = (descriptor.output_schema()
                       if isinstance(descriptor, (DebateInput, AssessmentInput)) else
                       reanchor_schema() if purpose == "reanchor" else
-                      findings_schema(evidence_version=evidence_version(prepared_root)))
+                      findings_schema(evidence_version=evidence_version(prepared_root),
+                                      failure_path=run_config.verdict.require_failure_path))
             if protocol_enabled:
                 from scrutare.findings.protocol_correction import protocol_context
-                protocol = protocol_context(schema, input_args[0])
+                protocol = protocol_context(schema, input_args[0],
+                                            failure_path=run_config.verdict.require_failure_path)
             argv.extend(("--jsonl", "--yes", "--contract", str(capability.contract), "--schema",
                          str(artifact_directory / schema_name), "--budget-tokens",
                          str(lease.limit_tokens), "--session",
@@ -1331,6 +1403,10 @@ async def _run_session(
                                            if name not in ("provider", "model")}},
                 "allocated_tokens": lease.allocated_tokens, "invocation_limit": lease.limit_tokens,
                 "max_turns": runtime.max_turns, "timeout_seconds": runtime.timeout_seconds,
+                **({"session_wrapup_seconds": soft} if soft is not None else {}),
+                **({"enforce_wrapup_seconds": True}
+                   if soft is not None and run_config.models.enforce_wrapup_seconds else {}),
+                **({"session_wrapup_turns": turn_limit} if turn_limit is not None else {}),
                 # Recorded only on a session that carries the in-session citation check.
                 **({"citation_check": check_record} if checked else {}),
             }, prepared_root=prepared_root)
@@ -1341,7 +1417,12 @@ async def _run_session(
                 stderr = stack.enter_context(_new_capture(directory, "stderr.txt"))
                 reason = "launch"
                 complete = False
-                deadline = asyncio.get_running_loop().time() + runtime.timeout_seconds
+                started = asyncio.get_running_loop().time()
+                deadline = started + runtime.timeout_seconds
+                if soft is not None or turn_limit is not None:
+                    evidence.read_deadline = ReadDeadline(
+                        soft, started, turn_limit,
+                        enforce_seconds=run_config.models.enforce_wrapup_seconds)
                 exit_code = await _execute(
                     argv, _environment(artifact_directory / "home", artifact_directory / "tmp",
                                        rail.provider), artifact_directory / "cwd", runtime,
@@ -1366,7 +1447,37 @@ async def _run_session(
             require_sent_effort(saved, rail.effort)
             # Nothing nare kept from a session cut off at the cap is parsed or validated.
             capped = rail.max_output_tokens is not None
-            if isinstance(descriptor, PersonaReanchorInput):
+            timer = evidence.read_deadline
+            if timer is not None and timer.elapsed is not None and exit_code == 1:
+                first_turn = checkpoint(
+                    evidence.stdout, saved, root=prepared_root, limit=lease.limit_tokens,
+                    version=capability.version, contract=capability.contract,
+                    turn_limit=turn_limit if timer.trigger == "turns" else None)
+                validate_prepared_inputs(descriptor.inputs)
+                if checked:
+                    check_state = citation_check_record(evidence.stdout)
+                if system_file and not _same_text(directory, SYSTEM_FILE, system):
+                    raise SessionArtifactError("system prompt changed before timed answer")
+                if prompt_file:
+                    _new_text(directory, "deadline.prompt.txt", FINAL_PROMPT)
+                finish = final_argv(argv, artifact_directory)
+                timed_answer = {"elapsed_seconds": timer.elapsed, "exit_code": None,
+                                "trigger": timer.trigger}
+                write_owned_json(artifact_directory / "deadline.json", {
+                    "elapsed_seconds": timer.elapsed, "argv": finish, "trigger": timer.trigger,
+                    "prompt_sha256": sha256(FINAL_PROMPT.encode()).hexdigest(),
+                }, prepared_root=prepared_root)
+                exit_code, final_saved = await _resume(
+                    finish, "deadline", rail, lease, ledger=ledger, directory=directory,
+                    artifact_directory=artifact_directory, runtime=runtime, evidence=evidence,
+                    deadline=deadline, record=timed_answer, capacity=capacity, settings=settings)
+                validate_prepared_inputs(descriptor.inputs)
+                decoded = final_answer(
+                    evidence.correction_stdout, final_saved, first=first_turn,
+                    original=evidence.stdout, config=run_config, persona=lease.persona,
+                    namespace=str(artifact_directory), root=prepared_root,
+                    recorded_root=prepared_root, exit_code=exit_code)
+            elif isinstance(descriptor, PersonaReanchorInput):
                 try:
                     validate_prepared_inputs(descriptor.inputs)
                 except ReviewInputError:
@@ -1393,18 +1504,31 @@ async def _run_session(
                                     else None),
                         evidence_version=evidence_version(prepared_root),
                         candidate_namespace=str(artifact_directory), discard_cut_off=capped,
-                        offer_citation_correction=correction is not None and protocol is None,
+                        offer_citation_correction=(correction is not None
+                                                   and correction_key == "citation_correction"),
+                        trace_policy=(run_config.verdict if correction_key == "trace_correction"
+                                      and seen and seen["outcome"] in ("passed", "corrected")
+                                      else None),
+                        match_lines=run_config.findings.match_trace_lines,
+                        match_deleted_lines=run_config.findings.match_deleted_lines,
+                        match_deleted_blocks=run_config.findings.match_deleted_blocks,
+                        match_off_patch_lines=run_config.findings.match_off_patch_lines,
+                        match_blank_lines=run_config.findings.match_blank_lines,
+                        match_corrected_lines=run_config.findings.match_corrected_lines,
                         protocol_context=protocol)
-                except (CitationCorrectionOffered, ProtocolCorrectionOffered) as offered:
+                except (CitationCorrectionOffered, ProtocolCorrectionOffered,
+                        TraceCorrectionOffered) as offered:
                     assert correction is not None
                     first = offered.evidence
-                    if isinstance(offered, ProtocolCorrectionOffered) and (
+                    check_first = isinstance(offered, (
+                        ProtocolCorrectionOffered, TraceCorrectionOffered))
+                    if check_first and (
                             first.nare_version != capability.version
                             or first.contract != capability.contract
                             or first.status in ("done", "blocked")
                             and first.stop_reason == "budget" and not first.partial):
                         raise SessionProtocolError("session: invalid original terminal state")
-                    if isinstance(offered, ProtocolCorrectionOffered):
+                    if check_first:
                         validate_prepared_inputs(descriptor.inputs)
                     # Every usage seen so far is in the ledger; the turn continues from it.
                     ledger.observe(lease, offered.evidence.usage)
@@ -1416,8 +1540,16 @@ async def _run_session(
                         artifact_directory=artifact_directory, executable=executable,
                         runtime=runtime, capability=capability, evidence=evidence,
                         deadline=deadline, record=correction, capacity=capacity,
-                        settings=settings)
-                    reason, answered = "protocol", True
+                        settings=settings,
+                        trace_timeout=run_config.findings.trace_correction_timeout_seconds)
+                    reason = "protocol"
+                    answered = correction["outcome"] not in ("retained", "timed_out")
+                    # At the one-turn cap nare may also bill a summary. Only mark that
+                    # terminal error accounted when both cost events reconciled.
+                    trace_summary_accounted = (
+                        isinstance(offered, TraceCorrectionOffered)
+                        and decoded.stop_reason == "max_turns" and first.turns is not None
+                        and decoded.turns == first.turns + 2)
                 if checked and decoded.status is not None:
                     if seen is None:
                         raise SessionProtocolError("session: invalid citation check evidence")
@@ -1454,8 +1586,21 @@ async def _run_session(
             if decoded.status is not None:
                 # nare's cumulative figure for the session is the one to keep.
                 evidence.cost = decoded.cost
-            complete = decoded.status != "error" or decoded.stop_reason == "budget"
-            if capped and decoded.cut_off:
+            complete = (decoded.status != "error" or decoded.stop_reason == "budget"
+                        or trace_summary_accounted)
+            if timed_answer is not None:
+                # The resumed answer reconciles reported usage. A signal cannot prove
+                # that another request was not already in flight. Seal the ledger.
+                status, reason, complete = "partial", SOFT_DEADLINE, False
+            elif correction is not None and correction["outcome"] == "timed_out":
+                # An in-flight request may have consumed more than it reported.
+                status, reason, complete = "partial", TRACE_TIMEOUT, False
+            elif (correction_key == "trace_correction" and correction is not None
+                    and correction["outcome"] == "retained"
+                    and (decoded.status != "done" or capped and decoded.cut_off)):
+                # Discovery completed. A failed optional repair cannot erase the original.
+                status, reason = "partial", EARLY_STOP
+            elif capped and decoded.cut_off:
                 # A response cut off at the configured cap is never an answer, whatever nare
                 # kept from earlier turns (decoding discarded it). It reported its usage. The
                 # cap is the reason even when the same turn also exhausted the budget: the
@@ -1485,6 +1630,14 @@ async def _run_session(
             else:
                 reason = "not_started" if decoded.status is None else "provider"
             validate_prepared_inputs(descriptor.inputs)
+            if (isinstance(descriptor, PersonaReviewInput) and descriptor.batch is not None
+                    and isinstance(decoded, DecodedSession) and status in ("complete", "partial")):
+                selection = prepared_root / f"batch-{descriptor.batch}.json"
+                selected = json.loads(selection.read_bytes())
+                if any(f.anchor.file not in selected for f in decoded.findings):
+                    # Preserve the raw answer and its accounting, but do not count it as
+                    # coverage of its assigned files or as independent corroboration.
+                    reason, status = "batch_scope", "failed"
             if answered and correction is not None and status in ("complete", "partial"):
                 correction["outcome"] = "corrected"
     except asyncio.CancelledError:
@@ -1552,6 +1705,8 @@ async def _run_session(
                 structured["effort"] = {"level": rail.effort}
             if correction is not None:
                 structured[correction_key] = correction
+            if timed_answer is not None:
+                structured["deadline"] = timed_answer
             if checked:
                 structured["citation_check"] = check_state
             if launched is not None and isinstance(rail, ModelRail):
@@ -1561,7 +1716,8 @@ async def _run_session(
                 retries, retry_wait = retry_events(streams)
                 write_owned_json(artifact_directory / TIMING_FILE, SessionTiming(
                     rail.provider, rail.model,
-                    1 + os.path.lexists(artifact_directory / "correction.stdout.jsonl"),
+                    1 + any(os.path.lexists(artifact_directory / f"{stem}.stdout.jsonl")
+                            for stem in ("correction", "deadline")),
                     max(0.0, ended - launched), outcome.usage.total, outcome.usage.output,
                     retries, retry_wait, queue.wait_seconds if queue is not None else 0.0,
                     queue.slot_wait_seconds if queue is not None else 0.0,

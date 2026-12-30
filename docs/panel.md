@@ -83,18 +83,17 @@ A finished answer whose last turn merely crossed the budget (`partial`, reason
 `budget`, with output) is not a stopped-early persona: it is not marked, its
 review is complete, and it may approve as before.
 
-When no persona answered at all and at least one ran out of its budget (or was not
-admitted within the review budget), the rest failing the same way or on the
-provider, the review still posts instead of
-posting nothing. Its verdict escalates under `incomplete_coverage` with zero
-findings, the record adds `"none_finished": true`, and the summary says
-`Incomplete: no persona finished within its budget:` followed by each persona
-with its status and reason. If no persona finished for any other reason (every
-persona failing on the provider, for example during an outage, or a protocol
-failure), the panel still fails with evidence and no verdict. This applies to
-the panel strategy without independent assessment; with assessment enabled, and
-for iterative review (which runs the panel for each push), any missing persona
-still withholds the verdict.
+When no persona answered, `incomplete_coverage.none_finished` marks a review
+that needs a person. The summary names each missing persona and the reason.
+Verified [artifact warnings](findings.md#artifact-check) can stand alone when
+every discovery session stops, even during a provider outage. These findings
+come from the captured files. The model review remains incomplete.
+
+Without a warning, an outage affecting every persona fails with no verdict.
+The default panel also has a budget exception. If at least one persona ran
+out of budget or could not be admitted within the budget, and the rest
+stopped on the budget or provider, it escalates with no findings. Independent
+assessment and iterative review do not use this budget exception.
 
 Code checks every candidate anchor against the validated filtered diff. It groups
 invalid originals by their source persona, preserving configured persona and
@@ -104,6 +103,14 @@ affected persona receives those requests. It keeps the exact persona system,
 resolved provider/model/base URL and three-file read root. It can return only
 request ID, file, line and side. Models cannot change text, category or persona,
 introduce findings, or declare the verdict.
+
+With `findings.match_reanchored_lines`, a correction request can include
+`supported_lines`. These are nearby additions or deletions in the original
+file and on the original side. Each matches a unique quoted step and would
+pass the full citation check. The reviewer still checks the diff, chooses
+the line that best explains the defect, or omits the request. Scrutare
+never picks the first suggestion automatically. The panel verifies the
+returned location independently before deriving the verdict.
 
 Omitted, invalid or excluded anchors are dropped after that opportunity. Denied
 correction admission or a known budget-stopped correction without a document
@@ -119,8 +126,17 @@ its best-evidenced source, posted as one comment that names every concurring
 persona and counted once. Every source occurrence is retained, including equal
 duplicates and conflicting categories. Any configured blocking
 category requests changes; otherwise the verdict is `approve`. Partial coverage
-or dropped anchors is recorded separately in `panel.json`; an approval from
-survivors does not imply complete coverage.
+or dropped anchors are recorded separately in `panel.json`. By default an
+approval from survivors does not imply complete coverage.
+
+For a panel using anchor evidence without assessment, enable
+`verdict.escalate_dropped_blockers` to require human review when a potential
+blocker has no valid location after correction. The panel counts each
+distinct unresolved request in a blocking category once. It keeps the
+claim in the local panel record and does not publish an invalid inline
+comment. Dropped advice has no effect on this check. A supported blocker
+still requests changes. The [targeted profile](../examples/self-hosted-targeted.yaml)
+also tries to recover the location locally before the correction round.
 
 ## One shared reported allowance
 

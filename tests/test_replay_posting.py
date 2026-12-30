@@ -37,7 +37,8 @@ def write(run, document, name="posting.json"):
 
 def produced(tmp_path, *, category="security", exhausted=False, request=True, targets=True):
     raw = (b"models: {default: {model: test-model}}\n" +
-           (b"github: {human_reviewers: [Alice, alice, service-bot]}\n" if targets else b""))
+           (b"github: {post_mode: review, human_reviewers: [Alice, alice, service-bot]}\n"
+            if targets else b"github: {post_mode: review}\n"))
     config = parse_config(raw)
     run = ingest_pr(CaptureClient(), REF, tmp_path, config_bytes=raw,
                     config_data=config.to_dict())

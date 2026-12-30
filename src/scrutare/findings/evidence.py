@@ -7,7 +7,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from scrutare.findings.models import Finding, FindingError
+from scrutare.findings.models import Citation, Finding, FindingError, TracedEvidence
+
+MAX_ANCHOR_LINES = 20
 
 
 class CitationValidationError(FindingError):
@@ -18,7 +20,7 @@ class CitationValidationError(FindingError):
         super().__init__(f"citation: {reason}")
 
 
-def evidence_schema() -> dict[str, Any]:
+def evidence_schema(*, failure_path: bool = False) -> dict[str, Any]:
     citation = {
         "side": {"type": "string", "enum": ["base", "head"]},
         "revision": {"type": "string"},
@@ -43,6 +45,14 @@ def evidence_schema() -> dict[str, Any]:
             },
         },
     )
+    if failure_path:
+        steps = {"citation": {"type": "integer"}, "statement": {"type": "string"},
+                 "effect": {"type": "string"}}
+        properties["failure_path"] = {
+            "type": "array",
+            "items": {"type": "object", "properties": steps, "required": list(steps),
+                      "additionalProperties": False},
+        }
     return {
         "type": "object",
         "properties": properties,
@@ -71,41 +81,63 @@ def citation_bound_prompt(root: Path) -> str:
     )
 
 
+def citation_text(root: Path, manifest: dict[str, Any], citation: Citation) -> str:
+    """Return only the captured file bound to this exact reference."""
+    from scrutare.engine.repository_context import regular
+
+    entry = next(
+        (
+            entry
+            for entry in manifest["entries"]
+            if entry["side"] == citation.side and entry["path"] == citation.path
+        ),
+        None,
+    )
+    if manifest["revisions"].get(citation.side, {}).get("sha") != citation.revision:
+        raise CitationValidationError("revision_mismatch")
+    if entry is None or entry["status"] != "captured":
+        raise CitationValidationError("path_not_captured")
+    artifact = entry["artifact"]
+    if not isinstance(artifact, str) or Path(artifact).name != artifact:
+        raise CitationValidationError("content_hash_mismatch")
+    content = regular(root / artifact)
+    if (
+        entry["revision"] != citation.revision
+        or entry["sha256"] != citation.sha256
+        or sha256(content).hexdigest() != citation.sha256
+    ):
+        raise CitationValidationError("content_hash_mismatch")
+    text = content.decode("utf-8")
+    line_count = content.count(b"\n") + int(bool(content) and not content.endswith(b"\n"))
+    if citation.end_line > line_count:
+        raise CitationValidationError("line_range_outside_capture")
+    return text
+
+
 def validate_evidence(finding: Finding, root: Path) -> Finding:
     """Refuse unsupported references; successful identity checks do not prove the claim."""
-    from scrutare.engine.repository_context import MANIFEST, regular
+    from scrutare.engine.repository_context import MANIFEST
     from scrutare.engine.review_inputs import _read_json
 
     if finding.evidence is None:
         return finding
     manifest = _read_json(root / MANIFEST)
     citations = []
-    for citation in finding.evidence.citations:
-        entry = next(
-            (
-                entry
-                for entry in manifest["entries"]
-                if entry["side"] == citation.side and entry["path"] == citation.path
-            ),
-            None,
-        )
-        if manifest["revisions"].get(citation.side, {}).get("sha") != citation.revision:
-            raise CitationValidationError("revision_mismatch")
-        if entry is None or entry["status"] != "captured":
-            raise CitationValidationError("path_not_captured")
-        artifact = entry["artifact"]
-        if not isinstance(artifact, str) or Path(artifact).name != artifact:
-            raise CitationValidationError("content_hash_mismatch")
-        content = regular(root / artifact)
-        if (
-            entry["revision"] != citation.revision
-            or entry["sha256"] != citation.sha256
-            or sha256(content).hexdigest() != citation.sha256
-        ):
-            raise CitationValidationError("content_hash_mismatch")
-        content.decode("utf-8")
-        line_count = content.count(b"\n") + int(bool(content) and not content.endswith(b"\n"))
-        if citation.end_line > line_count:
-            raise CitationValidationError("line_range_outside_capture")
+    evidence = finding.evidence
+    matches: dict[tuple[int, str], int | None] = {}
+    for number, citation in enumerate(evidence.citations, 1):
+        text = citation_text(root, manifest, citation)
         citations.append(replace(citation, validation="valid", validation_reason=None))
-    return replace(finding, evidence=replace(finding.evidence, citations=tuple(citations)))
+        if (isinstance(evidence, TracedEvidence)
+                and citation.end_line - citation.start_line < MAX_ANCHOR_LINES):
+            lines = text.split("\n")[citation.start_line - 1:citation.end_line]
+            for line, raw in enumerate(lines, citation.start_line):
+                key = number, raw.strip()
+                # A repeated line in the quoted range cannot identify a unique step.
+                matches[key] = None if key in matches else line
+    if isinstance(evidence, TracedEvidence):
+        path = tuple(replace(s, matched_line=matches.get((s.citation, s.statement.strip())))
+                     for s in evidence.failure_path)
+        return replace(finding, evidence=replace(evidence, citations=tuple(citations),
+                                                 failure_path=path))
+    return replace(finding, evidence=replace(evidence, citations=tuple(citations)))

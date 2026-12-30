@@ -75,14 +75,39 @@ class CaptureClient(HeadTree, GitHubClient):
 
 @pytest.fixture
 def captured(tmp_path):
-    config = parse_config(RAW_CONFIG)
-    run = ingest_pr(CaptureClient(), REF, tmp_path, config_bytes=RAW_CONFIG,
+    raw = RAW_CONFIG + b"github: {post_mode: review}\n"
+    config = parse_config(raw)
+    run = ingest_pr(CaptureClient(), REF, tmp_path, config_bytes=raw,
                     config_data=config.to_dict())
     verdict = derive_verdict(dedupe_findings([
         Finding(Anchor("example.py", 1), "security", "Problem", "Risk", "security"),
         Finding(Anchor("example.py", 1), "style", "Problem", "Clarity", "junior-dev"),
     ]), config.verdict)
     return run, verdict
+
+
+def test_old_implicit_mode_can_be_previewed_but_never_starts_a_blocking_post(captured):
+    from scrutare.poster.posting import render_preview
+
+    run, verdict = captured
+    (run / "config.yaml").write_bytes(RAW_CONFIG)
+    assert render_preview(run, verdict).event == "REQUEST_CHANGES"
+    client = FakePoster()
+    with pytest.raises(PostingError):
+        post(run, verdict, client=client)
+    assert not client.creates and not (run / "posting.json").exists()
+    (run / "config.yaml").write_bytes(RAW_CONFIG + b"github: {post_mode: comment}\n")
+    with pytest.raises(PostingError):
+        render_preview(run, verdict)
+
+
+def test_old_implicit_mode_does_not_strand_a_confirmed_receipt(captured):
+    run, verdict = captured
+    client = FakePoster()
+    original = post(run, verdict, client=client)
+    (run / "config.yaml").write_bytes(RAW_CONFIG)
+    assert post(run, verdict, client=client) == original
+    assert len(client.creates) == 1
 
 
 class FakePoster:
@@ -161,6 +186,22 @@ def test_complete_review_receipt_and_replay_without_second_create(captured):
     assert len(client.creates) == 1 and client.reads == ["pr"]
 
 
+def test_oversized_finding_resume_binds_the_shorter_payload_and_full_verdict(captured):
+    run, initial = captured
+    reason = "Important evidence " + "x" * 70000
+    verdict = derive_verdict(dedupe_findings([
+        Finding(Anchor("example.py", 1), "security", "Problem", reason, "security"),
+    ]), initial.config)
+    client = FakePoster([PostingRejected("Cannot launch", unsent=True)])
+    with pytest.raises(PostingRejected):
+        post(run, verdict, client=client)
+    assert post(run, verdict, client=client) == client.receipt
+    first, second = client.creates
+    assert first.to_bytes() == second.to_bytes() == (run / "review-payload.json").read_bytes()
+    assert len(first.comments[0].body) <= 65536
+    assert reason in (run / "verdict.json").read_text()
+
+
 def test_changed_evidence_for_started_run_fails_before_network(captured):
     run, verdict = captured
     client = FakePoster([PostingRejected("Rejected", status=422)])
@@ -169,6 +210,29 @@ def test_changed_evidence_for_started_run_fails_before_network(captured):
     changed = derive_verdict([], verdict.config)
     with pytest.raises(PostingError):
         post(run, changed, client=client)
+    assert len(client.creates) == 1
+
+
+def test_oversized_legacy_receipt_is_still_recognized_without_another_post(captured):
+    from scrutare.poster.payload import ReviewComment, ReviewPayload
+
+    run, initial = captured
+    reason = "x" * 70000
+    anchor = Anchor("example.py", 1)
+    verdict = derive_verdict(dedupe_findings([
+        Finding(anchor, "security", "Problem", reason, "security"),
+    ]), initial.config)
+    client = FakePoster()
+    receipt = post(run, verdict, client=client)
+    original, = client.creates
+    text = ("Problem:\n\n> Problem\n\nPersona:\n\n> security\n\nCategory:\n\n> security\n\n"
+            f"Reason:\n\n> {reason}")
+    legacy = ReviewPayload(SHA, original.body, original.event, (ReviewComment(anchor, text),))
+    (run / "review-payload.json").write_bytes(legacy.to_bytes())
+    journal = json.loads((run / "posting.json").read_bytes())
+    journal["payload_sha256"] = hashlib.sha256(legacy.to_bytes()).hexdigest()
+    (run / "posting.json").write_text(json.dumps(journal))
+    assert post(run, verdict, client=client) == receipt
     assert len(client.creates) == 1
 
 

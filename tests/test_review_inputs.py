@@ -114,8 +114,8 @@ def test_prepares_minimal_filtered_artifacts_and_preserves_raw_evidence(capture)
         "files": ["src/app.py", "image.bin", "runner"],
         "excluded": [{"filename": "vendor/secret.md", "reason": "pattern",
                       "pattern": "*.md", "changed_lines": 2}],
-        # Deliberate: the default records review_docs_with_code (#169), and the hash binds it.
-        "config_sha256": "17ed8f36fdfc929179f49e6e6f20204c4e6a10bc139a1062b8f62e2bd4910498",
+        # The hash binds the advisory posting default and review_docs_with_code.
+        "config_sha256": "55ae5489dfba3251a176de3e48333f61c3b264b07e40a3f24e1b81dfb892fca6",
     }
     assert {p.name for p in inputs.root.iterdir()} == {"diff.patch", "files.json", "context.json"}
     assert (inputs.root / "diff.patch").read_bytes() == SOURCE + BINARY + MODE

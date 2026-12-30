@@ -157,8 +157,10 @@ class ReviewBudgetLedger:
         return max(0, lease.limit_tokens - self._sessions[lease.session_key][1].total)
 
     def admit(
-        self, persona: str, session_key: str, baseline: TokenUsage = TokenUsage()
+        self, persona: str, session_key: str, baseline: TokenUsage = TokenUsage(), *,
+        remaining_tasks: int = 1,
     ) -> BudgetLease | None:
+        _integer(remaining_tasks, "remaining_tasks", positive=True)
         _persona(persona)
         if persona not in self._allocations:
             raise ValueError("persona: expected a configured persona")
@@ -180,6 +182,8 @@ class ReviewBudgetLedger:
         grant = min(available, max(0, self._room()))
         if grant <= 0:
             return None
+        # An unused share is available to later tasks. Round up the first share.
+        grant = (grant + remaining_tasks - 1) // remaining_tasks
         lease = BudgetLease(persona, session_key, baseline, baseline.total + grant, grant)
         self._sessions[session_key] = (persona, baseline)
         self._active[persona] = lease

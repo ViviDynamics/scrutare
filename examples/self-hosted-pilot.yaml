@@ -1,0 +1,29 @@
+# Copy outside the checkout. Replace the endpoint and model before running.
+# Start with scrutare review --no-post. A normal review publishes a COMMENT.
+profile: self-hosted@1
+personas: [senior-dev, security]
+models:
+  default:
+    provider: openai
+    base_url: https://models.example.invalid/v1
+    model: your-model
+    effort: low
+  session_timeout_seconds: 3600
+  capacity:
+    mode: adaptive
+    ceiling: 1
+    floor: 1
+    wait_seconds: 300
+    refusals: 3
+    quiet_seconds: 60
+context:
+  enabled: true
+findings:
+  evidence: v2
+budgets:
+  per_persona_tokens: 300000
+  review_max_tokens: 600000
+github:
+  review_drafts: false
+  post_mode: comment
+  inline_comments: blocking

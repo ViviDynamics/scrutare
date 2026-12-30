@@ -46,9 +46,25 @@ Errors identify a field path or YAML location without echoing field values.
 | `models.capacity` | Capacity queueing on openai rails: `mode` `off`, `fixed` or `adaptive`, plus that mode's values | `mode: off` |
 | `models.preflight` | Route checks before anything is claimed: `route` and `request` booleans, `timeout_seconds` up to 300 | both `false` (off) |
 | `models.session_timeout_seconds` | Positive number up to 21600, or `null` ([session timeout](#session-timeout)) | `null` (600 seconds) |
+| `models.session_wrapup_seconds` | Positive number below the session timeout, or `null` to disable the [soft deadline](#soft-deadline) | `null` |
+| `models.enforce_wrapup_seconds` | Start the final answer at the time limit even between reads. Requires `session_wrapup_seconds` and at least one read request | `false` |
+| `models.session_wrapup_turns` | Positive model response count for the [soft deadline](#soft-deadline) | `null` |
+| `models.reserve_final_turn` | Reserve the last response for a tool-free answer. Requires at least two configured turns | `false` |
+| `inspection.batch_lines` | Positive integer target for [focused file batches](#focused-file-batches), or `null` | `null` |
+| `inspection.compact_context` | Start discovery with a [compact source index](#compact-source-index). Requires `context.enabled` | `false` |
+| `inspection.short_paths` | Combine the [index and patch](#compact-source-index) and give captured files short names. Requires `inspection.compact_context` | `false` |
+| `inspection.targeted` | Use [targeted review](#targeted-review) with a panel, repository context and comment delivery | `false` |
+| `inspection.compare_behavior` | Trace one input through a caller on both revisions. Requires `inspection.targeted` | `false` |
+| `context.tests_and_contracts` | Find [supporting tests and API contracts](repository-context.md#tests-and-api-contracts) at the head revision. Requires `context.enabled`. | `false` |
 | `verdict.blocking_categories` | List drawn from the fixed vocabulary | `correctness`, `security`, `regression` |
 | `verdict.advisory_categories` | List drawn from the fixed vocabulary | `style`, `consistency`, `docs` |
-| `github.post_mode` | `review` (blocking review), `comment` (never blocks) | `review` |
+| `verdict.require_anchor_evidence` | Require [evidence at the reported line](#evidence-at-the-reported-line) for model blockers. Requires v2. | `false` |
+| `verdict.escalate_dropped_blockers` | Require human review if an otherwise approved panel lost a potential blocker outside the patch. Requires `require_anchor_evidence` and a panel without assessment. | `false` |
+| `verdict.require_failure_path` | Require an example and [source-matched steps](#failure-paths) for model blockers. Requires `verdict.require_anchor_evidence`. | `false` |
+| `verdict.require_statement_quotes` | Reject bare control headers and standalone comments as evidence. Requires `verdict.require_failure_path`. | `false` |
+| `verdict.require_verified_examples` | Hold model blockers for [independent example verification](regression.md#verify-a-reviewers-failure-example). Requires `require_statement_quotes` and `inspection.compare_behavior`. | `false` |
+| `github.post_mode` | `comment` (advisory), `review` (allow approvals and change requests) | `comment` |
+| `github.inline_comments` | `all` or `blocking`. The latter moves advisory model findings into a [collapsed summary](posting.md#inline-comments) without changing the verdict. | `all` |
 | `github.human_reviewers` | List of nonempty reviewer-name strings for escalation | `[]` |
 | `github.paths.include` | List of nonempty glob strings | `[]` |
 | `github.paths.exclude` | List of nonempty glob strings; an explicit list replaces the whole default ([keep the defaults and add to them](path-filters.md#keep-the-defaults-and-add-to-them)) | `["docs/**", "*.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap"]` |
@@ -65,6 +81,15 @@ Errors identify a field path or YAML location without echoing field values.
 | `findings.citation_check` | `post_session`, or `session` (requires `findings.evidence: v2` and a nare release that advertises `check_command`; excludes both correction turns) | `post_session` |
 | `findings.max_corrections` | Integer from 1 to 3 (requires `citation_check: session`), or `null` | `null` (2 with `session`) |
 | `findings.cited_reads` | Boolean (requires `citation_check: session` and a release that advertises `cited_reads.map`) | `false` (off) |
+| `findings.trace_correction` | Allow one [failure path repair](#failure-paths). Requires cited reads, required failure paths and OpenAI rails | `false` (off) |
+| `findings.trace_correction_timeout_seconds` | Positive time limit for the optional citation repair. Requires `trace_correction`. | Remaining session time |
+| `findings.match_trace_lines` | Try unique source-line matches before model repair. Requires `trace_correction` | `false` |
+| `findings.match_deleted_lines` | Correct a comment placed on the wrong side of a deletion. Requires `match_trace_lines` and `verdict.require_statement_quotes` | `false` |
+| `findings.match_deleted_blocks` | Recover a base-only failure path within one contiguous deletion. Requires `match_deleted_lines` | `false` |
+| `findings.match_reanchored_lines` | Recheck citations after a panel moves a comment. Requires `match_trace_lines`, `verdict.require_statement_quotes` and a panel without assessment | `false` |
+| `findings.match_corrected_lines` | Recheck a corrected quote and its comment location together using recorded reads. Requires `match_trace_lines` and `verdict.require_statement_quotes` | `false` |
+| `findings.match_blank_lines` | After a reference repair, move a comment from a blank line to one adjacent quoted operation. Requires `match_trace_lines` and `verdict.require_statement_quotes` | `false` |
+| `findings.match_off_patch_lines` | Recover an off-patch comment from a unique nearby quote in its own citation. Requires `match_trace_lines` and `verdict.require_statement_quotes` | `false` |
 | `findings.artifacts.enabled` | Boolean; `false` turns off the deterministic [artifact check](findings.md#artifact-check) for committed binaries, generated output and runtime state | `true` |
 | `findings.artifacts.allow` | List of unique repository-relative path patterns (the `github.paths` pattern rules) for files that are meant to be committed; the check never flags them | `[]` |
 | `replies.enabled` | Boolean; `true` requires `strategy: iterative` | `false` |
@@ -96,7 +121,7 @@ below fresh input.
 
 A persona that reaches its token budget used to stop with nothing: whatever it had
 found was lost, and on a large change every persona could stop that way (#194).
-From nare 2026.12.1 a session can get one final answer turn before its budget
+With a runtime that offers `--budget-wrapup`, a session can get one final answer turn before its budget
 stops it. `budgets.wrapup` is the share of each session's budget at which nare
 makes the next turn that final turn: tools disabled, and the model told to answer
 now with what it has found. nare also takes it earlier when the next turn is
@@ -114,8 +139,7 @@ ineligible, and fail a review that used to post. The tool-free citation and
 protocol correction turns and the route preflight request also send `off`: each
 is already a single answer turn. Scrutare always sends the option explicitly to
 a runtime that lists it, so a later nare default never changes a review. A
-runtime older than 2026.12.1 does not list the option and is sent nothing; it has
-no final turn.
+runtime without the option receives no such flag and has no budget wrap-up turn.
 
 An answer on the final turn ends nare's run `done` with stop reason
 `budget_wrapup`. Scrutare never reads that as complete: the session ends
@@ -124,7 +148,7 @@ names the persona as stopped early and never approves
 ([panel](panel.md), [outcomes](session-fanout.md)). A final turn that does not
 give an accepted answer ends as a budget stop, as before.
 
-nare 2026.12.1 can also count cache reads at a weight against the budget
+nare 2026.12.23 can also count cache reads at a weight against the budget
 (`--budget-cache-read-weight`). Scrutare does not send it, so every token
 counts in full, as before. The review ledger grants each session its share of
 `budgets.review_max_tokens` and settles it on nare's raw reported usage; a
@@ -252,7 +276,7 @@ fields; an override can set it alone or clear an inherited value with `null`.
 It is refused before any session launches when the nare runtime does not
 advertise the capability for that rail's provider: the openai rail from nare
 2026.10.12, the anthropic rail on contract 3 or later runtimes that list it (the pinned
-2026.12.1 does). Use it only with a backend that enforces `response_format`
+2026.12.23 does). Use it only with a backend that enforces `response_format`
 json_schema, such as vLLM; an OpenAI-compatible server that ignores the field
 answers unconstrained, and validation still decides.
 
@@ -596,6 +620,56 @@ equal it.
 The setting is unmeasured as a default: the GLM campaigns ran 600 seconds in g2
 and s1 and 1800 from s2 on, but [`self-hosted@1`](self-hosted.md) does not set
 it.
+
+### Soft deadline
+
+For an OpenAI-compatible panel without assessment, set
+`models.session_wrapup_seconds` below `models.session_timeout_seconds`.
+The [targeted example](../examples/self-hosted-targeted.yaml) uses 600 and
+1200 seconds respectively. The setting defaults to off. Shorter file
+batches reserve the same fraction of their allocated time for an answer.
+Credited capacity waits extend both deadlines.
+
+For the same type of panel, `models.session_wrapup_turns` sets a positive
+integer threshold on completed model responses. It defaults to off.
+Each reported response counts once, including a response that asks for
+several files. The example uses nine turns. Either threshold can stand
+alone. When both are set, the first one reached takes effect.
+
+The targeted example sets `models.reserve_final_turn: true`. This option
+requires `session_wrapup_turns` of at least two. With nine configured turns,
+the reviewer is asked to answer by response eight. A read request on that
+response triggers the handoff so the ninth response can give the answer.
+The recorded invocation contains the effective read threshold of eight.
+Without this option a read on response nine triggers the handoff instead.
+Neither mode adds time or tokens.
+
+By default, Scrutare acts on either threshold at the next read request.
+The targeted example also sets `models.enforce_wrapup_seconds: true`.
+After the first read request, the timer can interrupt a slow response
+even when the model never asks for another file. This can discard an
+answer in progress. A session with no read request can still finish
+normally or hit the hard timeout. The timer applies only to discovery.
+
+At handoff, Scrutare asks Nare to save the session with SIGTERM and
+resumes it once with tools disabled. The model must answer from what it
+has already seen. The original schema, model, token allowance and hard
+deadline still apply. The session records the trigger as `seconds` or `turns`.
+Replay checks the threshold against the recorded request and verifies
+that a turn-triggered handoff followed a read request at the limit.
+An invalid or missing final answer gives no usable coverage.
+
+A timed answer always gives partial coverage. Supported findings can still
+block, and an empty answer cannot approve. Check for `soft_deadline` in the
+coverage note. A request may already have started when Nare receives the
+signal, so token usage is a lower bound. Scrutare stops admitting more work
+on that review budget, including later batches and anchor corrections.
+
+The attempt's `deadline.json` records the elapsed time and resume command.
+Replay checks the original checkpoint, final stream and saved answer,
+including the cumulative usage and tool restrictions. When cited reads are
+required, Scrutare checks citations against successful reads recorded before
+the handoff and verifies the captured file digests.
 
 ## Capacity queueing (opt-in)
 
@@ -1010,7 +1084,7 @@ A session's record:
 | `tokens`, `output_tokens` | The session's `usage.total` and `usage.output` |
 | `retries`, `retry_wait_seconds` | Resent requests and the waits nare announced before them (`detail.retry.wait`) |
 | `capacity_wait_seconds`, `capacity_slot_wait_seconds` | The session's recorded [capacity](#capacity-queueing-opt-in) waits, 0 without the block |
-| `requests` | nare's [request timing](https://github.com/ViviDynamics/nare/blob/2026.12.1/docs/contract.md#request-timing) summed over the session's invocations, or `null` when no result line carried it |
+| `requests` | nare's [request timing](https://github.com/ViviDynamics/nare/blob/2026.12.23/docs/contract.md#request-timing) summed over the session's invocations, or `null` when no result line carried it |
 | `first_token_seconds` | Mean time to first token: `requests.first_token_seconds` over `requests.first_tokens`, `null` with none |
 | `decode_tokens_per_second` | `requests.generation_output_tokens` over `requests.generation_seconds`, `null` when that is zero or `null` |
 
@@ -1118,6 +1192,199 @@ does not change blocking: nearly every real defect has a triggering state, so
 treating any listed precondition as conditional would make most findings
 advisory.
 
+### Evidence at the reported line
+
+With `verdict.require_anchor_evidence: true`, a model finding in a blocking
+category needs a validated v2 citation covering its own file, side and line in
+at most 20 lines. The trigger, expected result, observed result and impact must
+be present. Scrutare rejects common placeholders and identical expected and
+observed results. A merged group can block only for categories with a qualifying
+source. Deterministic file checks keep their category policy.
+
+If a potential blocker lacks that evidence and no supported blocker remains,
+the review escalates for a person under `insufficient_evidence`. An existing
+incomplete review or other escalation keeps its own reason. With blocking-only
+inline comments, the unsupported claim stays in the advisory summary. The checks
+establish where the model looked and what it asserted. A person still needs to
+verify the reasoning. Use the [focused example](../examples/self-hosted-focused.yaml)
+to also require actual reads of cited files.
+
+### Failure paths
+
+With `verdict.require_failure_path: true`, discovery requests a `failure_path`
+array in each v2 evidence record. The trigger should include an example call
+or literal input such as `average([])`. Each step names a citation by its
+one-based index, quotes an entire source line in `statement` and explains
+what happens to that input in `effect`.
+
+For a model finding to block, at least two distinct steps must match.
+Each quoted line must occur exactly once in its cited range of at most 20
+lines, ignoring leading and trailing whitespace. One step must match the
+reported file, side and line. Repeated locations, repeated effects and
+placeholder effects fail the check. A weak path follows the same
+`insufficient_evidence` policy as a missing anchor citation. Invalid
+protocol messages and invalid citations retain their existing error handling.
+
+Scrutare derives `matched_line` from the captured bytes and checks it again
+during replay. Comments show the locations and claimed effects. These
+are mechanical checks. They do not execute code or verify reachability,
+intent or causality. Review the path before acting on it.
+
+**Statement quotes.** Set `verdict.require_statement_quotes: true` to
+require a source statement for every step. For example, a claim about a
+failing call should quote that call. A bare `try:`, `} else {` or
+`catch (err) {` cannot support it. Scrutare also rejects common standalone
+comment forms such as `# note` and `// note`. This is a text filter.
+It does not parse every language or decide whether the quoted statement
+caused the effect. A failed check is eligible for reference repair if enabled.
+
+**Repair time limit.** Set `findings.trace_correction_timeout_seconds: 90` to
+allow up to 90 seconds for the tool-free trace repair, including any wait for
+capacity during that turn. The session deadline still applies. If the shorter
+repair limit expires, Scrutare keeps the original checked findings, marks
+coverage partial and records `timed_out` in `trace_correction.outcome`. The
+reported tokens are a lower bound. Incomplete accounting prevents admission
+of more work on the same ledger. This limit leaves discovery and the reserved
+final answer unchanged.
+
+**Optional repair.** Set `findings.trace_correction: true` with
+`verdict.require_failure_path: true`, v2 evidence, `citation_check: session`,
+`cited_reads: true` and `provider: openai` on every rail. After a complete
+discovery answer passes the citation check, Scrutare can offer one more
+turn if budget remains. The offer covers all eligible blocking claims in
+that answer. A missing example or vague effect still needs human review.
+
+The reviewer has no tools during this turn. The claim, trigger and effects
+stay fixed. Scrutare checks every affected path again. All repairs must
+pass together.
+
+With `require_statement_quotes`, each step quotes one physical source line.
+When a quote misses its range, Scrutare looks for a unique match in the
+same captured file and revision. It checks single lines and adjacent pairs
+joined by a space, ignoring outer whitespace. For a repeated single line,
+Scrutare can offer the one changed occurrence in the original patch hunk
+if a narrow citation covers the comment on the same side and the match
+is within 19 lines. A match in another hunk cannot break a tie.
+
+If every step needing repair has verified options and the path can still
+cover the original comment location, the reviewer returns
+only line numbers keyed by step ID. For example, `{"lines":{"f1s2":85}}`
+selects line 85 for the second step of the first finding. Zero declines
+the whole repair. Scrutare copies the selected text from the original
+captured revision. The reviewer cannot supply replacement text or change
+citations in this mode. A matching line verifies the quote. The reviewer
+still has to judge whether the operation supports the claimed effect.
+
+Otherwise, the reviewer can still supply exact quotes and
+line numbers from previously cited files and sides. Joined quotes fail
+validation. Replay checks the original repair format against the captured
+inputs, including reviews saved before line selection was available.
+
+An empty or invalid repair keeps the original claims under the
+`insufficient_evidence` policy. A malformed answer can also incur a Nare
+summary at the turn limit. Scrutare counts that usage and ignores the
+summary as evidence. Check `trace_correction` in the attempt's `result.json`
+for the offer and outcome. Replay verifies both answers.
+
+**Local matching.** With `findings.match_trace_lines: true`, Scrutare first
+tries to locate each misplaced quote in its original captured file, on the
+same side and revision. The whole line must occur exactly once in that
+file, ignoring outer whitespace. The original references remain available.
+Scrutare appends narrow references to the matches and rechecks the complete
+path. It keeps a supported anchor. Otherwise it can follow a single
+displaced quote whose original citation covered the reported line.
+
+With statement quotes required, a move must be within 19 lines of the
+original location. If no displaced quote supplies the anchor, Scrutare
+can use the sole quoted statement in the patch on that file and side.
+The original location must have a checked, narrow citation, and the new
+quote must be unique in that revision of the file. Ambiguous alternatives
+stay unresolved. These checks apply to completed and timed answers.
+
+The option requires `findings.trace_correction`. Unmatched or ambiguous
+claims keep the usual repair and escalation policy. A timed answer can
+use local matching after the read checks but receives no extra model call.
+Replay repeats the line matching. A match establishes the source location
+only. It cannot supply missing inputs, establish causality or restore
+incomplete coverage.
+
+**Deleted lines.** Enable `findings.match_deleted_lines` to recover a comment
+that names a removed statement but uses the new side of the diff. Scrutare
+changes only `RIGHT` to `LEFT`, keeping the file and line number. It does
+so only if the original location is outside the patch, the entire failure
+path already checks out on the corrected side, and a validated base citation
+quotes the exact deletion. The line must occur once in both the base file
+and the patch, ignoring outer whitespace. Context lines appear on both
+sides and cannot qualify. The original model response stays intact.
+This works on the reserved final turn without another model request.
+
+**Deleted blocks.** A reviewer can cite a removed function, quote operations
+past the end of that citation and leave the comment on a new line. With
+`findings.match_deleted_blocks`, Scrutare can move the comment from `RIGHT`
+to `LEFT` even if the original line exists in the patch. The only citation
+must be a verified base range of at most 20 lines in that file. Exactly
+one quoted operation must already match within it. That operation becomes
+the comment location. Every step must quote a different line unique in
+both the file and patch, within the same uninterrupted deletion and less
+than 20 lines from the range. The quoted lines may span at most 40 lines.
+Scrutare keeps the original citation and adds single-line references for
+the remaining quotes, then rechecks the entire path. This verifies the
+locations. A reviewer still needs to evaluate the claimed effects.
+
+**Corrected lines.** Enable `findings.match_corrected_lines` when a reviewer
+can quote an operation correctly but miscount the line or place the comment
+on a different branch. After the ordinary correction fails, Scrutare checks
+the returned references and the comment together. Each quoted statement
+must occur once in the same captured file, revision and side, ignoring
+outer whitespace. The original read records must cover the whole line,
+including its bytes. Missing read evidence disables this fallback.
+
+The quote can move at most 19 lines from the returned number. If the
+comment also needs to move, exactly one quoted change must be within
+19 lines on the original file and side in the same diff hunk. For an
+off-patch comment, `match_off_patch_lines` must also be enabled and
+the original citation covering the comment must overlap only that hunk.
+Scrutare keeps the claim, effects and original citations. An incomplete
+repair or an ambiguous match leaves the original finding for review.
+Replay repeats these checks without another model call. Verifying a line
+does not establish that the reviewer's example works.
+
+**Blank lines.** With `findings.match_blank_lines`, a reference repair
+can leave the comment on a blank line. Scrutare checks that line against
+the patch and a narrow citation in the captured file. If exactly one
+adjacent line on the same file and side quotes a step in the corrected
+failure path, Scrutare can move the comment there. The quote must be
+unique in the file and the full path must pass validation at the new
+line. The claim, effects and original citations stay intact. Replay
+repeats the check without calling the model.
+
+**Outside the patch.** With `findings.match_off_patch_lines`, Scrutare
+can move a potential blocker into the patch before asking the model
+to correct it. The original line must fall in a validated citation of
+at most 20 lines. A step using such a citation must identify a single
+quoted operation on the same file and side, within 19 lines of the
+original location. Its text must be unique in the captured file and
+match the patch at the same line. The complete failure path must then
+pass the strict evidence checks. This also works on a reserved answer.
+
+With `findings.match_reanchored_lines`, the panel suggests changed lines
+within 19 lines of the original comment where the complete failure path
+would pass. Suggestions stay on the same file and side. The reviewer
+can decline. The panel checks the original quotes again after accepting
+a corrected location. Each missing quote
+must match a unique full line in its previously cited file and revision.
+The entire failure path must pass at the new location. This local check
+uses no model turns and cannot move the comment again. Replay applies
+the same check only when the recorded configuration enabled it.
+
+If a correction still leaves a comment outside the patch, the panel
+records it in `panel.json` and omits it from inline comments. Enable
+`verdict.escalate_dropped_blockers` to prevent approval when any such
+claim belongs to a blocking category. An otherwise approved review
+escalates with `insufficient_evidence`. A supported blocker still requests
+changes. The verdict includes `dropped_blockers` when the count is positive.
+Replay reconstructs that count from the captured review and corrections.
+
 ## Programmatic loading and normalization
 
 `parse_config(data: bytes | str)` validates bytes or text, and
@@ -1140,6 +1407,113 @@ access. Case-insensitive duplicates keep their first spelling and order.
 Team paths, `@` prefixes and literal `[bot]` suffixes are unsupported. Empty
 targets still publish the escalation COMMENT and skip the request stage.
 No additional escalation or retry settings are required.
+
+## Focused file batches
+
+Set `inspection.batch_lines` for a panel with one reviewer, routing off and
+independent assessment off. Scrutare counts additions plus deletions after
+file filtering. It packs whole files in diff order, raising the target when
+necessary to fit at most four tasks. One oversized file stays whole. Binary
+and mode changes stay in the review. Small changes use the ordinary diff.
+
+Each task gets a fresh session with its own patch and list of paths. All tasks
+share the captured source context so the reviewer can check callers and tests.
+This is a focus aid, not an access boundary. Findings outside the assigned
+files invalidate the task. The original file filters and global anchor checks
+still apply. The panel combines surviving findings into one verdict, naming any
+missing batches in `incomplete_coverage`. A failed task can leave the PR with
+no verdict when no usable answer remains.
+
+The reviewer runs tasks in sequence. Each gets an equal share of remaining
+reviewer tokens and session time, then returns any unused share to the later
+tasks. Uncertain accounting stops further admissions. Any anchor correction
+uses time left in that same window. Capture, process overhead and configured
+capacity wait credits can add wall time. Turn-level token overshoot still applies.
+The saved input hashes include every batch file. The first task uses attempt
+1, any anchor correction uses attempt 2, and additional tasks start at attempt 3.
+
+## Compact source index
+
+Set `inspection.compact_context: true` with `context.enabled: true` to start
+discovery with the patch and `sources.jsonl`. The first line gives the base
+and head revisions. Each subsequent line identifies a file on one side,
+its capture status and, when available, the artifact name, SHA-256 and
+line count. A rename retains the link to the changed path.
+
+Each batch gets its own index of assigned and related files. The full index
+remains available to check other selected files. Reviewers are prompted to
+read short ranges around relevant changes and check counterexamples. This is
+guidance for managing input size. The full capture, read permissions, diff
+anchors and citation checks stay the same. Scrutare validates the indexes
+against the captured manifest when preparing or replaying the inputs.
+
+With `inspection.short_paths: true`, the first read is `review.txt` or
+`batch-N-review.txt` for an assigned batch. Each contains the index, a
+blank line and the corresponding patch. Captured sources have short names
+such as `f001.txt` that are stable within the capture. The prompt asks the
+reviewer to copy these names exactly and check the index after a failed read.
+This guidance cannot prevent repeated mistakes. Citations still use the
+repository path, side and line numbers.
+
+## Targeted review
+
+Enable `inspection.targeted: true` for a narrow correctness pass. This requires
+`strategy: panel`, `context.enabled: true` and `github.post_mode: comment`.
+Use [the example](../examples/self-hosted-targeted.yaml) with `review --no-post`
+to keep the preview private. A clean result covers only the paths examined.
+
+The example also enables [tests and API contracts](repository-context.md#tests-and-api-contracts)
+and [failure paths](#failure-paths). Both settings are independent of targeted
+mode. Existing configurations retain their original capture and verdict rules.
+
+Scrutare chooses questions from the selected files in each task. For shell
+scripts and GitHub workflows the reviewer traces a failed command to the
+step result. For JavaScript it traces displayed text through a rendering
+helper. Tasks containing neither ask about a missing value or failed operation.
+The model receives the captured evidence and questions. It cannot read the
+deterministic results from its input directory.
+
+Set `inspection.compare_behavior: true` to try an experimental comparison.
+The targeted example leaves this off by default. The reviewer
+selects a concrete boundary input or a single failing operation and follows
+the same scenario through the base and head revisions. It checks what a
+caller observes, including required side effects, and whether the change
+was intentional. For a deletion, the reviewer may cite the removed line
+on the base side and trace the changed behavior through the head. This
+replaces the generic missing-value question. Shell
+and rendering questions still apply to the corresponding files.
+
+With short paths the prompt lists up to eight matching base and head
+artifact pairs in the current batch. The index still lists the other
+captured files. A rename pairs the old and new paths. If a revision is
+missing, the reviewer needs evidence from a captured caller or contract
+to establish the expected behavior. The comparison guides discovery.
+It adds no extra review session and leaves the evidence checks unchanged.
+
+Two independent pattern checks use captured head source and anchor only
+on selected additions.
+
+* **Ignored exit status.** Look for `set +e` and a standalone verification
+  script that redirects output to a file variable. If the step later reads
+  that file without checking for failure, empty output can mask a failed
+  verification. The check covers simple `.sh` and `.bash` scripts and
+  literal `run: |` blocks in GitHub workflows.
+* **Double escaping.** Look for an escaped first argument passed directly
+  or via an adjacent constant into an imported renderer that interpolates
+  it through the same HTML escape helper. This covers simple named imports
+  in `.js` and `.mjs`. The check needs both caller and renderer.
+
+To check imported renderers, the capture can include up to eight sibling
+JavaScript modules named in added import lines. Only the head revision is
+requested. Context filters, sensitive path exclusions and capture limits
+still apply. There is no recursive import search.
+
+These patterns can miss other syntax and cannot prove runtime behavior.
+Verify each claim against the cited code. The summary lists these findings
+under **Code check**. They use `check:code` and the `correctness` category,
+so they can change the local verdict. GitHub delivery stays comment-only.
+The separate `findings.artifacts` setting controls file warnings. Replay
+recomputes both kinds from saved inputs and checks `artifact-check.json`.
 
 ## Opt-in inspection procedures
 

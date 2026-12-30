@@ -282,7 +282,8 @@ def test_review_at_an_answered_head_does_not_repeat_identical_inline_threads(tmp
     existing(run_dir, comment.body)
     post_review(run_dir, verdict, client=client)
     assert client.creates[1].comments == ()
-    assert "Findings: 1" in client.creates[1].body and client.creates[1].event == "REQUEST_CHANGES"
+    assert "Findings: 1" in client.creates[1].body and client.creates[1].event == "COMMENT"
+    assert verdict.verdict == "changes_requested"
     saved = json.loads((run_dir / "review-payload.json").read_bytes())
     assert saved["comments"] == []
     # Recovery rebuilds the same payload from the same retained evidence.

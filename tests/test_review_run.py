@@ -47,6 +47,19 @@ def invoke(tmp_path, *, raw=RAW, client=None, runtime=None):
     ))
 
 
+@pytest.mark.parametrize("raw", [RAW, RAW + b"github: {inline_comments: blocking}\n"])
+@pytest.mark.parametrize("has_blocker", [False, True])
+def test_unspecified_delivery_is_advisory_for_both_verdicts(
+        tmp_path, monkeypatch, raw, has_blocker):
+    install(monkeypatch, {"security": (finding(file="example.py"),) if has_blocker else ()})
+    poster = FakePoster()
+    result = invoke(tmp_path, raw=raw, client=poster)
+    assert result.verdict == ("changes_requested" if has_blocker else "approve")
+    assert poster.creates[0].event == "COMMENT"
+    assert result.review.state == "COMMENTED"
+    assert replay_run(result.run_dir).exit_code == 0
+
+
 @pytest.mark.parametrize("category,mode,status,want,event", [
     (None, "review", "complete", "approve", "APPROVE"),
     ("security", "review", "complete", "changes_requested", "REQUEST_CHANGES"),
@@ -90,6 +103,31 @@ def test_full_delivery_persists_exact_result_manifest_and_replays(
     assert result.to_dict()["review"]["body"] == poster.receipt.body
     with pytest.raises(FrozenInstanceError):
         result.run_dir = tmp_path
+
+
+@pytest.mark.parametrize("no_post", [True, False])
+def test_blocking_inline_setting_preserves_advice_in_replay_and_resume(
+        tmp_path, monkeypatch, no_post):
+    from scrutare.poster import post_review
+
+    raw = RAW + b"github: {inline_comments: blocking, post_mode: comment}\n"
+    install(monkeypatch, {"security": (finding(file="example.py", category="docs"),
+                                       finding(file="example.py", problem="Bug"))})
+    poster = FakePoster()
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path, no_post=no_post,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=CaptureClient(),
+        review_client=poster))
+    payload = result.preview if no_post else poster.creates[0]
+    assert payload.event == "COMMENT" and "1 advisory finding" in payload.body
+    assert len(payload.comments) == 1 and "Bug" in payload.comments[0].body
+    config = json.loads((result.run_dir / "config.json").read_text())
+    assert config["github"]["inline_comments"] == "blocking"
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 0 and len(replay.verdict.findings) == 2
+    if not no_post:
+        assert post_review(result.run_dir, replay.verdict, client=poster) == result.review
+        assert len(poster.creates) == 1
 
 
 # A lone persona that ran out of budget with no answer now posts a review saying no
@@ -359,7 +397,8 @@ def test_relative_capture_directory_is_normalized_before_owned_persistence(tmp_p
     assert (result.run_dir / "artifacts.json").is_file()
 
 
-REPLIES = (b"strategy: iterative\nmodels: {default: {model: default-model}}\n"
+REPLIES = (b"github: {post_mode: review}\nstrategy: iterative\n"
+           b"models: {default: {model: default-model}}\n"
            b"personas: [security]\nreplies: {enabled: true}\n")
 
 
@@ -580,6 +619,43 @@ class LockOnlyClient(CaptureClient):
                 {"filename": "web/yarn.lock", "status": "modified"}]
 
 
+@pytest.mark.parametrize("capture", [LockOnlyClient, CaptureClient])
+def test_preview_never_delivers_even_with_empty_diff_or_escalation(tmp_path, monkeypatch, capture):
+    raw = RAW + b"github: {human_reviewers: [alice]}\n"
+    install(monkeypatch, {}, initial_available=False, initial_status="partial")
+    poster = ThreadPoster(current=capture().get_pr(REF))
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path, no_post=True,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=capture(), review_client=poster))
+    assert not (poster.reads or poster.creates or poster.replies)
+    data = result.to_dict()
+    assert data["status"] == "preview" and data["preview"]["event"] == "COMMENT"
+    assert "review" not in data and "reviewer_request" not in data
+    if capture is LockOnlyClient:
+        assert data["noop"]["excluded_files"] == 2 and data["usage"]["total"] == 0
+        assert "Nothing to review" in data["preview"]["body"]
+    else:
+        assert data["incomplete_coverage"]["none_finished"]
+        assert data["verdict"] == "escalated" and "@alice" in data["preview"]["body"]
+    assert not list(result.run_dir.glob("*posting.json"))
+    assert not (result.run_dir / "escalation.json").exists()
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_iterative_previews_do_not_consume_live_rounds_or_post_replies(tmp_path, monkeypatch):
+    _, calls, _, _ = install(monkeypatch, {"security": (finding(file="example.py"),)})
+    poster = ThreadPoster()
+    for _ in range(2):
+        preview = discuss(tmp_path, poster, no_post=True)
+        assert preview.to_dict()["status"] == "preview"
+        assert not (preview.run_dir / "reply-posting.json").exists()
+        assert not (tmp_path / ".iterative").exists()
+    assert not (poster.reads or poster.creates or poster.replies)
+    live = discuss(tmp_path, poster)
+    assert live.review is not None and len(poster.creates) == 1
+    assert calls.count(("review", "security")) == 3
+
+
 def test_lock_only_diff_is_a_noop_review(tmp_path, monkeypatch):
     module = service()
 
@@ -641,7 +717,7 @@ def test_a_reviewed_file_beside_a_lock_file_still_gets_a_full_review(tmp_path, m
         review_client=poster))
     assert "noop" not in result.to_dict() and not (result.run_dir / "noop.json").exists()
     (posted,) = poster.creates
-    assert posted.event == "APPROVE"
+    assert posted.event == "COMMENT"
     assert ("Not reviewed: 1 file (2 changed lines), left out by path filters.\n\n"
             "Excluded by pattern uv\\.lock (1, 2 changed lines):\n- uv\\.lock (2 changed lines)"
             in posted.body)

@@ -17,7 +17,7 @@ from typing import Any
 from scrutare.config import ReviewConfig
 from scrutare.engine.attributes import ATTRIBUTES_FILE
 from scrutare.engine.cross_reference import CROSS_REFERENCE_FILE
-from scrutare.engine.panel import PanelResult, run_panel
+from scrutare.engine.panel import PanelResult, checks_without_answers, run_panel
 from scrutare.engine.panel_artifacts import encode_panel, preflight_panel, publish_panel
 from scrutare.engine.recovery import frozen_history, record_history_input, remember_history
 from scrutare.engine.replies import ReplyView, delivered_review, reply_view
@@ -329,6 +329,20 @@ async def run_iterative(run_dir: Path, config: ReviewConfig, *,
             if result.verdict is None or not result.accounting_complete:
                 write_owned_json(run / "iterative.json", state | {"status": "failed"},
                                  prepared_root=inputs.root)
+                # The round was reserved, but the failed review cannot update
+                # the pool or answer a contested thread.
+                if (not contested and _read(child / "panel.json")["reason"] in
+                        ("initial", "discovery_incomplete")):
+                    fallback = checks_without_answers(run, config, result.initial)
+                    if fallback is not None:
+                        prepare_review_inputs(run, config)
+                        publish_panel(run, inputs.root, {
+                            "strategy": "iterative", "status": "partial",
+                            "head_sha": inputs.head_sha, "reviewed_files": [],
+                            "initial": result.initial.to_dict(), "usage": result.usage.to_dict(),
+                            "incomplete_coverage": fallback.to_dict()["incomplete_coverage"],
+                        }, fallback)
+                        return replace(result, run_dir=run, status="partial", verdict=fallback)
                 return replace(result, run_dir=run)
             current = tuple(finding for group in result.verdict.findings
                             for finding in group.sources)

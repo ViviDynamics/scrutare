@@ -29,6 +29,8 @@ from scrutare.engine.review import (
 )
 from scrutare.engine.session_models import NareRuntime
 from scrutare.interfaces.setup import setup_review
+from scrutare.poster import PostingError
+from scrutare.poster.posting import render_preview
 from scrutare.replay import ReplayError, replay_run
 
 
@@ -45,8 +47,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                        help="provider for a new configuration (default: anthropic)")
     setup.add_argument("--base-url", help="compatible endpoint for a new configuration")
     review = commands.add_parser(
-        "review", help="review a PR and post the captured-head verdict",
-        description="Capture, review and post a verdict with durable local artifacts.",
+        "review", help="review a PR and post or preview the captured-head verdict",
+        description="Capture and review a PR. Posts to GitHub unless --no-post is set.",
     )
     review.add_argument("--pr", required=True, help="GitHub PR URL or number in the current repo")
     review.add_argument(
@@ -61,9 +63,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     review.add_argument("--analysis-capture", type=Path, metavar="PATH",
                         help="explicit captured Ruff evidence; requires analysis.enabled")
-    review.add_argument("--replies-only", action="store_true",
-                        help="post a review only for a new head or a trusted reply that "
-                             "contests a finding; requires replies.enabled")
+    delivery = review.add_mutually_exclusive_group()
+    delivery.add_argument("--no-post", action="store_true",
+                          help="run the configured model and return a local preview without "
+                               "posting a review, requesting reviewers or replying on GitHub")
+    delivery.add_argument("--replies-only", action="store_true",
+                          help="post a review only for a new head or a trusted reply that "
+                               "contests a finding; requires replies.enabled")
     review.add_argument("--whole-review-retry", action="store_true",
                         help="retry one failed whole review before posting, on captured inputs")
     review.add_argument("--expected-head", help="supersede if capture differs from this head")
@@ -78,6 +84,39 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Recompute a stored verdict and compare saved and recorded posted identity.",
     )
     replay.add_argument("dir", type=Path, help="directory containing captured review artifacts")
+    replay.add_argument("--preview", choices=("all", "blocking"),
+                        help="include the proposed review with these inline comments after "
+                             "a successful offline audit")
+    regression = commands.add_parser("regression", help="propose and compare local test cases")
+    steps = regression.add_subparsers(dest="step", required=True)
+    propose = steps.add_parser("propose", help="ask the default model for test data only")
+    propose.add_argument("run", type=Path, help="existing captured review directory")
+    definition = propose.add_mutually_exclusive_group(required=True)
+    definition.add_argument("--fixture", type=Path, help="ask the model for inputs and predictions")
+    definition.add_argument("--contract", type=Path, help="use project rules and ask for inputs")
+    propose.add_argument("--config", type=Path, required=True, help="trusted model configuration")
+    propose.add_argument("--nare-executable", type=Path, default=Path("nare"))
+    baseline = steps.add_parser("baseline", help="build required tests and boundary cases offline")
+    baseline.add_argument("run", type=Path, help="existing captured review directory")
+    baseline.add_argument("--contract", type=Path, required=True, help="trusted project rules")
+    examples = steps.add_parser("examples", help="export blind inputs from a checked review")
+    examples.add_argument("run", type=Path)
+    verify = steps.add_parser("verify-examples", help="check example results on both revisions")
+    verify.add_argument("run", type=Path)
+    verify.add_argument("--base", type=Path, required=True)
+    verify.add_argument("--head", type=Path, required=True)
+    inputs = steps.add_parser("inputs", help="export test inputs without predicted answers")
+    inputs.add_argument("plan", type=Path)
+    inputs.add_argument("--contract", type=Path, help="trusted project rules for a contract plan")
+    compare = steps.add_parser("compare", help="compare fixture observations offline")
+    compare.add_argument("plan", type=Path)
+    compare.add_argument("--base", type=Path, required=True)
+    compare.add_argument("--head", type=Path, required=True)
+    compare.add_argument("--contract", type=Path, help="trusted project rules for a contract plan")
+    compare.add_argument("--review", type=Path,
+                         help="include the audited verdict and show failing inputs on approval")
+    compare.add_argument("--fail-on-change", action="store_true",
+                         help="exit 1 on any measured change, even if the model predicted it")
     settings = commands.add_parser(
         "config", help="inspect a configuration offline; no model, GitHub or network",
         description="Read-only configuration commands. Nothing is written or sent.",
@@ -99,13 +138,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "setup":
         return setup_review(args.pr, args.config, args.model, args.provider, args.base_url)
 
+    if args.command == "regression":
+        return _regression(args)
+
     if args.command == "replay":
         try:
             replay_result = replay_run(args.dir)
-        except ReplayError as exc:
+            report = replay_result.to_dict()
+            if (args.preview is not None and replay_result.exit_code == 0
+                    and replay_result.verdict is not None):
+                report["preview"] = render_preview(
+                    args.dir, replay_result.verdict, inline_comments=args.preview).to_dict()
+        except (ReplayError, PostingError) as exc:
             print(f"scrutare: {exc}", file=sys.stderr)
             return 2
-        print(json.dumps(replay_result.to_dict()))
+        print(json.dumps(report))
         return replay_result.exit_code
 
     config_bytes = _read_config(args.config)
@@ -160,6 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ref, review_config, config_bytes=config_bytes,
             runs_root=Path(".scrutare/runs"), runtime=runtime,
             analysis_capture=args.analysis_capture, replies_only=args.replies_only,
+            no_post=args.no_post,
             **({"whole_review_retry": True, "expected_head": args.expected_head}
                if args.whole_review_retry else {}),
         ))
@@ -186,6 +234,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     # This exact document was installed before the manifest and before any success output.
     sys.stdout.buffer.write(result.to_bytes())
     return 0
+
+
+def _regression(args: argparse.Namespace) -> int:
+    from scrutare.engine import regression
+
+    code = 0
+    try:
+        if args.step == "propose":
+            config = parse_config(args.config.read_bytes())
+            runtime = NareRuntime(args.nare_executable,
+                                  timeout_seconds=config.models.session_seconds)
+            result = asyncio.run(regression.propose(
+                args.run, args.contract or args.fixture, config, runtime,
+                contract=args.contract is not None))
+        elif args.step == "baseline":
+            result = regression.baseline(args.run, args.contract)
+        elif args.step == "examples":
+            result = regression.examples(args.run)
+        elif args.step == "verify-examples":
+            result, code = regression.verify_examples(args.run, args.base, args.head)
+        else:
+            plan = regression.read_plan(args.plan, args.contract)
+            if args.step == "inputs":
+                result = regression.blind_inputs(plan)
+            else:
+                result, code = regression.compare(
+                    plan, args.base, args.head, fail_on_change=args.fail_on_change,
+                    review=args.review)
+    except regression.ProposalError as exc:
+        step = "proposal" if args.step == "propose" else args.step
+        print(f"scrutare: regression {step} failed, {exc}", file=sys.stderr)
+        return 2
+    except PreflightError as exc:
+        print(f"scrutare: regression preflight failed ({exc.reason})", file=sys.stderr)
+        return 2
+    except asyncio.TimeoutError:
+        print("scrutare: regression proposal timed out", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        hint = "model configuration" if args.step == "propose" else "inputs and project rules"
+        print(f"scrutare: regression {args.step} failed, check {hint}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, allow_nan=False))
+    return code
 
 
 def _held_draft(ref: PullRequestRef) -> dict[str, object] | None:

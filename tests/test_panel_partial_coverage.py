@@ -75,7 +75,7 @@ def test_a_partial_panel_merges_only_what_finished_and_replays_both_records(
     group, = result.verdict.findings
     assert group.personas == ("security", "senior-dev")
     saved = json.loads((capture / "verdict.json").read_bytes())
-    assert saved["grouping"] == "concurring_v4"
+    assert saved["grouping"] == "concurring_v5"
     assert saved["incomplete_coverage"]["personas"][0]["persona"] == "devops"
     replayed = replay_run(capture)
     assert replayed.saved_identical is True
@@ -396,7 +396,7 @@ def test_a_review_missing_a_persona_is_posted_with_its_note(tmp_path, monkeypatc
     assert data["accounting_complete"] is False
     assert data["incomplete_coverage"] == {
         "personas": [{"persona": "devops", "status": "failed", "reason": "provider"}]}
-    assert poster.creates[0].event == "REQUEST_CHANGES"
+    assert poster.creates[0].event == "COMMENT"
     assert "Incomplete: 1 persona did not finish: devops (failed: provider)." in (
         poster.creates[0].body)
     assert replay_run(result.run_dir).exit_code == 0

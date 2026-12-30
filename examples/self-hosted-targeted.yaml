@@ -1,0 +1,59 @@
+# Copy outside the checkout and supply the endpoint and model.
+# Start with review --no-post to inspect each proposed comment privately.
+profile: self-hosted@1
+personas: [senior-dev]
+inspection:
+  batch_lines: 500
+  compact_context: true
+  short_paths: true
+  # Limit review to selected failure paths and enable deterministic code checks.
+  targeted: true
+  # Experimental. Uncomment to compare caller behavior in private previews.
+  # compare_behavior: true
+models:
+  default:
+    provider: openai
+    base_url: https://models.example.invalid/v1
+    model: your-model
+    effort: low
+    max_output_tokens: 8192
+    max_cutoffs: 1
+  session_timeout_seconds: 1200
+  session_wrapup_seconds: 600
+  enforce_wrapup_seconds: true
+  # A read on response 8 reserves response 9 for an incomplete, tool-free answer.
+  session_wrapup_turns: 9
+  reserve_final_turn: true
+context:
+  enabled: true
+  tests_and_contracts: true
+  max_file_bytes: 262144
+findings:
+  evidence: v2
+  citation_check: session
+  cited_reads: true
+  trace_correction: true
+  # Limit the optional citation repair within the existing review deadline.
+  # trace_correction_timeout_seconds: 90
+  match_trace_lines: true
+  match_deleted_lines: true
+  match_deleted_blocks: true
+  match_reanchored_lines: true
+  match_corrected_lines: true
+  match_blank_lines: true
+  match_off_patch_lines: true
+verdict:
+  require_anchor_evidence: true
+  escalate_dropped_blockers: true
+  require_failure_path: true
+  require_statement_quotes: true
+  # With compare_behavior, hold model blockers for regression verify-examples.
+  # require_verified_examples: true
+budgets:
+  per_persona_tokens: 300000
+  review_max_tokens: 300000
+  wrapup: 0.7
+github:
+  review_drafts: false
+  post_mode: comment
+  inline_comments: blocking

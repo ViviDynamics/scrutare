@@ -1,9 +1,8 @@
-"""Deterministic check for committed binaries, generated output and runtime state (#195).
+"""Record deterministic checks before the panel and reproduce them during replay.
 
-The check runs before the panel, reads only the captured file list and patch, and spends no
-tokens. Each flagged file becomes one file-level finding with the `consistency` category,
-anchored on line 1 of the head side. Its record, `artifact-check.json`, holds the patterns
-and finding text it used, so replay rebuilds the same findings from the capture.
+The artifact check uses the captured file list and patch. Targeted mode also
+checks selected added lines against the captured head sources. Both kinds
+stay outside model inputs and share a single immutable check record.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from scrutare.engine.paths import ChangedFile, _matches, parse_changed_files
 from scrutare.findings import MergedFinding, parse_diff_sections
 from scrutare.findings.artifacts import write_verdict
 from scrutare.findings.models import Anchor, Finding
-from scrutare.findings.verdict import CHECK_PERSONA, Verdict
+from scrutare.findings.verdict import CHECK_PERSONA, CODE_CHECK_PERSONA, Verdict
 
 if TYPE_CHECKING:
     from scrutare.engine.panel import PanelResult
@@ -159,18 +158,35 @@ def _document(run_dir: Path, config: ReviewConfig,
     binary = _binary_sections(_read(run_dir / "diff.patch"))
     from scrutare.engine.attributes import generated_files
     generated = generated_files(run_dir, config, files)
-    return {"schema_version": 1, "settings": config.findings.artifacts.record(),
-            "patterns": [list(entry) for entry in patterns], "checked_files": len(files),
-            "flagged": flag_files(files, binary, config.findings.artifacts, patterns,
-                                  generated)}
+    settings = config.findings.artifacts
+    document: dict[str, Any] = {
+        "schema_version": 1, "settings": settings.record(),
+        "patterns": [list(entry) for entry in patterns], "checked_files": len(files),
+        "flagged": flag_files(files, binary, settings, patterns, generated)
+        if settings.enabled else []}
+    if config.inspection.targeted:
+        from scrutare.engine.code_checks import additions, check_code
+        from scrutare.engine.repository_context import MANIFEST, context_contents
+        contents = context_contents(run_dir, config)
+        entries = json.loads(contents[MANIFEST])["entries"]
+        heads = {e["path"]: contents[e["artifact"]].decode("utf-8") for e in entries
+                 if e["side"] == "head" and e["status"] == "captured"}
+        selected = {e["path"] for e in entries if e["side"] == "head" and e["eligible"]}
+        changes = additions(_read(run_dir / "diff.patch"), selected)
+        document["code"] = {"version": 1, "flagged": check_code(changes, heads)}
+    return document
 
 
 def check_findings(document: Mapping[str, Any]) -> tuple[MergedFinding, ...]:
-    """One file-level finding per flagged file, on line 1 of its head side."""
+    """Whole-file checks precede the code checks anchored to selected additions."""
     groups = []
     for entry in document["flagged"]:
         finding = Finding(Anchor(entry["file"], 1, "RIGHT"), "consistency", entry["problem"],
                           entry["reason"], CHECK_PERSONA)
+        groups.append(MergedFinding(finding.anchor, finding.problem, (finding,)))
+    for entry in document.get("code", {}).get("flagged", []):
+        finding = Finding(Anchor(entry["file"], entry["line"], "RIGHT"), "correctness",
+                          entry["problem"], entry["reason"], CODE_CHECK_PERSONA)
         groups.append(MergedFinding(finding.anchor, finding.problem, (finding,)))
     return tuple(groups)
 
@@ -191,11 +207,12 @@ def verify_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFi
     """The recorded check's findings, after recomputing it from the capture it names.
 
     Recomputed with the patterns the record names, so a later release that changes the
-    default patterns still replays an earlier run. No record means the check did not run
-    (it was off, or the run predates it): no findings.
+    default patterns still replays an earlier run. Only targeted runs require a record.
     """
     path = run_dir / ARTIFACT_CHECK_FILE
     if not path.exists() and not path.is_symlink():
+        if config.inspection.targeted:
+            raise ArtifactCheckError("Missing targeted review checks.")
         return ()
     try:
         raw = _read(path)
@@ -211,7 +228,7 @@ def verify_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFi
 
 def record_artifact_check(run_dir: Path, config: ReviewConfig) -> tuple[MergedFinding, ...]:
     """Run the check once and record it, or verify the record a run already holds."""
-    if not config.findings.artifacts.enabled:
+    if not config.findings.artifacts.enabled and not config.inspection.targeted:
         return ()
     path = run_dir / ARTIFACT_CHECK_FILE
     if path.exists() or path.is_symlink():

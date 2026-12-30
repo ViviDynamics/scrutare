@@ -13,13 +13,15 @@ from scrutare.findings.models import Anchor, Finding, FindingError, _text, findi
 # ``concurring_v2`` adds the paraphrase rule for identical anchors. ``concurring_v3`` adds the
 # opposite-claim guard (polarity pairs, differing numbers, wider negations, normalized
 # contractions). ``concurring_v4`` also merges one claim anchored on different lines or
-# files when the evidence links the anchors (see findings_concur). The panel uses the
-# newest; a verdict records which rule grouped it, so replay of an older run regroups by
-# the rule that produced it.
-Grouping = Literal["exact", "concurring", "concurring_v2", "concurring_v3", "concurring_v4"]
+# files when the evidence links the anchors (see findings_concur). ``concurring_v5`` also
+# guards comparison operators. A verdict records its rule so older runs replay unchanged.
+Grouping = Literal["exact", "concurring", "concurring_v2", "concurring_v3", "concurring_v4",
+                   "concurring_v5"]
 GROUPINGS: tuple[Grouping, ...] = ("exact", "concurring", "concurring_v2", "concurring_v3",
-                                   "concurring_v4")
+                                   "concurring_v4", "concurring_v5")
+PANEL_GROUPING: Grouping = "concurring_v5"
 _CONCURRING: tuple[Grouping, ...] = GROUPINGS[1:]
+_EVIDENCE_LINKS: tuple[Grouping, ...] = ("concurring_v4", "concurring_v5")
 
 # Concurring claims sit on the same file and side within this many lines of each other,
 CONCURRING_LINE_WINDOW = 3
@@ -99,6 +101,8 @@ _NEGATING_PREFIXES = (("un", 3), ("dis", 4), ("non", 4), ("in", 5), ("im", 5), (
 # A number keeps its sign when the minus stands alone ("-30" against "30"), not inside a
 # word such as "utf-8".
 _NUMBER = re.compile(r"(?:(?<![a-z0-9])-)?[0-9]+(?:\.[0-9]+)?")
+# Keep order and multiplicity: "uses < instead of >" reverses "uses > instead of <".
+_COMPARISON = re.compile(r"[!=]==?|[<>]=?|[≤≥≠]")
 
 _STOPWORDS = frozenset((
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "in", "into", "is",
@@ -205,13 +209,16 @@ def _prefixed_opposite(left: str, right: str) -> bool:
     return False
 
 
-def _opposed(left_problem: str, right_problem: str) -> bool:
+def _opposed(left_problem: str, right_problem: str, *, grouping: Grouping = PANEL_GROUPING) -> bool:
     """Whether two problems differ by a word that reverses the claim (concurring_v3).
 
     A negation on one side only, differing numbers ("30 seconds" against "300 seconds"),
     a known polarity pair (before/after, low/high, enable/disable) or a word against itself
     behind a negating prefix (escaped/unescaped, valid/invalid).
     """
+    if grouping == "concurring_v5" and (
+            _COMPARISON.findall(left_problem) != _COMPARISON.findall(right_problem)):
+        return True
     if _negations_v3(left_problem) ^ _negations_v3(right_problem):
         return True
     left_text, right_text = _expanded(left_problem), _expanded(right_problem)
@@ -232,7 +239,7 @@ def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:
 
 
 def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
-            grouping: Grouping = "concurring_v3") -> bool:
+            grouping: Grouping = PANEL_GROUPING) -> bool:
     """Whether two anchored problems make the same claim, by a fixed conservative rule.
 
     Equal anchors with equal normalized problems always concur. Otherwise both anchors
@@ -253,12 +260,10 @@ def concurs(left: tuple[Anchor, str], right: tuple[Anchor, str], *,
     if (left_anchor.file != right_anchor.file or left_anchor.side != right_anchor.side
             or abs(left_anchor.line - right_anchor.line) > CONCURRING_LINE_WINDOW):
         return False
-    # concurring_v4 compares two anchored problems exactly as v3 does; only evidence, which
-    # findings_concur reads, can link anchors further apart.
-    v3 = grouping in ("concurring_v3", "concurring_v4")
-    if v3:
+    if grouping == "concurring_v3" or grouping in _EVIDENCE_LINKS:
         left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
-        if not left_words or not right_words or _opposed(left_problem, right_problem):
+        if not left_words or not right_words or _opposed(
+                left_problem, right_problem, grouping=grouping):
             return False
     else:
         # The recorded concurring and concurring_v2 rules stay exactly as they were, so
@@ -329,30 +334,32 @@ def _all_overlap(ranges: tuple[tuple[str, str, int, int], ...],
     )
 
 
-def _contains_claim(left_problem: str, right_problem: str) -> bool:
+def _contains_claim(left_problem: str, right_problem: str, grouping: Grouping) -> bool:
     # The concurring_v3 containment rule without its anchor window: one problem's words
     # contain the other's at CONCURRING_SIMILARITY, and neither is the other's opposite.
     left_words, right_words = _words(_expanded(left_problem)), _words(_expanded(right_problem))
-    if not left_words or not right_words or _opposed(left_problem, right_problem):
+    if not left_words or not right_words or _opposed(
+            left_problem, right_problem, grouping=grouping):
         return False
     smaller, larger = sorted((left_words, right_words), key=len)
     return smaller <= larger and _jaccard(smaller, larger) >= CONCURRING_SIMILARITY
 
 
 def findings_concur(left: Finding, right: Finding, *,
-                    grouping: Grouping = "concurring_v4") -> bool:
+                    grouping: Grouping = PANEL_GROUPING) -> bool:
     """Whether two findings make the same claim under the recorded rule.
 
-    Every rule first compares the anchored problems with ``concurs``. ``concurring_v4``
-    also merges two findings on the same side whose anchors are farther apart, even in
+    Every rule first compares the anchored problems with ``concurs``. Rules v4 and v5
+    also merge two findings on the same side whose anchors are farther apart, even in
     different files, when ``evidence_linked`` ties them and one problem's words contain
     the other's (the containment rule, opposite-claim guard included). The looser
     paraphrase rule stays for identical anchors only.
     """
     if concurs((left.anchor, left.problem), (right.anchor, right.problem), grouping=grouping):
         return True
-    return (grouping == "concurring_v4" and left.anchor.side == right.anchor.side
-            and evidence_linked(left, right) and _contains_claim(left.problem, right.problem))
+    return (grouping in _EVIDENCE_LINKS and left.anchor.side == right.anchor.side
+            and evidence_linked(left, right)
+            and _contains_claim(left.problem, right.problem, grouping))
 
 
 def _citations(finding: Finding) -> int:
@@ -389,7 +396,7 @@ class MergedFinding:
                    for source in self.sources):
                 raise FindingError(
                     "sources: anchors and normalized problems must match the group")
-        elif self.grouping == "concurring_v4":
+        elif self.grouping in _EVIDENCE_LINKS:
             # Evidence links sources, so the lead source itself stands for the group.
             lead = next((source for source in self.sources if source.anchor == self.anchor
                          and source.problem == self.problem), None)
@@ -462,7 +469,8 @@ def dedupe_findings(findings: Iterable[Finding], *,
     with every other member of their group, led by the best-evidenced source;
     ``concurring_v2`` does the same with the identical-anchor paraphrase rule, and
     ``concurring_v3`` adds the opposite-claim guard, and ``concurring_v4`` merges claims
-    on evidence-linked anchors (see ``findings_concur``).
+    on evidence-linked anchors (see ``findings_concur``). ``concurring_v5`` also requires
+    matching sequences of comparison operators on both paths.
     Equal duplicates and category conflicts survive as sources either way.
     """
     if grouping not in GROUPINGS:

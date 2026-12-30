@@ -292,12 +292,15 @@ if spec.get("default", {}).get("http_sse") is not None:
     # Retain the real CLI factory and OpenAITransport; replace only HTTP I/O.
     httpx = importlib.import_module("httpx2")
     scenario = spec["default"]["http_sse"]
-    turns = iter(scenario["turns"])
+    turns = iter(scenario["resume_turns"] if option("--resume") and "resume_turns" in scenario
+                 else scenario["turns"])
     original_client = httpx.AsyncClient
 
     class SSEBytes(httpx.AsyncByteStream):
         async def __aiter__(self):
             turn = self.turn
+            if "delay_seconds" in turn:
+                await asyncio.sleep(turn["delay_seconds"])
             for frame in turn["frames"]:
                 data = ("data: " + (frame if isinstance(frame, str) else json.dumps(frame))
                         + "\n\n").encode()

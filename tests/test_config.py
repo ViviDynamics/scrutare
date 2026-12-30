@@ -90,7 +90,9 @@ def test_minimal_config_resolves_spec_defaults():
     assert config.models.for_persona("security") == config.models.default
     assert config.verdict.blocking_categories == ("correctness", "security", "regression")
     assert config.verdict.advisory_categories == ("style", "consistency", "docs")
-    assert config.github.post_mode == "review"
+    assert config.github.post_mode == "comment"
+    assert config.github.inline_comments == "all"
+    assert "inline_comments" not in config.to_dict()["github"]
     assert config.github.human_reviewers == ()
     assert config.github.paths.include == ()
     assert config.github.paths.exclude == (
@@ -140,6 +142,7 @@ def configured(**fields):
             "anthropic, openai",
         ),
         ({"github": {"post_mode": "unknown"}}, "github.post_mode", "review, comment"),
+        ({"github": {"inline_comments": False}}, "github.inline_comments", "all or blocking"),
         ({"personas": ["unknown"]}, "personas[0]", "senior-dev"),
         ({"personas": []}, "personas", "at least one"),
         ({"personas": ["security", "security"]}, "personas[1]", "duplicate"),

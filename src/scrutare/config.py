@@ -4,7 +4,7 @@ import copy
 import math
 import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -43,6 +43,7 @@ RAIL_OPTIONS = ("structured_output", "max_output_tokens", "proxy_num_retries",
                 "request_retries", "request_retry_seconds", "cache_breakpoints", "effort",
                 "max_cutoffs")
 PostMode = Literal["review", "comment"]
+InlineComments = Literal["all", "blocking"]
 Category = Literal["correctness", "security", "regression", "style", "consistency", "docs"]
 CATEGORIES: tuple[Category, ...] = (
     "correctness",
@@ -269,24 +270,54 @@ class ModelSettings:
     preflight: PreflightSettings = PreflightSettings()
     # Opt-in bound on each nare session of the review, in seconds; unset keeps 600.
     session_timeout_seconds: int | float | None = None
+    session_wrapup_seconds: int | float | None = None
+    session_wrapup_turns: int | None = None
+    reserve_final_turn: bool = False
+    enforce_wrapup_seconds: bool = False
 
     def __post_init__(self) -> None:
         seconds = self.session_timeout_seconds
-        if seconds is None:
-            return
-        if (type(seconds) not in (int, float) or not math.isfinite(seconds)
-                or seconds <= 0):
+        if seconds is not None and (type(seconds) not in (int, float)
+                                    or not math.isfinite(seconds) or seconds <= 0):
             raise ConfigError("models.session_timeout_seconds: expected a positive finite "
                               "number or null")
-        if seconds > SESSION_TIMEOUT_MAX_SECONDS:
+        if seconds is not None and seconds > SESSION_TIMEOUT_MAX_SECONDS:
             raise ConfigError("models.session_timeout_seconds: expected at most "
                               f"{SESSION_TIMEOUT_MAX_SECONDS} seconds")
+        soft = self.session_wrapup_seconds
+        if soft is not None and (type(soft) not in (int, float)
+                                 or not 0 < soft < self.session_seconds):
+            raise ConfigError("models.session_wrapup_seconds: expected a positive number "
+                              "below the session timeout or null")
+        turns = self.session_wrapup_turns
+        if turns is not None and (type(turns) is not int or turns < 1):
+            raise ConfigError("models.session_wrapup_turns: expected a positive integer or null")
+        if type(self.reserve_final_turn) is not bool:
+            raise ConfigError("models.reserve_final_turn: expected a boolean")
+        if self.reserve_final_turn and (turns is None or turns < 2):
+            raise ConfigError("models.reserve_final_turn: requires session_wrapup_turns >= 2")
+        if type(self.enforce_wrapup_seconds) is not bool:
+            raise ConfigError("models.enforce_wrapup_seconds: expected a boolean")
+        if self.enforce_wrapup_seconds and soft is None:
+            raise ConfigError("models.enforce_wrapup_seconds: requires session_wrapup_seconds")
+
+    @property
+    def read_turn_limit(self) -> int | None:
+        """Turn whose next read request hands off to the tool-free answer."""
+        turns = self.session_wrapup_turns
+        return turns - 1 if self.reserve_final_turn and turns is not None else turns
 
     @property
     def session_seconds(self) -> float:
         """The bound each session of the review runs under."""
         return float(SESSION_TIMEOUT_SECONDS if self.session_timeout_seconds is None
                      else self.session_timeout_seconds)
+
+    def wrapup_after(self, timeout: float) -> float | None:
+        """A shorter session (such as a batch) keeps the same fraction for answering."""
+        if self.session_wrapup_seconds is None:
+            return None
+        return self.session_wrapup_seconds * min(1.0, timeout / self.session_seconds)
 
     def for_persona(self, name: str) -> ModelRail:
         return next((rail for persona, rail in self.overrides if persona == name), self.default)
@@ -327,15 +358,45 @@ class ModelSettings:
                    if self.preflight.enabled or preflight else {}),
                 # Unset is never recorded, so configurations without it keep their bytes.
                 **({"session_timeout_seconds": self.session_timeout_seconds}
-                   if self.session_timeout_seconds is not None else {})}
+                   if self.session_timeout_seconds is not None else {}),
+                **({"session_wrapup_seconds": self.session_wrapup_seconds}
+                   if self.session_wrapup_seconds is not None else {}),
+                **({"session_wrapup_turns": self.session_wrapup_turns}
+                   if self.session_wrapup_turns is not None else {}),
+                **({"reserve_final_turn": True} if self.reserve_final_turn else {}),
+                **({"enforce_wrapup_seconds": True} if self.enforce_wrapup_seconds else {})}
 
 
 @dataclass(frozen=True)
 class VerdictSettings:
     blocking_categories: tuple[Category, ...] = ("correctness", "security", "regression")
     advisory_categories: tuple[Category, ...] = ("style", "consistency", "docs")
+    require_anchor_evidence: bool = False
+    require_failure_path: bool = False
+    require_statement_quotes: bool = False
+    escalate_dropped_blockers: bool = False
+    require_verified_examples: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.require_anchor_evidence) is not bool:
+            raise ConfigError("verdict.require_anchor_evidence: expected boolean")
+        if type(self.require_failure_path) is not bool:
+            raise ConfigError("verdict.require_failure_path: expected boolean")
+        if self.require_failure_path and not self.require_anchor_evidence:
+            raise ConfigError("verdict.require_failure_path: requires require_anchor_evidence")
+        if type(self.require_statement_quotes) is not bool:
+            raise ConfigError("verdict.require_statement_quotes: expected boolean")
+        if self.require_statement_quotes and not self.require_failure_path:
+            raise ConfigError("verdict.require_statement_quotes: requires require_failure_path")
+        if type(self.require_verified_examples) is not bool:
+            raise ConfigError("verdict.require_verified_examples: expected boolean")
+        if self.require_verified_examples and not self.require_statement_quotes:
+            raise ConfigError("verdict.require_verified_examples: "
+                              "requires require_statement_quotes")
+        if type(self.escalate_dropped_blockers) is not bool:
+            raise ConfigError("verdict.escalate_dropped_blockers: expected boolean")
+        if self.escalate_dropped_blockers and not self.require_anchor_evidence:
+            raise ConfigError("verdict.escalate_dropped_blockers: requires require_anchor_evidence")
         blocking = _categories(self.blocking_categories, "verdict.blocking_categories")
         advisory = _categories(self.advisory_categories, "verdict.advisory_categories")
         if set(blocking) & set(advisory):
@@ -347,6 +408,15 @@ class VerdictSettings:
             raise ConfigError(f"verdict: category partition missing: {', '.join(sorted(missing))}")
         object.__setattr__(self, "blocking_categories", blocking)
         object.__setattr__(self, "advisory_categories", advisory)
+
+    def record(self) -> dict[str, Any]:
+        return {"blocking_categories": list(self.blocking_categories),
+                "advisory_categories": list(self.advisory_categories),
+                **({"require_anchor_evidence": True} if self.require_anchor_evidence else {}),
+                **({"require_failure_path": True} if self.require_failure_path else {}),
+                **({"require_statement_quotes": True} if self.require_statement_quotes else {}),
+                **({"require_verified_examples": True} if self.require_verified_examples else {}),
+                **({"escalate_dropped_blockers": True} if self.escalate_dropped_blockers else {})}
 
 
 # Files that are most of a diff's lines and carry almost nothing to review. Each lock file's
@@ -392,7 +462,7 @@ MAX_QUIET_SECONDS = 3600
 
 @dataclass(frozen=True)
 class GitHubSettings:
-    post_mode: PostMode = "review"
+    post_mode: PostMode = "comment"
     human_reviewers: tuple[str, ...] = ()
     paths: PathSettings = PathSettings()
     # The posted summary's review time and token line. Recorded only when turned off.
@@ -410,8 +480,12 @@ class GitHubSettings:
     quiet_seconds: int = 0
     # Stop a running review when a newer push arrives, before it posts anything.
     stop_superseded: bool = False
+    # In blocking mode, advisory findings appear together in the review summary.
+    inline_comments: InlineComments = "all"
 
     def __post_init__(self) -> None:
+        if self.inline_comments not in ("all", "blocking"):
+            raise ConfigError("github.inline_comments: expected all or blocking")
         if type(self.review_drafts) is not bool:
             raise ConfigError("github.review_drafts: expected a boolean")
         names = self.require_checks
@@ -467,8 +541,13 @@ class ContextSettings:
     max_tree_requests: int = 256
     line_counts: bool = False
     cross_reference: CrossReferenceSettings = CrossReferenceSettings()
+    tests_and_contracts: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.tests_and_contracts) is not bool:
+            raise ConfigError("context.tests_and_contracts: expected a boolean")
+        if self.tests_and_contracts and not self.enabled:
+            raise ConfigError("context.tests_and_contracts: requires context.enabled")
         if self.cross_reference.enabled and not self.enabled:
             raise ConfigError("context.cross_reference.enabled: requires context.enabled")
 
@@ -477,6 +556,8 @@ class ContextSettings:
         result = asdict(self)
         if not self.line_counts:
             del result["line_counts"]
+        if not self.tests_and_contracts:
+            del result["tests_and_contracts"]
         if self.cross_reference == CrossReferenceSettings():
             del result["cross_reference"]
         return result
@@ -490,6 +571,27 @@ class AnalysisSettings:
 @dataclass(frozen=True)
 class InspectionSettings:
     procedures: Literal["baseline", "v1"] = "baseline"
+    batch_lines: int | None = None
+    compact_context: bool = False
+    targeted: bool = False
+    short_paths: bool = False
+    compare_behavior: bool = False
+
+    def __post_init__(self) -> None:
+        if self.batch_lines is not None:
+            _positive(self.batch_lines, "inspection.batch_lines")
+        if type(self.compact_context) is not bool:
+            raise ConfigError("inspection.compact_context: expected a boolean")
+        if type(self.targeted) is not bool:
+            raise ConfigError("inspection.targeted: expected a boolean")
+        if type(self.short_paths) is not bool:
+            raise ConfigError("inspection.short_paths: expected a boolean")
+        if self.short_paths and not self.compact_context:
+            raise ConfigError("inspection.short_paths: requires inspection.compact_context")
+        if type(self.compare_behavior) is not bool:
+            raise ConfigError("inspection.compare_behavior: expected a boolean")
+        if self.compare_behavior and not self.targeted:
+            raise ConfigError("inspection.compare_behavior: requires inspection.targeted")
 
 
 OverrunPolicy = Literal["void", "fallback"]
@@ -600,6 +702,15 @@ class FindingSettings:
     cited_reads: bool = False
     # On by default: the deterministic committed-artifact check (#195).
     artifacts: ArtifactSettings = ArtifactSettings()
+    trace_correction: bool = False
+    match_trace_lines: bool = False
+    match_deleted_lines: bool = False
+    match_blank_lines: bool = False
+    match_off_patch_lines: bool = False
+    match_deleted_blocks: bool = False
+    match_reanchored_lines: bool = False
+    match_corrected_lines: bool = False
+    trace_correction_timeout_seconds: int | float | None = None
 
     @property
     def session_corrections(self) -> int:
@@ -618,6 +729,46 @@ class FindingSettings:
                               f"{MAX_SESSION_CORRECTIONS}, or null")
         if type(self.cited_reads) is not bool:
             raise ConfigError("findings.cited_reads: expected boolean")
+        if type(self.trace_correction) is not bool:
+            raise ConfigError("findings.trace_correction: expected boolean")
+        if self.trace_correction and not self.cited_reads:
+            raise ConfigError("findings.trace_correction: requires cited_reads")
+        seconds = self.trace_correction_timeout_seconds
+        if seconds is not None:
+            if not self.trace_correction:
+                raise ConfigError("findings.trace_correction_timeout_seconds: "
+                                  "requires trace_correction")
+            if type(seconds) not in (int, float) or not 0 < seconds <= SESSION_TIMEOUT_MAX_SECONDS:
+                raise ConfigError("findings.trace_correction_timeout_seconds: expected a positive "
+                                  f"number up to {SESSION_TIMEOUT_MAX_SECONDS} seconds")
+        if type(self.match_trace_lines) is not bool:
+            raise ConfigError("findings.match_trace_lines: expected boolean")
+        if self.match_trace_lines and not self.trace_correction:
+            raise ConfigError("findings.match_trace_lines: requires trace_correction")
+        if type(self.match_deleted_lines) is not bool:
+            raise ConfigError("findings.match_deleted_lines: expected boolean")
+        if self.match_deleted_lines and not self.match_trace_lines:
+            raise ConfigError("findings.match_deleted_lines: requires match_trace_lines")
+        if type(self.match_blank_lines) is not bool:
+            raise ConfigError("findings.match_blank_lines: expected boolean")
+        if self.match_blank_lines and not self.match_trace_lines:
+            raise ConfigError("findings.match_blank_lines: requires match_trace_lines")
+        if type(self.match_off_patch_lines) is not bool:
+            raise ConfigError("findings.match_off_patch_lines: expected boolean")
+        if self.match_off_patch_lines and not self.match_trace_lines:
+            raise ConfigError("findings.match_off_patch_lines: requires match_trace_lines")
+        if type(self.match_deleted_blocks) is not bool:
+            raise ConfigError("findings.match_deleted_blocks: expected boolean")
+        if self.match_deleted_blocks and not self.match_deleted_lines:
+            raise ConfigError("findings.match_deleted_blocks: requires match_deleted_lines")
+        if type(self.match_reanchored_lines) is not bool:
+            raise ConfigError("findings.match_reanchored_lines: expected boolean")
+        if self.match_reanchored_lines and not self.match_trace_lines:
+            raise ConfigError("findings.match_reanchored_lines: requires match_trace_lines")
+        if type(self.match_corrected_lines) is not bool:
+            raise ConfigError("findings.match_corrected_lines: expected boolean")
+        if self.match_corrected_lines and not self.match_trace_lines:
+            raise ConfigError("findings.match_corrected_lines: requires match_trace_lines")
         if self.citation_check != "session":
             for name in ("max_corrections", "cited_reads"):
                 if getattr(self, name) not in (None, False):
@@ -707,11 +858,33 @@ class ReviewConfig:
         if self.default_strategy is not None and self.default_strategy != self.strategy:
             raise ConfigError("operator_defaults.strategy: applies only when the file sets "
                               "no strategy")
+        if self.inspection.batch_lines is not None and (
+                self.strategy != "panel" or len(self.personas) != 1 or self.routing.enabled
+                or self.findings.assessment.enabled):
+            raise ConfigError("inspection.batch_lines: requires one panel reviewer without "
+                              "routing or independent assessment")
         if self.replies.enabled and self.strategy != "iterative":
             # Only iterative keeps the finding pool and round bound a contest needs.
             raise ConfigError("replies.enabled: requires strategy iterative")
+        if self.verdict.require_anchor_evidence and self.findings.evidence != "v2":
+            raise ConfigError("verdict.require_anchor_evidence: requires findings.evidence v2")
+        if self.verdict.escalate_dropped_blockers and (
+                self.strategy != "panel" or self.findings.assessment.enabled):
+            raise ConfigError("verdict.escalate_dropped_blockers: requires a panel without "
+                              "assessment")
+        if self.findings.match_reanchored_lines and (
+                self.strategy != "panel" or self.findings.assessment.enabled):
+            raise ConfigError("findings.match_reanchored_lines: requires a panel without "
+                              "assessment")
         if self.findings.evidence == "v2" and not self.context.enabled:
             raise ConfigError("findings.evidence: v2 requires context.enabled")
+        if self.inspection.compact_context and not self.context.enabled:
+            raise ConfigError("inspection.compact_context: requires context.enabled")
+        if self.inspection.targeted and (
+                not self.context.enabled or self.strategy != "panel"
+                or self.github.post_mode != "comment"):
+            raise ConfigError("inspection.targeted: requires context.enabled, strategy panel "
+                              "and github.post_mode comment")
         if self.findings.assessment.enabled:
             if self.findings.evidence != "v2":
                 raise ConfigError("findings.assessment: requires evidence v2")
@@ -724,6 +897,38 @@ class ReviewConfig:
         if self.findings.discussion.enabled and (
                 self.strategy != "debate" or not self.findings.assessment.enabled):
             raise ConfigError("findings.discussion: requires assessed v2 debate")
+        if (self.models.session_wrapup_seconds is not None
+                or self.models.session_wrapup_turns is not None) and (
+                self.strategy != "panel" or self.findings.assessment.enabled
+                or any(rail.provider != "openai" for rail in self.models.rails)):
+            field = ("session_wrapup_turns" if self.models.session_wrapup_turns is not None
+                     else "session_wrapup_seconds")
+            raise ConfigError(f"models.{field}: requires a panel without "
+                              "assessment and provider openai on every model rail")
+        if self.verdict.require_verified_examples and not self.inspection.compare_behavior:
+            raise ConfigError("verdict.require_verified_examples: requires "
+                              "inspection.compare_behavior")
+        if self.findings.trace_correction and not self.verdict.require_failure_path:
+            raise ConfigError("findings.trace_correction: requires verdict.require_failure_path")
+        if self.findings.match_deleted_lines and not self.verdict.require_statement_quotes:
+            raise ConfigError("findings.match_deleted_lines: requires "
+                              "verdict.require_statement_quotes")
+        if self.findings.match_blank_lines and not self.verdict.require_statement_quotes:
+            raise ConfigError("findings.match_blank_lines: requires "
+                              "verdict.require_statement_quotes")
+        if self.findings.match_off_patch_lines and not self.verdict.require_statement_quotes:
+            raise ConfigError("findings.match_off_patch_lines: requires "
+                              "verdict.require_statement_quotes")
+        if self.findings.match_reanchored_lines and not self.verdict.require_statement_quotes:
+            raise ConfigError("findings.match_reanchored_lines: requires "
+                              "verdict.require_statement_quotes")
+        if self.findings.match_corrected_lines and not self.verdict.require_statement_quotes:
+            raise ConfigError("findings.match_corrected_lines: requires "
+                              "verdict.require_statement_quotes")
+        if self.findings.trace_correction and any(
+                rail.provider != "openai" for rail in self.models.rails):
+            raise ConfigError("findings.trace_correction: requires provider openai on every "
+                              "model rail")
         if self.findings.citation_correction and any(
                 rail.provider != "openai"
                 for rail in (self.models.default, *(rail for _, rail in self.models.overrides))):
@@ -757,10 +962,7 @@ class ReviewConfig:
             "budgets": self.budgets.record(),
             "models": self.models.record(rail_fields,
                                          preflight="models.preflight.route" in covered),
-            "verdict": {
-                "blocking_categories": list(self.verdict.blocking_categories),
-                "advisory_categories": list(self.verdict.advisory_categories),
-            },
+            "verdict": self.verdict.record(),
             "github": {
                 "post_mode": self.github.post_mode,
                 "human_reviewers": list(self.github.human_reviewers),
@@ -772,6 +974,8 @@ class ReviewConfig:
         }
         if not self.github.timing_footer:
             result["github"]["timing_footer"] = False
+        if self.github.inline_comments != "all":
+            result["github"]["inline_comments"] = self.github.inline_comments
         if not self.github.paths.exclude_generated:
             result["github"]["paths"]["exclude_generated"] = False
         if self.github.paths.review_docs_with_code:
@@ -792,8 +996,9 @@ class ReviewConfig:
                 result["context"][field] = list(result["context"][field])
             if "context.line_counts" in covered:
                 result["context"]["line_counts"] = self.context.line_counts
-        if self.inspection.procedures != "baseline":
-            result["inspection"] = asdict(self.inspection)
+        if self.inspection != InspectionSettings():
+            result["inspection"] = {key: value for key, value in asdict(self.inspection).items()
+                                    if value is not None and value is not False}
         if self.findings != FindingSettings():
             result["findings"] = {"evidence": self.findings.evidence}
             if self.findings.assessment != AssessmentSettings():
@@ -811,6 +1016,25 @@ class ReviewConfig:
                 result["findings"]["max_corrections"] = self.findings.max_corrections
             if self.findings.cited_reads:
                 result["findings"]["cited_reads"] = True
+            if self.findings.trace_correction:
+                result["findings"]["trace_correction"] = True
+            if self.findings.trace_correction_timeout_seconds is not None:
+                result["findings"]["trace_correction_timeout_seconds"] = (
+                    self.findings.trace_correction_timeout_seconds)
+            if self.findings.match_trace_lines:
+                result["findings"]["match_trace_lines"] = True
+            if self.findings.match_deleted_lines:
+                result["findings"]["match_deleted_lines"] = True
+            if self.findings.match_blank_lines:
+                result["findings"]["match_blank_lines"] = True
+            if self.findings.match_off_patch_lines:
+                result["findings"]["match_off_patch_lines"] = True
+            if self.findings.match_deleted_blocks:
+                result["findings"]["match_deleted_blocks"] = True
+            if self.findings.match_reanchored_lines:
+                result["findings"]["match_reanchored_lines"] = True
+            if self.findings.match_corrected_lines:
+                result["findings"]["match_corrected_lines"] = True
             if self.findings.artifacts != ArtifactSettings():
                 # Absent at the default, so every earlier configuration keeps its bytes.
                 result["findings"]["artifacts"] = self.findings.artifacts.record()
@@ -836,7 +1060,11 @@ def _finding_settings(value: object) -> FindingSettings:
     fields = _mapping(value, "findings", ("evidence", "assessment", "discussion",
                                           "citation_correction", "protocol_correction",
                                           "citation_check", "max_corrections", "cited_reads",
-                                          "artifacts"))
+                                          "artifacts", "trace_correction", "match_trace_lines",
+                                          "match_deleted_lines", "match_blank_lines",
+                                          "match_off_patch_lines", "match_deleted_blocks",
+                                          "match_reanchored_lines", "match_corrected_lines",
+                                          "trace_correction_timeout_seconds"))
     assessment = _mapping(fields.get("assessment", {}), "findings.assessment",
                           ("enabled", "tokens", "overrun"))
     artifacts = _mapping(fields.get("artifacts", {}), "findings.artifacts", ("enabled", "allow"))
@@ -849,7 +1077,12 @@ def _finding_settings(value: object) -> FindingSettings:
         fields.get("citation_check", "post_session"), fields.get("max_corrections"),
         fields.get("cited_reads", False),
         ArtifactSettings(artifacts.get("enabled", True),
-                         _strings(artifacts.get("allow", []), "findings.artifacts.allow")))
+                         _strings(artifacts.get("allow", []), "findings.artifacts.allow")),
+        fields.get("trace_correction", False), fields.get("match_trace_lines", False),
+        fields.get("match_deleted_lines", False), fields.get("match_blank_lines", False),
+        fields.get("match_off_patch_lines", False), fields.get("match_deleted_blocks", False),
+        fields.get("match_reanchored_lines", False), fields.get("match_corrected_lines", False),
+        fields.get("trace_correction_timeout_seconds"))
 
 
 def _analysis_settings(value: object, context: ContextSettings) -> AnalysisSettings:
@@ -888,7 +1121,8 @@ def _context_settings(value: object) -> ContextSettings:
     return ContextSettings(enabled, paths["include"], paths["exclude"], paths["related_paths"],
                            limits["max_file_bytes"], limits["max_total_bytes"],
                            limits["max_files"], limits["max_tree_requests"], line_counts,
-                           CrossReferenceSettings(**cross))
+                           CrossReferenceSettings(**cross),
+                           fields.get("tests_and_contracts", False))
 
 
 
@@ -1123,7 +1357,9 @@ def _preflight(value: object) -> PreflightSettings:
 
 def _models(value: object, personas: tuple[str | PersonaDefinition, ...]) -> ModelSettings:
     fields = _mapping(value, "models", ("default", "overrides", "capacity", "preflight",
-                                        "session_timeout_seconds"))
+                                        "session_timeout_seconds", "session_wrapup_seconds",
+                                        "session_wrapup_turns", "reserve_final_turn",
+                                        "enforce_wrapup_seconds"))
     default = _rail(fields.get("default", {}), "models.default")
     overrides = _mapping(fields.get("overrides", {}), "models.overrides", None)
     names = {p.name if isinstance(p, PersonaDefinition) else p for p in personas}
@@ -1144,7 +1380,10 @@ def _models(value: object, personas: tuple[str | PersonaDefinition, ...]) -> Mod
         # Only an openai rail's route is listed; the anthropic rail is skipped.
         raise ConfigError("models.preflight.route: requires provider openai on at least one rail")
     return ModelSettings(default, tuple(result), capacity, preflight,
-                         fields.get("session_timeout_seconds"))
+                         fields.get("session_timeout_seconds"),
+                         fields.get("session_wrapup_seconds"), fields.get("session_wrapup_turns"),
+                         fields.get("reserve_final_turn", False),
+                         fields.get("enforce_wrapup_seconds", False))
 
 
 def _categories(value: object, path: str) -> tuple[Category, ...]:
@@ -1161,7 +1400,10 @@ def _categories(value: object, path: str) -> tuple[Category, ...]:
 
 
 def _verdict(value: object) -> VerdictSettings:
-    fields = _mapping(value, "verdict", ("blocking_categories", "advisory_categories"))
+    fields = _mapping(value, "verdict", ("blocking_categories", "advisory_categories",
+                                         "require_anchor_evidence", "require_failure_path",
+                                         "require_statement_quotes", "escalate_dropped_blockers",
+                                         "require_verified_examples"))
     defaults = VerdictSettings()
     blocking = tuple(
         _list(
@@ -1175,14 +1417,18 @@ def _verdict(value: object) -> VerdictSettings:
             "verdict.advisory_categories",
         )
     )
-    return VerdictSettings(blocking, advisory)
+    return VerdictSettings(blocking, advisory, fields.get("require_anchor_evidence", False),
+                           fields.get("require_failure_path", False),
+                           fields.get("require_statement_quotes", False),
+                           fields.get("escalate_dropped_blockers", False),
+                           fields.get("require_verified_examples", False))
 
 
 def _github(value: object) -> GitHubSettings:
     fields = _mapping(value, "github", ("post_mode", "human_reviewers", "paths",
                                         "timing_footer", "review_drafts", "require_checks",
                                         "checks_timeout_seconds", "quiet_seconds",
-                                        "stop_superseded"))
+                                        "stop_superseded", "inline_comments"))
     paths = _mapping(fields.get("paths", {}), "github.paths",
                      ("include", "exclude", "exclude_generated", "review_docs_with_code"))
     footer = fields.get("timing_footer", True)
@@ -1191,7 +1437,8 @@ def _github(value: object) -> GitHubSettings:
     return GitHubSettings(
         cast(
             PostMode,
-            _choice(fields.get("post_mode", "review"), "github.post_mode", ("review", "comment")),
+            _choice(fields.get("post_mode", GitHubSettings().post_mode), "github.post_mode",
+                    ("review", "comment")),
         ),
         _strings(fields.get("human_reviewers", []), "github.human_reviewers"),
         PathSettings(
@@ -1206,6 +1453,7 @@ def _github(value: object) -> GitHubSettings:
         fields.get("checks_timeout_seconds", DEFAULT_CHECKS_TIMEOUT),
         fields.get("quiet_seconds", 0),
         fields.get("stop_superseded", False),
+        fields.get("inline_comments", "all"),
     )
 
 
@@ -1284,6 +1532,22 @@ def parse_config(data: bytes | str) -> ReviewConfig:
     if "profile" not in raw:
         return _parse(raw)
     return _resolve_profile(raw)[0]
+
+
+def parse_saved_config(data: bytes, resolved: object) -> ReviewConfig:
+    """Recover the former implicit post mode only for saved evidence.
+
+    Callers still compare the entire resolved snapshot. Never use this to
+    select a new delivery mode from a repository configuration.
+    """
+    config = parse_config(data)
+    github = resolved.get("github") if isinstance(resolved, dict) else None
+    if (config.github.post_mode == "comment" and isinstance(github, dict)
+            and github.get("post_mode") == "review"):
+        raw = _mapping(_load_yaml(data), "", _SECTIONS)
+        if "post_mode" not in raw.get("github", {}):
+            return replace(config, github=replace(config.github, post_mode="review"))
+    return config
 
 
 def parse_repository_config(data: bytes | str) -> ReviewConfig:
@@ -1451,7 +1715,8 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
         raw.get("budgets", {}), "budgets", ("per_persona_tokens", "review_max_tokens", "wrapup")
     )
     personas = _personas(raw.get("personas", list(DEFAULT_PERSONA_NAMES)))
-    inspection = _mapping(raw.get("inspection", {}), "inspection", ("procedures",))
+    inspection = _mapping(raw.get("inspection", {}), "inspection",
+                          tuple(InspectionSettings.__dataclass_fields__))
     context = _context_settings(raw.get("context", {}))
     budget_defaults = default_budgets(context.enabled)
     return ReviewConfig(
@@ -1471,7 +1736,9 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
         InspectionSettings(cast(Literal["baseline", "v1"], _choice(
             inspection.get("procedures", "baseline"), "inspection.procedures",
             ("baseline", "v1"),
-        ))),
+        )), inspection.get("batch_lines"), inspection.get("compact_context", False),
+            inspection.get("targeted", False), inspection.get("short_paths", False),
+            inspection.get("compare_behavior", False)),
         context,
         _finding_settings(raw.get("findings", {})),
         _analysis_settings(raw.get("analysis", {}), context),

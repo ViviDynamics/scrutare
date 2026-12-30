@@ -1,7 +1,7 @@
 # Review CLI
 
 `scrutare review` captures a PR, executes the panel through a separate nare
-process, and posts one captured-head GitHub review. `python -m scrutare` provides
+process, and by default posts one captured-head GitHub review. `python -m scrutare` provides
 the same interface.
 
 ## Install and set up
@@ -63,14 +63,14 @@ scrutare review --pr 12
 ```
 
 A numeric PR uses `gh repo view` in the current checkout. Full GitHub URLs do not
-need repository inference. `gh` must have authorized read and review-write
-access. `--config` defaults to `scrutare.yaml`, must be an accessible regular
+need repository inference. `gh` needs read access for a preview and review-write
+access for posting. `--config` defaults to `scrutare.yaml`, must be an accessible regular
 file, and requires `models.default.model`. Configuration is read once and its
 exact bytes are retained. See the [configuration reference](config.md).
 
 `--nare-executable` is an operational option, not a YAML setting. It defaults to
 `nare` on PATH and can select a separate environment with its own interpreter.
-The tested runtime is nare 2026.12.1; the engine requires at least 2026.10.0 and
+The tested runtime is nare 2026.12.23; the engine requires at least 2026.10.0 and
 contract 1 (releases before 2026.10.7), contract 2 (before 2026.11.33),
 contract 3 (before 2026.11.135) or contract 4. The `panel`, [iterative](iterative-review.md), and
 [debate](debate.md) strategies execute reviews. A missing runtime is rejected
@@ -84,11 +84,58 @@ than a push. It requires `replies.enabled` and is refused otherwise before any
 GitHub access. See
 [replies on Scrutare threads](iterative-review.md#replies-on-scrutare-threads-opt-in).
 
+## Preview a review
+
+Use `--no-post` to evaluate a configuration on a real PR without writing to
+GitHub. Normal capture, context reads and model usage still apply. This can
+cost tokens. For a fully offline check of an existing run, use [replay](replay.md).
+
+```sh
+scrutare review --no-post --pr https://github.com/owner/repo/pull/12 \
+  --config scrutare.yaml --nare-executable /absolute/path/to/nare
+```
+
+On success, `status` is `preview`. The `preview` object contains the proposed
+`commit_id`, `event`, `body` and inline `comments`. For a saved result, inspect
+both coverage and comments with `jq`.
+
+```sh
+jq '{verdict, panel_status, incomplete_coverage, usage, preview}' /path/to/run/result.json
+```
+
+The preview has no delivery receipt or posting journal. It sends no thread
+replies or reviewer requests, even for an escalation. You cannot combine it
+with `--replies-only`. Each iterative preview uses isolated history and starts
+at round one. A later command without `--no-post` starts a new review at the
+then-current head and can produce different findings.
+
+To compare the proposed threads without another model call, use
+[`scrutare replay /path/to/run --preview blocking`](replay.md#preview-a-saved-review).
+
+## Propose regression tests
+
+Use [local regression tests](regression.md) to check a saved review against
+project rules. `scrutare regression baseline` builds the required tests
+and small combinations of flags and string boundaries offline. Use
+[`patch_literals`](regression.md#try-values-from-changed-lines) to include
+quoted values from changed lines. `propose --contract` skips the
+model for up to four all-Boolean fields. For other contracts it asks
+the default model for extra inputs. For mixed inputs,
+[`vary_model_flags`](regression.md#vary-one-flag-per-model-input)
+tries each Boolean setting in turn without a second model request.
+`inputs` exports the cases for an independent fixture. `compare` checks its
+measurements against the trusted rules. Add `--review RUN` to show a
+matching, replayed review verdict alongside the comparison. When the
+review approved a failing change, [`approval_conflict`](regression.md#inspect-a-conflicting-approval)
+includes the smallest failing inputs and both observed results. Treat
+that report as private fixture data. Only `propose` contacts a model.
+These commands never post a review or change a verdict.
+
 ## Output and exits
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Review delivery confirmed, result and manifest persisted. Applies to approval and changes requested. |
+| 0 | The result and manifest were saved for a delivered review, a preview or an unchanged replies-only run. |
 | 1 | Configuration, runtime, capture, execution, posting or required persistence failed. |
 | 2 | Command-line usage error. |
 | 3 | Superseded: the pull request head moved under `--whole-review-retry`, or the App stopped the review for a newer push (`SCRUTARE_STOP_FILE`, [push bursts](config.md#push-bursts-opt-in)) before it posted. Stdout is empty and the run is retained like an interrupted one. |
@@ -97,7 +144,7 @@ GitHub access. See
 | 130 | Interrupted; owned session processes are cleaned up. |
 
 Success writes exactly the UTF-8 bytes in `result.json` to stdout. The JSON
-includes schema/application versions, `status: posted`, absolute `run_dir`,
+for a posted review includes schema/application versions, `status: posted`, absolute `run_dir`,
 captured `head_sha`, code-derived `verdict` and `rule`, `panel_status`, reported
 `usage`, `accounting_complete`, the review's `cost` (`{"usd", "source"}`, with
 `source` `provider_reported` or `unknown`; see
@@ -126,13 +173,15 @@ their evidence limits.
 ## Coverage and evidence
 
 The default panel runs one wave and at most one anchor correction per affected
-persona. Code derives the verdict. `github.post_mode: comment` sends a COMMENT
-without changing a blocking code-derived verdict. Partial validated findings,
-including an explicit empty array, can yield a posted verdict. Missing, failed
-or uncertain initial coverage withholds a verdict and sends no review. Inspect
-`panel.json` for partial coverage and dropped anchors. Reported token thresholds
+persona. Code derives the verdict. The default `github.post_mode: comment`
+sends an advisory COMMENT. Set `github.post_mode: review` explicitly for
+GitHub approvals and change requests. Check `incomplete_coverage`
+even on exit 0. The default panel can retain findings from a subset of reviewers
+and recommend changes or escalate. `none_finished: true` means no persona answered.
+The summary can still contain verified [file warnings](findings.md#artifact-check).
+See [panel coverage](panel.md) for the exact rules and `panel.json` for dropped
+anchors. Reported token thresholds
 apply after turns, can overshoot, and are not complete provider billing.
-Failure and budget stops do not manufacture nonconvergence or escalation.
 
 Runs live under `.scrutare/runs/` in the working directory. They retain:
 
@@ -141,8 +190,8 @@ Runs live under `.scrutare/runs/` in the working directory. They retain:
 - Real nare sessions, streamed output and typed results under `sessions/`, plus
   `fanout.json` and `panel.json` with systems, rails, filtered roots and accounting.
 - Bare `findings.json` and canonical schema-1 `verdict.json` when a verdict exists.
-- `review-payload.json` and `posting.json` when posting is prepared, plus a
-  successful `result.json` only after confirmed delivery.
+- `review-payload.json` and `posting.json` when posting is prepared.
+- `result.json` on success, including the proposed payload for a preview.
 - `artifacts.json`, a versioned inventory of sorted relative POSIX paths, SHA-256
   digests and byte sizes from the quiescent run.
 

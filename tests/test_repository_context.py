@@ -25,6 +25,21 @@ def test_context_defaults_and_explicit_rules():
     assert parse_config(json.dumps(enabled.to_dict())) == enabled
 
 
+def test_old_resolved_review_mode_does_not_invalidate_saved_context(capture):
+    from scrutare.engine.review_inputs import prepare_review_inputs, validate_prepared_inputs
+
+    config, _ = contextual(capture)
+    original = replace(config, github=replace(config.github, post_mode="review"))
+    for name in ("config.yaml", "config.json"):
+        save_json(capture / name, original.to_dict())
+    inputs = prepare_review_inputs(capture, original)
+    # Earlier runs saved an omitted YAML mode as review in config.json.
+    yaml = original.to_dict()
+    del yaml["github"]["post_mode"]
+    save_json(capture / "config.yaml", yaml)
+    validate_prepared_inputs(inputs)
+
+
 @pytest.mark.parametrize(
     "settings",
     [

@@ -60,7 +60,8 @@ class ProtocolContext:
         )
 
 
-def protocol_context(schema: dict[str, Any], task: str) -> ProtocolContext:
+def protocol_context(schema: dict[str, Any], task: str, *,
+                     failure_path: bool = False) -> ProtocolContext:
     """Reconstruct the same immutable caller pool from the retained initial invocation."""
     properties = schema.get("properties", {})
     kind = (
@@ -90,7 +91,7 @@ def protocol_context(schema: dict[str, Any], task: str) -> ProtocolContext:
     else:
         from scrutare.engine.session_output import findings_schema
 
-        expected = findings_schema(evidence_version=2)
+        expected = findings_schema(evidence_version=2, failure_path=failure_path)
     if not same_json(schema, expected):
         raise ValueError("protocol correction: original schema differs from caller contract")
     return ProtocolContext(kind, expected, candidates)

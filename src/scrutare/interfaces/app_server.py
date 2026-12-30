@@ -277,18 +277,34 @@ class WorkerProcess:
 
     @staticmethod
     def _descendants(root: int) -> list[int]:
-        """Every live descendant, read from /proc before any of them is orphaned."""
+        """Snapshot the process tree before killing the CLI or orphaning its sessions."""
         children: dict[int, list[int]] = {}
-        try:
-            entries = [entry.name for entry in os.scandir("/proc") if entry.name.isdigit()]
-        except OSError:
-            return []
-        for name in entries:
+        if sys.platform == "darwin":
+            # macOS has no /proc. Ask only for IDs, never commands or environment data.
             try:
-                fields = Path("/proc", name, "stat").read_text().rsplit(")", 1)[1].split()
-                children.setdefault(int(fields[1]), []).append(int(name))
-            except (OSError, ValueError, IndexError):
-                continue
+                rows = subprocess.run(
+                    ["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, check=True,
+                    timeout=5, env={"LC_ALL": "C"}).stdout.splitlines()
+            except (OSError, subprocess.SubprocessError):
+                return []
+            for row in rows:
+                try:
+                    pid, parent = map(int, row.split())
+                except ValueError:
+                    continue
+                if pid > 0:
+                    children.setdefault(parent, []).append(pid)
+        else:
+            try:
+                entries = [entry.name for entry in os.scandir("/proc") if entry.name.isdigit()]
+            except OSError:
+                return []
+            for name in entries:
+                try:
+                    fields = Path("/proc", name, "stat").read_text().rsplit(")", 1)[1].split()
+                    children.setdefault(int(fields[1]), []).append(int(name))
+                except (OSError, ValueError, IndexError):
+                    continue
         found, pending = [], [root]
         while pending:
             for child in children.get(pending.pop(), []):

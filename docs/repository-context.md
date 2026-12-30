@@ -91,6 +91,45 @@ outside the model root and must keep adjudication labels separate. Hosted captur
 record `github` source provenance. The production preparation/strategy interfaces
 are the same for both sources.
 
+## Tests and API contracts
+
+Set `context.tests_and_contracts: true` with `context.enabled: true` to look
+for supporting files in the exact head revision. The default is off.
+Scrutare considers these files after the normal capture. The same context
+filters and limits apply. Additional files cannot become comment targets.
+
+* For a selected source like `packages/cart/src/order.py`, the package
+  root is the directory before `src`. Without a `src` component, the
+  repository root is used. Scrutare checks the source directory and
+  conventional package directories such as `test`, `tests`, their `unit`
+  subdirectories and `__tests__`. It selects up to six tests across the
+  review, preferring exact stem matches like `test_order.py` or
+  `order.spec.ts` over shared filename tokens of five or more characters.
+* For `packages/<name>/src/` the remaining slots can include tests in other
+  packages under `test`, `tests` or `__tests__`. The test stem must match
+  the source stem or start with it followed by a dot, dash or underscore.
+  For example, `sync-command.test.ts` can cover `sync.ts`. This lookup skips
+  stems shorter than four characters and common entry points such as
+  `index`, `main` and `__init__`. These files appear as `sibling_test` in
+  the manifest and `related_test` in the index. The suggested lines give
+  priority to four-word phrases shared with removed lines containing quotes.
+* Up to two contracts can be selected from the package or repository
+  root and their `docs` and `api` directories. Recognized names include
+  `API.md`, `contract.md`, `contracts.md`, `SPEC.md` and OpenAPI or Swagger
+  files with a JSON or YAML extension.
+
+Discovery checks at most 24 directories within the shared tree request
+budget. It skips links and submodules. Use `context.related_paths` for
+other layouts or to guarantee a file is considered earlier at both revisions.
+The [targeted example](../examples/self-hosted-targeted.yaml) allows larger
+documents by raising the per-file cap to 256 KiB for all files.
+
+Look for `related_test` and `api_contract` in the manifest or compact source
+index. The index suggests up to six line numbers in `matches` based on
+identifiers shared with the patch for that task. These hints do not count
+as reads. Verify the behavior in the captured source. An absent match can
+also mean that discovery missed a file or exhausted its budget.
+
 ## Cross-reference context for new names
 
 `context.cross_reference` is opt-in (default off) and requires `context.enabled`,

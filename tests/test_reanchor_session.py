@@ -179,7 +179,7 @@ def test_correction_timeout_and_repeated_cancellation_reap_owned_group(
 
     async def scenario():
         task = asyncio.create_task(invoke(descriptor, ledger, lease, attempt, path,
-                                          timeout=5 if cancel else 0.2))
+                                          timeout=5 if cancel else 1))
         try:
             pids = await fixture_pids(attempt / "cwd" / "pids.json", task)
             if cancel:

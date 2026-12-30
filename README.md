@@ -12,8 +12,52 @@ with its own perspective (senior developer, junior developer, security,
 devops), surveys the diff and the surrounding code read-only, and reports
 structured findings. Code verifies that every finding is anchored to the diff,
 derives the verdict by rule, and produces replayable review artifacts. The
-CLI posts one captured-head review with inline comments and durable receipts. The default
-panel performs one convergence pass; failed coverage withholds a verdict.
+CLI can preview a review locally or post it against the captured commit.
+The default panel runs one pass and flags incomplete coverage.
+
+## Try a review without posting
+
+From this source checkout, use a full PR URL for any repository you can read.
+Configure GitHub CLI, your model credentials and the [paired nare runtime](docs/cli.md#review).
+For an OpenAI-compatible endpoint, copy the [self-hosted pilot](examples/self-hosted-pilot.yaml)
+to a private location and replace the example URL and model.
+
+```sh
+uv run --locked scrutare config show --config "$HOME/scrutare-pilot.yaml"
+uv run --locked scrutare review --no-post --pr https://github.com/owner/repo/pull/12 \
+  --config "$HOME/scrutare-pilot.yaml" --nare-executable /absolute/path/to/nare
+```
+
+Only the first command is offline. The second reads GitHub and runs the configured
+model. It writes no reviews, replies or reviewer requests. Read `preview.body`,
+`preview.comments` and `incomplete_coverage` in the result. Keep the output and
+run directory private. See [previewing a review](docs/cli.md#preview-a-review)
+and the [pilot guide](docs/self-hosted.md#try-one-repository).
+
+For one reviewer and a shorter deadline, use the
+[focused example](examples/self-hosted-focused.yaml) with the same preview command.
+It assigns large changes in file batches and requires a citation at the reported
+line before a model finding can count as a blocker. The reviewer starts with a
+compact index and reads relevant ranges from the captured sources.
+
+For a narrower experiment, try the
+[targeted example](examples/self-hosted-targeted.yaml). It checks for lost
+shell failures and double HTML escaping. It also looks for related tests and
+API contracts and requires a model blocker to trace an example input through
+at least two lines of captured code. The reviewer opens the index and patch
+together and can [repair a misquoted step](docs/config.md#failure-paths)
+once. [See the limits](docs/config.md#targeted-review) before interpreting
+a clean result.
+
+**GitHub delivery is advisory by default.** Without `--no-post`, Scrutare posts
+a comment review. To let it approve or request changes on GitHub, explicitly set
+`github.post_mode: review`. If you're upgrading a configuration that omitted
+this setting, check any automation that relies on the GitHub review event.
+
+Already have a saved run? [Compare inline comment settings offline](docs/replay.md#preview-a-saved-review)
+with `scrutare replay /path/to/run --preview blocking`.
+
+## Integrations
 
 scrutare sits beside [nare](https://github.com/ViviDynamics/nare),
 [qare](https://github.com/ViviDynamics/qare), and
@@ -40,9 +84,10 @@ on `main`, with panel as the default:
   other's findings and a chair session arbitrates disputes, downgrades nitpicks,
   and accepts the final finding set.
 
-The verdict is derived by code, never declared by a model: any
-blocking finding requests changes, none approves, and the run's artifacts
-record both the finding that decided it and the rule that fired.
+Code derives the verdict from the findings and coverage, independently of the
+GitHub event. Incomplete panel coverage with no blockers escalates for human
+review. If every model session fails during discovery, a verified file warning
+can still reach the summary with an incomplete coverage notice.
 
 ## Model choice per perspective
 
@@ -69,7 +114,7 @@ and CLI, Python API, GitHub Action and MCP interfaces. Successful main CI
 automatically tags and publishes releases; see [GitHub releases](https://github.com/ViviDynamics/scrutare/releases)
 and [release automation](docs/releases.md#release-contract).
 
-This source checkout integrates nare 2026.12.1 and machine contract 4. Published
+This source checkout integrates nare 2026.12.23 and machine contract 4. Published
 Scrutare releases through 2026.10.47 require their older Nare pins; follow the
 instructions at the matching release tag or the [source installation guide](docs/releases.md#wheel).
 Review-quality enhancements remain opt-in pending the measured promotion gate
@@ -95,9 +140,8 @@ saved and locally recorded posted comparisons. The Python
 [strategy API](docs/panel.md), `scrutare.engine.strategy.run_review`, dispatches
 panel, iterative, or debate review through an external nare executable, verifies and
 corrects anchors against filtered inputs, dedupes, and writes findings, panel
-evidence and a code-derived verdict. A valid partial findings document counts,
-including an explicitly empty array; missing or failed initial output withholds
-the verdict. Corrections share the initial wave's remaining reported token
+evidence and a code-derived verdict. See the [panel rules](docs/panel.md) for
+which partial results count. Corrections share the initial wave's remaining reported token
 allowance. Limits apply after turns and can overshoot. The CLI posts the resulting review and records delivery; Python panel callers
 choose when to post. The lower-level
 [session fan-out API](docs/session-fanout.md) remains available for candidate
@@ -162,8 +206,8 @@ UID/GID 10001; the example uses your host identity so mounted run artifacts stay
 writable. See [releases](docs/releases.md) for local source installation and container details.
 
 The default panel verifies anchors, allows one correction opportunity and derives
-the verdict in code. Valid partial findings can produce a verdict; missing or
-failed initial output withholds it. Token limits apply after turns and can
+the verdict in code. A run with `incomplete_coverage` can report blockers or
+escalate. It cannot approve. Token limits apply after turns and can
 overshoot. Check `panel_status`, coverage and accounting evidence even on a
 successful approval. On `main`, iterative and debate use their own convergence
 bounds and escalate unresolved review work. Review does not manufacture
@@ -179,6 +223,11 @@ quiescent local snapshot; it does not authenticate artifacts or prove remote
 delivery. Replay continues to use canonical findings, policy and verdict bytes.
 See [CLI usage](docs/cli.md), [configuration](docs/config.md),
 [path filters](docs/path-filters.md) and [persona authoring](docs/writing-personas.md).
+
+To set review priorities by area, use the
+[Scrutare priorities skill](.agents/skills/scrutare-priorities/SKILL.md).
+It asks what can go wrong, drafts [specialist rules](docs/specialist-routing.md)
+and previews which reviewers would join a change without calling a model.
 
 To review on a self-hosted OpenAI-compatible model (vLLM behind LiteLLM, for
 example), start from the versioned `self-hosted@1` profile in the
@@ -227,7 +276,7 @@ uv run --locked --extra dev mypy src scripts/check-release.py scripts/auto-relea
 uv build --wheel
 ```
 
-CI also installs nare 2026.12.1 in a separate Python 3.14 environment pinned
+CI also installs nare 2026.12.23 in a separate Python 3.14 environment pinned
 to its public release commit (both recorded in `nare.pin`) and locked dependencies. Each matrix job runs
 offline tests through that installed CLI. To include the same proof locally,
 set `SCRUTARE_TEST_NARE_EXECUTABLE` to the absolute path of the separately

@@ -151,7 +151,7 @@ def test_committed_database_is_flagged_posted_in_the_body_and_replays(tmp_path, 
     # The panel's own findings artifact holds model findings only.
     assert json.loads((run / "findings.json").read_bytes()) == []
     (posted,) = poster.creates
-    assert posted.event == "APPROVE" and posted.comments == ()
+    assert posted.event == "COMMENT" and posted.comments == ()
     assert "Findings: 1\n" in posted.body
     assert ("Artifact check (deterministic, no model): 1 file flagged.\n"
             "- events\\.db (consistency, advisory): This file looks like a database file"
@@ -169,7 +169,8 @@ def test_iterative_posts_and_records_the_same_verdict(tmp_path, monkeypatch):
 
 
 def test_consistency_as_blocking_requests_changes(tmp_path, monkeypatch):
-    raw = RAW + (b"verdict: {blocking_categories: [correctness, security, regression, "
+    raw = RAW + (b"github: {post_mode: review}\n"
+                 b"verdict: {blocking_categories: [correctness, security, regression, "
                  b"consistency], advisory_categories: [style, docs]}\n")
     result, poster = review(tmp_path, monkeypatch, raw=raw)
     assert (result.verdict, result.rule) == ("changes_requested", "any_blocking_finding")
@@ -189,6 +190,99 @@ def test_check_findings_precede_model_findings(tmp_path, monkeypatch):
     # Only the model finding is inline; the check's finding is in the body.
     assert [comment.anchor.file for comment in posted.comments] == ["example.py"]
     assert "Findings: 2\n" in posted.body
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+@pytest.mark.parametrize("strategy", ["panel", "debate", "iterative"])
+@pytest.mark.parametrize("reason", ["provider", "timeout", "output_cap", "budget"])
+def test_check_survives_no_model_answer(tmp_path, monkeypatch, strategy, reason):
+    from test_panel_partial_coverage import install as failures
+
+    complete = reason in ("output_cap", "budget")
+    status = "partial" if reason == "budget" else "failed"
+    failures(monkeypatch, {"security": (status, reason, False, complete, ())})
+    raw = RAW + f"strategy: {strategy}\n".encode()
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=DatabaseClient(),
+        no_post=True))
+    assert result.panel_status == "partial" and result.accounting_complete is complete
+    assert (result.verdict, result.rule) == ("escalated", "incomplete_coverage")
+    assert result.incomplete_coverage == {
+        "none_finished": True,
+        "personas": [{"persona": "security", "status": status, "reason": reason}]}
+    assert result.preview.event == "COMMENT" and not result.preview.comments
+    body = result.preview.body
+    assert "Incomplete" in body and "events\\.db" in body and "Findings: 1" in body
+    assert "there are no findings" not in body.lower()
+    assert json.loads((result.run_dir / "findings.json").read_bytes()) == []
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 0 and replay.verdict.none_finished
+    assert [f.anchor.file for f in replay.verdict.checks] == ["events.db"]
+
+
+@pytest.mark.parametrize("artifacts", ["allow: ['*.db']", "enabled: false"])
+def test_empty_check_cannot_turn_provider_outage_into_success(tmp_path, monkeypatch, artifacts):
+    from test_panel_partial_coverage import install as failures
+
+    failures(monkeypatch, {"security": ("failed", "provider", False, False, ())})
+    raw = RAW + f"findings: {{artifacts: {{{artifacts}}}}}\n".encode()
+    with pytest.raises(service().ReviewRunError, match="usable verdict"):
+        asyncio.run(service().review_pr(
+            REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+            runtime=NareRuntime(Path(sys.executable)), capture_client=DatabaseClient(),
+            no_post=True))
+
+
+@pytest.mark.parametrize("extra", [
+    b"context: {enabled: true}\nfindings: {evidence: v2, assessment: {enabled: true}}\n",
+    b"strategy: iterative\nreplies: {enabled: true}\n",
+])
+def test_file_warning_replays_without_assessment_or_reply_dispositions(
+        tmp_path, monkeypatch, extra):
+    from test_panel_partial_coverage import install as failures
+
+    failures(monkeypatch, {"security": ("failed", "provider", False, False, ())})
+    raw = RAW + extra
+    poster = FakePoster(current=metadata(changed_files=2))
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=DatabaseClient(),
+        review_client=poster))
+    assert result.incomplete_coverage["none_finished"]
+    assert not (result.run_dir / "assessment.json").exists()
+    assert not result.replies
+    assert poster.creates[0].event == "COMMENT"
+    assert "events\\.db" in poster.creates[0].body
+    assert replay_run(result.run_dir).exit_code == 0
+
+
+def test_split_failure_keeps_one_warning_and_names_every_missing_batch(tmp_path, monkeypatch):
+    from test_panel_partial_coverage import install as failures
+
+    class TwoChanges(DatabaseClient):
+        def get_files(self, ref):
+            return FILES + [{"filename": "second.py", "status": "modified"}]
+
+        def get_diff(self, ref):
+            return super().get_diff(ref) + CODE_DIFF.replace("example.py", "second.py")
+
+        def get_pr(self, ref):
+            return metadata(changed_files=3)
+
+    failures(monkeypatch, {"security": ("failed", "timeout", False, False, ())})
+    raw = RAW + b"inspection: {batch_lines: 1}\n"
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=TwoChanges(),
+        no_post=True))
+    assert result.incomplete_coverage == {
+        "none_finished": True,
+        "personas": [
+            {"persona": "security-batch-1", "status": "failed", "reason": "timeout"},
+            {"persona": "security-batch-2", "status": "not_started",
+             "reason": "accounting_incomplete"}]}
+    assert result.preview.body.count("events\\.db") == 1
     assert replay_run(result.run_dir).exit_code == 0
 
 
@@ -321,7 +415,8 @@ def test_a_review_of_nothing_with_a_blocking_flag_requests_changes(tmp_path, mon
         raise AssertionError("a review of nothing must not start a session")
 
     monkeypatch.setattr(module, "run_review", no_session)
-    raw = RAW + (b"verdict: {blocking_categories: [correctness, security, regression, "
+    raw = RAW + (b"github: {post_mode: review}\n"
+                 b"verdict: {blocking_categories: [correctness, security, regression, "
                  b"consistency], advisory_categories: [style, docs]}\n")
     poster = FakePoster()
     result = asyncio.run(module.review_pr(
@@ -358,7 +453,8 @@ def test_replies_only_posts_a_new_blocking_flag_once(tmp_path, monkeypatch):
         raise AssertionError("a review of nothing must not start a session")
 
     monkeypatch.setattr(module, "run_review", no_session)
-    raw = RAW + (b"strategy: iterative\nreplies: {enabled: true}\n"
+    raw = RAW + (b"github: {post_mode: review}\n"
+                 b"strategy: iterative\nreplies: {enabled: true}\n"
                  b"verdict: {blocking_categories: [correctness, security, regression, "
                  b"consistency], advisory_categories: [style, docs]}\n")
     poster = FakePoster()

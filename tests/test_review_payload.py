@@ -72,6 +72,49 @@ def test_custom_category_policy_is_taken_from_the_verdict():
     assert build([finding("security")], config=config).event == "APPROVE"
 
 
+def test_blocking_inline_policy_uses_all_sources_and_the_configured_categories():
+    config = VerdictSettings(
+        ("docs",), ("correctness", "security", "regression", "style", "consistency"),
+    )
+    sources = [finding("security"), finding("docs", persona="junior-dev"),
+               finding("correctness", problem="Another point", reason="Long explanation")]
+    full = build(sources, config=config)
+    focused = build(sources, config=config, inline_comments="blocking")
+    assert focused.comments == full.comments[:1]
+    assert focused.event == "REQUEST_CHANGES"
+    assert "Findings: 2" in focused.body
+    assert "1 advisory finding" in focused.body
+    assert "main\\.py:2" in focused.body and "Another point" in focused.body
+    assert "Long explanation" not in focused.body
+    assert build(sources, config=config, inline_comments="all") == full
+
+
+def test_summary_only_advice_is_bounded_and_cannot_mention_or_inject_markup():
+    sources = [finding("style", problem=f"Advice {n} @user\n</details> " + "x" * 3000)
+               for n in range(100)]
+    payload = build(sources, inline_comments="blocking", post_mode="comment")
+    assert payload.comments == () and payload.event == "COMMENT"
+    assert "100 advisory findings" in payload.body and "90 more" in payload.body
+    assert payload.body.count("</details>") == 1 and "@user" not in payload.body
+    assert "Advice 0" in payload.body and len(payload.body) < 5000
+    assert payload.body.endswith(f"<!-- scrutare-run:{RUN_ID} -->")
+
+
+def test_escalated_advice_is_summarized_once_and_never_treated_as_full_coverage():
+    from scrutare.findings.verdict import MissingPersona
+    from scrutare.poster import build_review_payload
+
+    verdict = derive_verdict(dedupe_findings([finding("docs", problem="Missing paragraph")]),
+                             VerdictSettings(), missing=(MissingPersona("ops", "failed",
+                                                                         "provider"),))
+    payload = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id=RUN_ID, inline_comments="blocking")
+    assert payload.event == "COMMENT" and payload.comments == ()
+    assert "incomplete_coverage" in payload.body and "provider" in payload.body
+    assert payload.body.count("Missing paragraph") == 1
+    assert "found nothing" not in payload.body and "Breaks empty input" not in payload.body
+
+
 def test_every_source_occurrence_is_attributed_in_one_comment_per_group():
     sources = [
         finding("style", persona="junior-dev", reason="Use consistent names"),
@@ -118,6 +161,38 @@ def test_fresh_rest_data_and_bytes_preserve_exact_captured_anchor_fields():
         payload.event = "COMMENT"
     with pytest.raises(FrozenInstanceError):
         payload.comments[0].body = "forged"
+
+
+def test_oversized_merged_comment_keeps_the_lead_and_points_to_the_full_record():
+    sources = [finding(reason="Lead evidence " + "x" * 36000),
+               finding("security", persona="security", reason="Second " + "y" * 35000)]
+    payload = build(sources)
+    comment, = payload.comments
+    assert len(comment.body) <= 65536 and "verdict.json" in comment.body
+    assert "x" * 36000 in comment.body and "security" in comment.body
+    assert "Findings: 1" in payload.body and payload.event == "REQUEST_CHANGES"
+    assert payload.to_bytes() == build(sources).to_bytes()
+
+
+def test_oversized_single_comment_uses_rendered_length_and_distinguishes_omitted_text():
+    from hashlib import sha256
+
+    # HTML escaping expands every ampersand and the omitted evidence can differ.
+    source = finding(reason="&" * 20000 + "a")
+    comment, = build([source]).comments
+    assert "verdict.json" in comment.body and len(comment.body) <= 65536
+    seen = frozenset({(comment.anchor, sha256(comment.body.encode()).hexdigest())})
+    assert not build([source], existing_threads=seen).comments
+    other = finding(reason="&" * 20000 + "b")
+    assert len(build([other], existing_threads=seen).comments) == 1
+
+
+def test_inline_limit_preserves_the_exact_boundary():
+    overhead = len(build([finding(reason="a")]).comments[0].body) - 1
+    exact = build([finding(reason="a" * (65536 - overhead))]).comments[0].body
+    assert len(exact) == 65536 and exact.endswith("a" * (65536 - overhead))
+    over = build([finding(reason="a" * (65537 - overhead))]).comments[0].body
+    assert len(over) <= 65536 and "verdict.json" in over
 
 
 @pytest.mark.parametrize("anchor", [
@@ -173,6 +248,7 @@ deleted file mode 100644
     ("head_sha", "g" * 40), ("head_sha", " a" * 20),
     ("strategy", "unknown-secret"), ("strategy", None), ("strategy", []),
     ("post_mode", "issue-comment"), ("post_mode", None), ("post_mode", []),
+    ("inline_comments", "urgent"), ("inline_comments", None),
     ("run_id", ""), ("run_id", "a" * 31), ("run_id", "a" * 33),
     ("run_id", "A" * 32), ("run_id", "g" * 32), ("run_id", None),
     ("run_id", f"{RUN_ID}\n<!-- forged -->"),

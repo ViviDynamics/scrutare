@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Literal
 
-from scrutare.config import PostMode, Strategy
+from scrutare.config import InlineComments, PostMode, Strategy
 from scrutare.engine.paths import ExcludedFile
 from scrutare.findings import (
     Anchor,
@@ -19,11 +19,14 @@ from scrutare.findings import (
     parse_diff_sections,
 )
 from scrutare.findings.anchors import diff_line_text
-from scrutare.findings.verdict import MissingPersona
+from scrutare.findings.models import TracedEvidence
+from scrutare.findings.verdict import CODE_CHECK_PERSONA, MissingPersona
 from scrutare.poster.errors import PostingError
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+# Applies independently to the rendered summary and to each inline comment (#189).
+GITHUB_BODY_LIMIT = 65_536
 DIFF_ONLY = "Review inputs: diff only (repository context off)\n"
 COMMENT_APPROVE = "no blocking findings (posted as a comment, not an approval)"
 # The escalation text when a persona stopped early but its answer is included.
@@ -179,20 +182,25 @@ CHECKS_CHARACTERS = 15000
 
 
 def checks_summary(verdict: Verdict) -> str:
-    """The deterministic artifact check's findings, listed in the body instead of inline.
-
-    Each is about a whole file, often a binary one the diff shows no line of, so none is
-    posted as an inline comment. Paths are quoted text: the author chooses file names.
-    """
+    """List deterministic findings separately from model-generated comments."""
     blocking = set(verdict.config.blocking_categories)
-    noun = "file" if len(verdict.checks) == 1 else "files"
-    lines = [f"Artifact check (deterministic, no model): {len(verdict.checks)} {noun} flagged."]
+    count = sum(g.sources[0].persona == CODE_CHECK_PERSONA for g in verdict.checks)
+    files = len(verdict.checks) - count
+    lines = []
+    if files:
+        noun = "file" if files == 1 else "files"
+        lines.append(f"Artifact check (deterministic, no model): {files} {noun} flagged.")
+    if count:
+        lines.append(f"Code check (deterministic, no model): {count} flagged.")
     size = 0
     for listed, group in enumerate(verdict.checks):
         state = "blocking" if blocking & set(group.categories) else "advisory"
-        line = (f"- {_escape(group.anchor.file, neutralize_mentions=True)} "
+        code = group.sources[0].persona == CODE_CHECK_PERSONA
+        location = group.anchor.file + (f":{group.anchor.line}" if code else "")
+        detail = group.problem + (" " + group.sources[0].reason if code else "")
+        line = (f"- {_escape(location, neutralize_mentions=True)} "
                 f"({', '.join(group.categories)}, {state}): "
-                f"{_escape(group.problem, neutralize_mentions=True)}")
+                f"{_escape(detail, neutralize_mentions=True)}")
         # A pull request's author chooses how many files it commits: the listing keeps
         # the body far inside GitHub's limit and counts the rest, all kept in verdict.json.
         if listed == CHECKS_LISTED or size + len(line) > CHECKS_CHARACTERS:
@@ -201,9 +209,28 @@ def checks_summary(verdict: Verdict) -> str:
             break
         size += len(line)
         lines.append(line)
-    lines.append("If a flagged file is meant to be committed, list its path under "
-                 + _escape("findings.artifacts.allow", neutralize_mentions=True)
-                 + "; otherwise remove it from the change.")
+    if files:
+        lines.append("If a flagged file is meant to be committed, list its path under "
+                     + _escape("findings.artifacts.allow", neutralize_mentions=True)
+                     + "; otherwise remove it from the change.")
+    return "\n".join(lines)
+
+
+def _advisory_summary(advice: list[tuple[Anchor, MergedFinding]]) -> str:
+    """One collapsed list of suggestions. Neither a path nor a problem can inject markup."""
+    noun = "finding" if len(advice) == 1 else "findings"
+    lines = [f"<details><summary>{len(advice)} advisory {noun}</summary>", ""]
+    for anchor, finding in advice[:10]:
+        location = f"{anchor.file}:{anchor.line} ({anchor.side})"
+        problem = " ".join(finding.problem.split())
+        if len(problem) > 220:
+            problem = problem[:219] + "…"
+        text = f"{location} [{', '.join(finding.categories)}] {problem}"
+        lines.append("- " + _escape(text, neutralize_mentions=True))
+    if len(advice) > 10:
+        lines.append(f"- {len(advice) - 10} more")
+    lines.extend(("", "Full findings and evidence are in the saved `verdict.json`.",
+                  "", "</details>"))
     return "\n".join(lines)
 
 
@@ -240,12 +267,41 @@ def _evidence_fields(finding: MergedFinding, *, escalated: bool,
                                      neutralize_mentions=escalated))
             for condition in evidence.preconditions:
                 fields.append(_field("Precondition", condition, neutralize_mentions=escalated))
+            if isinstance(evidence, TracedEvidence):
+                for index, step in enumerate(evidence.failure_path, 1):
+                    location = "unmatched"
+                    if step.matched_line and 1 <= step.citation <= len(evidence.citations):
+                        ref = evidence.citations[step.citation - 1]
+                        location = f"{ref.side} {ref.path}:{step.matched_line}"
+                    fields.append(_field(f"Step {index}", f"{location} · {step.effect}",
+                                         neutralize_mentions=True))
             for citation in evidence.citations:
                 fields.append(_field("Captured citation (identity checked; claim unproven)",
                     f"{citation.side} {citation.revision} {citation.path}:"
                     f"{citation.start_line}-{citation.end_line} sha256 {citation.sha256}",
                     neutralize_mentions=escalated))
     return fields
+
+
+def _short_comment(finding: MergedFinding, original: str) -> str:
+    """Prefer the lead's evidence. Keep even omitted differences in thread identity."""
+    lead = next((source for source in finding.sources
+                 if source.anchor == finding.anchor and source.problem == finding.problem),
+                finding.sources[0])
+    fields = _evidence_fields(MergedFinding(lead.anchor, lead.problem, (lead,)), escalated=False)
+    if len(finding.sources) > 1:
+        fields.insert(1, _field("Raised by", ", ".join(finding.personas)))
+        fields.insert(2, _field("Categories", ", ".join(finding.categories)))
+    # A cut through a username must not mention someone else. Hash the unabridged
+    # rendering so two distinct claims cannot acquire the same existing-thread key.
+    text = "\n\n".join(fields).replace("@", "＠")
+    digest = sha256(original.encode("utf-8")).hexdigest()
+    note = ("\n\nEvidence shortened for GitHub. Full record in `verdict.json`."
+            f"\n<!-- scrutare-evidence:{digest} -->")
+    available = GITHUB_BODY_LIMIT - len(note)
+    if len(text) > available:
+        text = text[:available - 1].rstrip("\\") + "…"
+    return text + note
 
 
 def posted_anchor(finding: MergedFinding, lines: dict[Anchor, str],
@@ -304,6 +360,9 @@ def _incomplete(verdict: Verdict) -> str:
     if not verdict.missing:
         return ""
     if verdict.none_finished:
+        if verdict.checks:
+            return (f"Incomplete model review. No reviewer returned a usable answer. "
+                    f"Only deterministic findings are included. {_named(verdict.missing)}.\n")
         return (f"Incomplete: no persona finished within its budget: "
                 f"{_named(verdict.missing)}. There are no findings. It is not an approval.\n")
     absent = tuple(entry for entry in verdict.missing if not entry.kept_findings)
@@ -327,7 +386,9 @@ def build_review_payload(
     post_mode: PostMode, run_id: str, human_reviewers: tuple[str, ...] = (),
     existing_threads: frozenset[tuple[Anchor, str]] = frozenset(), relocate_blank: bool = True,
     footer: str | None = None, excluded: tuple[ExcludedFile, ...] = (),
-    reviewed_nothing: bool = False, diff_only: bool = False,
+    reviewed_nothing: bool = False, diff_only: bool = False, targeted: bool = False,
+    inline_comments: InlineComments = "all",
+    _legacy_unbounded: bool = False,
 ) -> ReviewPayload:
     """Render the supplied code verdict and every source without external work.
 
@@ -351,6 +412,9 @@ def build_review_payload(
 
     `footer` is one code-rendered line (the review time and tokens) placed just above the
     run marker. Without it the body is byte for byte what it always was.
+
+    With `inline_comments="blocking"`, nonblocking model findings move to one collapsed
+    summary. Their evidence and contribution to the verdict do not change.
     """
     if not isinstance(verdict, Verdict):
         raise PostingError("verdict: expected a code-derived Verdict")
@@ -359,6 +423,8 @@ def build_review_payload(
         raise PostingError("strategy: expected panel, iterative or debate")
     if not isinstance(post_mode, str) or post_mode not in ("review", "comment"):
         raise PostingError("post_mode: expected review or comment")
+    if inline_comments not in ("all", "blocking"):
+        raise PostingError("inline_comments: expected all or blocking")
     if not isinstance(run_id, str) or re.fullmatch(r"[0-9a-f]{32}", run_id) is None:
         raise PostingError("run_id: expected 32 lowercase hexadecimal characters")
     reviewers = normalize_human_reviewers(human_reviewers)
@@ -414,11 +480,17 @@ def build_review_payload(
                 f"Head SHA: {head_sha}\n\n<!-- scrutare-run:{run_id} -->")
     comments = []
     unresolved = []
+    advice = []
     for finding in verdict.findings:
+        target = posted_anchor(finding, lines, base_paths) if relocate_blank else finding.anchor
+        if inline_comments == "blocking" and not verdict.blocking_categories(finding):
+            advice.append((target, finding))
+            continue
         fields = _evidence_fields(finding, escalated=escalated,
                                   concurring=verdict.grouping != "exact")
         text = "\n\n".join(fields)
-        target = posted_anchor(finding, lines, base_paths) if relocate_blank else finding.anchor
+        if not _legacy_unbounded and len(text) > GITHUB_BODY_LIMIT:
+            text = _short_comment(finding, text)
         if (target, sha256(text.encode("utf-8")).hexdigest()) not in existing_threads:
             comments.append(ReviewComment(target, text))
         if escalated:
@@ -426,7 +498,9 @@ def build_review_payload(
                 _field("File", target.file, neutralize_mentions=True)
                 + f"\n\nLine: {target.line}\nSide: {target.side}"
             )
-            unresolved.append("\n\n".join([anchor, *fields]))
+            unresolved.append(f"{anchor}\n\n{text}")
+    if advice and not unresolved:
+        unresolved.append("Advisory findings are summarized below.")
     if verdict.exhaustion is not None:
         targets = (
             "Escalation targets for human review: " + " ".join(f"@{login}" for login in reviewers)
@@ -463,7 +537,9 @@ def build_review_payload(
                 f"Verdict: escalated\nRule: {verdict.rule}\n{degraded}"
                 f"Findings: {count}\nHead SHA: {head_sha}\n\n{targets}\n\n"
                 "Unresolved findings:\n\n"
-                + (NONE_FINISHED if verdict.none_finished else STOPPED_EARLY
+                + ("Verify the flagged files below and review the remaining changes manually."
+                   if verdict.none_finished and verdict.checks else
+                   NONE_FINISHED if verdict.none_finished else STOPPED_EARLY
                    + ("\n\n".join(unresolved) or "No persona returned a finding.")
                    if any(entry.kept_findings for entry in verdict.missing) else
                    "Not every persona finished, so this review covers only the ones that did. "
@@ -484,21 +560,66 @@ def build_review_payload(
                 "review is incomplete and needs a person.\n\n"
                 + ("\n\n".join(unresolved) or "No findings survived the last complete stage.")
                 + f"\n\n<!-- scrutare-run:{run_id} -->")
+    elif verdict.rule == "insufficient_evidence":
+        reason = ("A potential blocker lacks a concrete failure path through cited source lines."
+                  if verdict.config.require_failure_path else
+                  "A potential blocker lacks a specific failure account or a precise citation "
+                  "covering its line.")
+        if verdict.config.require_verified_examples:
+            reason = ("A potential blocker needs a supported failure path and independent "
+                      "verification of the example on both revisions.")
+        if verdict.dropped_blockers:
+            reason = "A potential blocker could not be placed on a valid review line."
+        targets = ("Escalation targets for human review: "
+                   + " ".join(f"@{login}" for login in reviewers) if reviewers
+                   else "This repository has no escalation targets configured.")
+        body = (f"Scrutare escalation\n\nStrategy: {strategy}\n"
+                f"Verdict: escalated\nRule: {verdict.rule}\nFindings: {count}\n"
+                f"Head SHA: {head_sha}\n\n{targets}\n\nUnresolved findings:\n\n"
+                f"{reason} Verify the claim before deciding whether to merge.\n\n"
+                + "\n\n".join(unresolved) + f"\n\n<!-- scrutare-run:{run_id} -->")
+    if verdict.dropped_blockers:
+        noun = "blocker" if verdict.dropped_blockers == 1 else "blockers"
+        warning = (f"Scrutare dropped {verdict.dropped_blockers} potential {noun} "
+                   "outside the patch. Review the dropped findings in the local panel.json "
+                   "before merging.\n")
+        body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{warning}Head SHA: {head_sha}\n", 1)
     if diff_only and not reviewed_nothing:
         # Every summary template, escalations included, has one header Head SHA line.
         body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{DIFF_ONLY}Head SHA: {head_sha}\n", 1)
+    if targeted and not reviewed_nothing:
+        scope = "Targeted review. Only selected failure paths were in scope.\n"
+        body = body.replace(f"\nHead SHA: {head_sha}\n", f"\n{scope}Head SHA: {head_sha}\n", 1)
+    marker = f"<!-- scrutare-run:{run_id} -->"
+    sections = []
+    if advice:
+        sections.append(_advisory_summary(advice))
     if verdict.checks:
-        marker = f"<!-- scrutare-run:{run_id} -->"
-        body = body[:-len(marker)] + f"{checks_summary(verdict)}\n\n{marker}"
+        sections.append(checks_summary(verdict))
     if excluded:
-        marker = f"<!-- scrutare-run:{run_id} -->"
-        body = body[:-len(marker)] + f"{excluded_summary(excluded)}\n\n{marker}"
+        sections.append(excluded_summary(excluded))
     if footer is not None:
         if (not isinstance(footer, str) or not footer.strip() or "\n" in footer
                 or re.fullmatch(r"[A-Za-z0-9 ,.():]+", footer) is None):
             raise PostingError("footer: expected one plain summary line")
-        marker = f"<!-- scrutare-run:{run_id} -->"
-        body = body[:-len(marker)] + f"{footer}\n\n{marker}"
+    tail = (f"{footer}\n\n" if footer is not None else "") + marker
+    details = "".join(f"{section}\n\n" for section in sections)
+    body = body.removesuffix(marker)
+    if not _legacy_unbounded:
+        # An escalation repeats inline evidence in the summary. Drop that copy first,
+        # keeping the reason, coverage, reviewer targets and delivery marker intact.
+        limit = GITHUB_BODY_LIMIT - len(tail)
+        if escalated and len(body) + len(details) > limit:
+            header, separator, _ = body.partition("\n\nUnresolved findings:\n\n")
+            body = (header + separator + f"See `verdict.json` for the full set of {count} "
+                    "findings and any unresolved candidates.\n\n")
+        if len(body) + len(details) > limit:
+            details = (f"Additional details omitted. {len(advice)} advisory findings, "
+                       f"{len(verdict.checks)} flagged files, {len(excluded)} excluded files. "
+                       "See the saved review artifacts.\n\n")
+        if len(body) + len(details) > limit:
+            raise PostingError("The review header exceeds GitHub's body limit.")
+    body += details + tail
     return ReviewPayload(head_sha, body, event, tuple(comments))
 
 
