@@ -80,7 +80,10 @@ unverified. The nightly ledger still selects its suite directly.
 Use a distinct check for each behavior in the QA stack.
 
 - `suite:webhook-admission` exercises signed delivery, redelivery and
-  signature rejection in isolated job stores.
+  signature rejection in isolated job stores. Its JUnit report names the
+  missing and invalid signature cases separately. Each sends a webhook over
+  HTTP, checks for a 401 and finds no queued job. The signed redelivery
+  case reopens the store and claims exactly one job.
 - The `pytest` filter `tests/test_qare_build.py::test_nightly_and_manual_main_run_webhook_admission_in_qa_and_exclude_qa_assets`
   checks the schedule, manual dispatch, branch restrictions, publication
   settings and the named suite's command in the Compose service. Its JUnit

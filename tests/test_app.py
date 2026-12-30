@@ -52,7 +52,11 @@ def test_signed_open_and_push_are_durable_idempotent_jobs(tmp_path):
     assert reopened.get(first["id"])["result"] == {"superseded_by": pushed["id"]}
 
 
-@pytest.mark.parametrize("signature", ["", "sha1=bad", "sha256=" + "0" * 64])
+@pytest.mark.parametrize("signature", [
+    pytest.param("", id="empty"),
+    pytest.param("sha1=bad", id="wrong-algorithm"),
+    pytest.param("sha256=" + "0" * 64, id="wrong-digest"),
+])
 def test_invalid_signatures_never_admit(tmp_path, signature):
     store = JobStore(tmp_path / "jobs.sqlite")
     with pytest.raises(AppError, match="signature"):
