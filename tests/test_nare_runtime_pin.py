@@ -17,7 +17,7 @@ def names_release(text):
     return re.search(rf"(?<![0-9.]){re.escape(RELEASE)}(?![0-9])", text) is not None
 
 # The pin before the current one. scripts/bump-nare.py moves it on every bump.
-PREVIOUS = ("2026.11.135", "7518d62a082cab62b84b8278faf7915a188c0845")
+PREVIOUS = ("2026.12.1", "2193c0e24eec283dc8a353c500501cc066995e57")
 INSTALL = (
     '. ./nare.pin\n'
     'nare_checkout="$RUNNER_TEMP/scrutare-nare-$NARE_RELEASE"\n'
