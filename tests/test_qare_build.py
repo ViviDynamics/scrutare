@@ -105,9 +105,11 @@ def _active_webhook_suite():
     tests = [
         "tests/test_app.py::test_signed_open_and_push_are_durable_idempotent_jobs",
         "tests/test_app.py::test_invalid_signatures_never_admit",
+        "tests/test_app_http.py::test_rejected_webhook_queues_no_job",
+        "tests/test_app_http.py::test_signed_redelivery_queues_one_durable_job",
     ]
     assert suite["command"] == (
-        "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest "
+        "docker compose -p qare-{{run.id}} -f compose.qa.yaml exec -T app bin/qa-pytest-junit "
         + " ".join(tests)
     )
     return suite, tests
@@ -162,7 +164,7 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
 ):
     suite, tests = _active_webhook_suite()
 
-    # Run the two known selectors directly. Never execute a shell command from the profile.
+    # Run the known selectors directly. Never execute a shell command from the profile.
     report = tmp_path / "webhook.xml"
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
@@ -173,12 +175,17 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     names = [case.attrib["name"].split("[")[0] for case in cases]
     assert tests[0].split("::")[1] in names
     assert names.count(tests[1].split("::")[1]) >= 3
+    reported = {case.attrib["name"] for case in cases}
+    rejection = tests[2].split("::")[1]
+    assert {f"{rejection}[missing-signature]", f"{rejection}[invalid-signature]"} <= reported
+    assert tests[3].split("::")[1] in reported
     assert all(case.find("skipped") is None for case in cases)
 
     record_testsuite_property("active_ledger_check", "suite:" + suite["name"])
     record_testsuite_property("command", suite["command"])
     record_testsuite_property("passed_cases", len(cases))
     record_testsuite_property("rejected_signatures", names.count(tests[1].split("::")[1]))
+    record_testsuite_property("webhook_cases", ", ".join(sorted(reported)))
     _report_original_rehearsal(suite, record_testsuite_property)
 
 

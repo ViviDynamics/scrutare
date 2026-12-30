@@ -131,6 +131,39 @@ def status(request):
         return error.code
 
 
+@pytest.mark.parametrize("signature_headers", [
+    pytest.param({}, id="missing-signature"),
+    pytest.param({"X-Hub-Signature-256": "sha256=" + "0" * 64}, id="invalid-signature"),
+])
+def test_rejected_webhook_queues_no_job(tmp_path, signature_headers):
+    store = JobStore(tmp_path / "jobs.sqlite")
+    body, _ = signed(payload())
+    headers = {"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "delivery"}
+    with serving(make_server(settings(tmp_path), store, "127.0.0.1", 0)) as origin:
+        request = Request(origin + "/webhook", data=body, headers=headers | signature_headers)
+        assert status(request) == 401
+    assert store.claim() is None
+
+
+def test_signed_redelivery_queues_one_durable_job(tmp_path):
+    path = tmp_path / "jobs.sqlite"
+    body, signature = signed(payload())
+    headers = {"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "delivery",
+               "X-Hub-Signature-256": signature}
+    with serving(make_server(settings(tmp_path), JobStore(path), "127.0.0.1", 0)) as origin:
+        jobs = []
+        for _ in range(2):
+            request = Request(origin + "/webhook", data=body, headers=headers)
+            with urlopen(request, timeout=5) as response:
+                assert response.status == 202
+                jobs.append(json.load(response))
+        assert jobs[0]["status"] == "queued"
+        assert jobs[1] == jobs[0]
+    reopened = JobStore(path)
+    assert reopened.claim()["id"] == jobs[0]["id"]
+    assert reopened.claim() is None
+
+
 def raw(port, data):
     connection = socket.create_connection(("127.0.0.1", port), timeout=10)
     connection.sendall(data)
