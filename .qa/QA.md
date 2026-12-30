@@ -40,10 +40,11 @@ resolver records that lookup and returns an empty answer. APT downloads
 from `deb.debian.org`, and uv uses `pypi.org` and `files.pythonhosted.org`.
 Those are the four names in the build's network record.
 
-QARE imports the base images before boot. The QA image copies only the
-installed nare environment from a published linux/amd64 Scrutare image
-pinned by digest. It builds Scrutare from this checkout. When updating
-`nare.pin`, choose an image that carries that release. A mismatch stops the build.
+QARE imports the base images before boot. The QA build copies the release
+wheel and hashed requirements from the digest-pinned nare image. It installs
+them in a separate Python 3.14 environment and checks the installed version
+against `nare.pin`. It builds Scrutare from this checkout. The bump script
+uses Docker Buildx to resolve the new image digest before writing any files.
 
 ## Standing checks on main
 

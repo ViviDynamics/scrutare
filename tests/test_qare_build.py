@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
+from nare_pin import RELEASE
 
 ROOT = Path(__file__).parents[1]
 
@@ -17,12 +18,26 @@ def test_qa_build_uses_the_pinned_runtime_without_cloning():
     dockerfile = (ROOT / "qa.Dockerfile").read_text()
     assert "git clone" not in dockerfile
     assert re.search(
-        r"^COPY --from=ghcr\.io/vividynamics/scrutare:[\d.]+"
-        r"@sha256:[0-9a-f]{64} /opt/nare /opt/nare$",
+        rf"^COPY --from=ghcr\.io/vividynamics/nare:{re.escape(RELEASE)}"
+        r"@sha256:[0-9a-f]{64} /opt/nare-dist /tmp/nare-dist$",
         dockerfile, re.MULTILINE,
     )
+    assert "uv venv --python /usr/local/bin/python /opt/nare" in dockerfile
+    assert "--require-hashes -r /tmp/nare-dist/requirements.txt" in dockerfile
+    assert '--no-deps "/tmp/nare-dist/nare-$NARE_RELEASE-py3-none-any.whl"' in dockerfile
+    assert "uv pip check --python /opt/nare/bin/python" in dockerfile
     assert 'test "$(/opt/nare/bin/nare --version)" = "$NARE_RELEASE"' in dockerfile
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
+
+
+def test_qa_build_includes_only_the_tracked_priority_skill_inputs():
+    rules = (ROOT / "qa.Dockerfile.dockerignore").read_text().splitlines()
+    prefix = ".agents/skills/scrutare-priorities/"
+    assert ".agents" in rules
+    assert {line for line in rules if line.startswith("!" + prefix)} == {
+        "!" + prefix + item for item in (
+            "SKILL.md", "agents/openai.yaml", "assets/example.yaml", "scripts/preview.py")
+    }
 
 
 def _assert_trigger_guard(caller):

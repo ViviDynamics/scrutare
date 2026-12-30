@@ -98,9 +98,10 @@ perform a live PR review.
 installation uses: its release tag and commit as `NARE_RELEASE` and `NARE_COMMIT`.
 The Dockerfile copies it into the builder stage, the CI and release workflows and
 `scripts/smoke-container.sh` source it, and the installed tests read the expected
-version from it. Every install clones the tag and refuses a checkout whose commit
-differs. The documents above keep literal versions so they can be copied; the bump
-script rewrites them.
+version from it. Source installations check the tag's commit. The restricted
+QA build takes the matching wheel and hashed dependencies from the nare release
+image and checks the installed version. The documents above keep literal versions
+so they can be copied. The bump script rewrites them.
 
 `scripts/bump-nare.py` moves the pin:
 
@@ -114,7 +115,10 @@ python3 scripts/bump-nare.py bump 2026.11.200 \
 It reads nare's published releases through `gh api` (drafts and prereleases are
 skipped), verifies the target tag's commit with `git ls-remote`, rewrites
 `nare.pin`, the literal versions in the user documents and the previous pin in
-`tests/test_nare_runtime_pin.py`, and prints the release notes in the range. Given
+`tests/test_nare_runtime_pin.py`, and prints the release notes in the range.
+For a newer pin, both the dry run and the update require Docker Buildx to look up
+the release image digest for `qa.Dockerfile`. If the image is missing or its
+digest is invalid, the script stops before writing any files. Given
 both releases' `nare contract` output it also lists the contract version, added,
 removed and changed flags and entries, and every changed default. A pin that is
 already current is a no-op; an older target, an unpublished release, a missing

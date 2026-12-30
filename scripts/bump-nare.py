@@ -24,6 +24,8 @@ REPOSITORY = "ViviDynamics/nare"
 REMOTE = f"https://github.com/{REPOSITORY}.git"
 PIN_FILE = Path("nare.pin")
 PIN_TEST = Path("tests/test_nare_runtime_pin.py")
+QA_IMAGE = "ghcr.io/vividynamics/nare"
+QA_FILE = Path("qa.Dockerfile")
 # User documents that name the pinned release in prose or commands. Each must mention
 # the current pin, so a document that stops naming it is noticed here, not left stale.
 DOCUMENTS = (
@@ -231,6 +233,24 @@ def replace_literals(text: str, old: Pin, new: Pin) -> tuple[str, int]:
     return text, releases + commits
 
 
+def update_qa_image(text: str, old: Pin, new: Pin) -> str:
+    """Pin the release wheel source used in the network-restricted QA build."""
+    pattern = re.compile(
+        rf"^COPY --from={re.escape(QA_IMAGE)}:{re.escape(old.release)}@sha256:[0-9a-f]{{64}}"
+        r" /opt/nare-dist /tmp/nare-dist$", re.MULTILINE,
+    )
+    if len(pattern.findall(text)) != 1:
+        raise BumpError(f"{QA_FILE} must pin exactly one nare image for {old.release}")
+    image = f"{QA_IMAGE}:{new.release}"
+    digest = subprocess.check_output(
+        ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{.Manifest.Digest}}"],
+        text=True,
+    ).strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise BumpError(f"invalid image digest for {image}")
+    return pattern.sub(f"COPY --from={image}@{digest} /opt/nare-dist /tmp/nare-dist", text)
+
+
 def plan_bump(root: Path, target: str, releases: Sequence[Release], remote: str,
               contracts: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
               ) -> Bump | None:
@@ -259,6 +279,8 @@ def plan_bump(root: Path, target: str, releases: Sequence[Release], remote: str,
     if count != 1:
         raise BumpError(f"{PIN_TEST} must assign PREVIOUS exactly once")
     changes[PIN_TEST] = (test, moved)
+    qa = (root / QA_FILE).read_text()
+    changes[QA_FILE] = (qa, update_qa_image(qa, old, new))
     in_range = [release for release in releases
                 if calver_key(old.release) < calver_key(release.tag) <= calver_key(target)]
     diff = diff_contracts(*contracts) if contracts is not None else None

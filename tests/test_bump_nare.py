@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +23,8 @@ YEAR, MONTH, PATCH = (int(part) for part in RELEASE.split("."))
 NEXT = f"{YEAR}.{MONTH}.{PATCH + 1}"
 LATEST = f"{YEAR}.{MONTH}.{PATCH + 2}"
 DRAFT = f"{YEAR}.{MONTH}.{PATCH + 3}"
-TRACKED = [bump_nare.PIN_FILE, bump_nare.PIN_TEST, *bump_nare.DOCUMENTS]
+TRACKED = [bump_nare.PIN_FILE, bump_nare.PIN_TEST, Path("qa.Dockerfile"), *bump_nare.DOCUMENTS]
+DIGEST = "sha256:" + "a" * 64
 
 
 def git(root, *args):
@@ -48,9 +50,20 @@ def remote(tmp_path):
 
 
 @pytest.fixture
-def tree(tmp_path, remote):
+def tree(tmp_path, remote, monkeypatch):
     """The real pin, documents and pin test, with the pinned commit the fake remote's."""
     _, commits = remote
+    docker = tmp_path / "docker"
+    docker.write_text(
+        '#!/bin/sh\nset -eu\n'
+        'test "$1 $2 $3" = "buildx imagetools inspect"\n'
+        'case "$4" in ghcr.io/vividynamics/nare:*) ;; *) exit 1 ;; esac\n'
+        'test "$5 $6" = "--format {{.Manifest.Digest}}"\n'
+        'echo "$TEST_DIGEST"\n'
+    )
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("TEST_DIGEST", DIGEST)
     root = tmp_path / "scrutare"
     for path in TRACKED:
         target = root / path
@@ -148,6 +161,7 @@ def test_dry_run_reports_the_range_and_writes_nothing(tree, releases, remote):
     assert "Not collected" in out
     assert f"\n-NARE_RELEASE={RELEASE}\n" in out and f"\n+NARE_RELEASE={LATEST}\n" in out
     assert f"\n+NARE_COMMIT={commits[LATEST]}\n" in out
+    assert f"+COPY --from=ghcr.io/vividynamics/nare:{LATEST}@{DIGEST} " in out
     assert outputs(tree) == {"changed": "true", "previous": RELEASE, "release": LATEST,
                              "commit": commits[LATEST], "contract_changed": "false"}
 
@@ -164,6 +178,7 @@ def test_bump_rewrites_the_pin_documents_and_previous_pin(tree, releases, remote
         text = (tree / path).read_text()
         assert NEXT in text and RELEASE not in text and commits[RELEASE] not in text, path
     assert commits[NEXT] in (tree / "docs/releases.md").read_text()
+    assert f"nare:{NEXT}@{DIGEST} " in (tree / "qa.Dockerfile").read_text()
     # Versions that are not the pin, such as the contract 3 release, stay.
     assert "2026.11.33" in (tree / "docs/session-fanout.md").read_text()
     test = (tree / bump_nare.PIN_TEST).read_text()
@@ -193,6 +208,24 @@ def test_bump_refuses_a_release_whose_tag_is_missing(tree, releases, remote):
     git(path, "tag", "-d", LATEST)
     result = run(tree, releases, "bump", LATEST, remote=remote)
     assert result.returncode == 1 and f"tag {LATEST} does not exist" in result.stderr
+
+
+@pytest.mark.parametrize("digest", ["", "sha256:bad", DIGEST + "\nFROM untrusted"])
+def test_an_invalid_qa_image_digest_stops_the_bump(tree, releases, remote, monkeypatch, digest):
+    monkeypatch.setenv("TEST_DIGEST", digest)
+    before = snapshot(tree)
+    result = run(tree, releases, "bump", NEXT, remote=remote)
+    assert result.returncode == 1 and "digest" in result.stderr
+    assert snapshot(tree) == before
+
+
+def test_a_stale_qa_image_stops_the_bump(tree, releases, remote):
+    qa = tree / "qa.Dockerfile"
+    qa.write_text(qa.read_text().replace(f"nare:{RELEASE}@", "nare:2025.1.0@"))
+    before = snapshot(tree)
+    result = run(tree, releases, "bump", NEXT, remote=remote)
+    assert result.returncode == 1 and "qa.Dockerfile" in result.stderr
+    assert snapshot(tree) == before
 
 
 def test_a_document_that_stops_naming_the_pin_stops_the_bump(tree, releases, remote):
