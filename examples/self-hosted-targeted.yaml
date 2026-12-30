@@ -10,6 +10,8 @@ inspection:
   targeted: true
   # Experimental. Uncomment to compare caller behavior in private previews.
   # compare_behavior: true
+  # Compare Python-generated Bash checks for lost failures across revisions.
+  # generated_shell_checks: true
 models:
   default:
     provider: openai

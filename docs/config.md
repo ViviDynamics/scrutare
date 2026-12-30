@@ -55,6 +55,7 @@ Errors identify a field path or YAML location without echoing field values.
 | `inspection.short_paths` | Combine the [index and patch](#compact-source-index) and give captured files short names. Requires `inspection.compact_context` | `false` |
 | `inspection.targeted` | Use [targeted review](#targeted-review) with a panel, repository context and comment delivery | `false` |
 | `inspection.compare_behavior` | Trace one input through a caller on both revisions. Requires `inspection.targeted` | `false` |
+| `inspection.generated_shell_checks` | Check for lost failure status in Python code that generates Bash. Requires `inspection.targeted` | `false` |
 | `context.tests_and_contracts` | Find [supporting tests and API contracts](repository-context.md#tests-and-api-contracts) at the head revision. Requires `context.enabled`. | `false` |
 | `verdict.blocking_categories` | List drawn from the fixed vocabulary | `correctness`, `security`, `regression` |
 | `verdict.advisory_categories` | List drawn from the fixed vocabulary | `style`, `consistency`, `docs` |
@@ -1507,6 +1508,16 @@ To check imported renderers, the capture can include up to eight sibling
 JavaScript modules named in added import lines. Only the head revision is
 requested. Context filters, sensitive path exclusions and capture limits
 still apply. There is no recursive import search.
+
+An optional third check compares both revisions. Set
+`inspection.generated_shell_checks: true` to flag a Python generator that
+replaces a Bash `ERR` trap with a conditional subshell. A compound command
+such as `false; true` can then report success despite the first failure.
+The check looks for a Bash shebang and `set +e` in a list, then matches the
+function, list and command names across revisions. It needs captured Python
+files at the same path with at most 262,144 characters per revision and an
+added line starting the condition. Scrutare parses the source without
+running the generator or its shell commands.
 
 These patterns can miss other syntax and cannot prove runtime behavior.
 Verify each claim against the cited code. The summary lists these findings

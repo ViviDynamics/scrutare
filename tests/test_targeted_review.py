@@ -1,6 +1,7 @@
 """Focused reviews use only changed lines and bounded, captured dependencies."""
 
 import asyncio
+import difflib
 import json
 import sys
 from pathlib import Path
@@ -355,3 +356,95 @@ def test_only_bounded_relative_imports_from_selected_js_additions():
     assert "exit status" in review_focus((WORKFLOW,))
     assert "escaping" not in review_focus((WORKFLOW,))
     assert "escaping" not in review_focus(("src/app.py",))
+
+
+HOOK_BASE = """def render_hook(action):
+    script = ["#!/bin/bash", "set +e", "failed=0"]
+    script.extend(["trap 'failed=1' ERR", "{", action.command or fallback(), "}", "trap - ERR"])
+    return "\\n".join(script)
+"""
+HOOK_HEAD = """def render_hook(action):
+    script = ["#!/bin/bash", "set +e", "failed=0"]
+    script += ["if (", action.command, ") >/dev/null 2>&1; then", ":", "else", "failed=1", "fi"]
+    return "\\n".join(script)
+"""
+HOOK_CONFIG = CONFIG.replace(b"targeted: true", b"targeted: true, generated_shell_checks: true")
+
+
+def test_generated_shell_check_requires_targeted_review():
+    assert "generated_shell_checks" not in parse_config(CONFIG).to_dict()["inspection"]
+    config = parse_config(HOOK_CONFIG)
+    assert config.inspection.generated_shell_checks
+    assert parse_config(json.dumps(config.to_dict())) == config
+    for bad in (HOOK_CONFIG.replace(b"targeted: true", b"targeted: false"),
+                HOOK_CONFIG.replace(b"generated_shell_checks: true", b"generated_shell_checks: 1")):
+        with pytest.raises(ConfigError, match="generated_shell_checks"):
+            parse_config(bad)
+
+
+def test_generated_shell_requires_the_same_script_command_and_removed_error_trap():
+    from scrutare.engine.code_checks import check_code
+
+    def check(before=HOOK_BASE, after=HOOK_HEAD, line=3, text=None):
+        path = "build.py"
+        changed = {line: text or after.splitlines()[line - 1]}
+        return check_code({path: changed}, {path: after}, bases={path: before})
+
+    entry, = check()
+    assert (entry["rule"], entry["line"]) == ("lost-shell-status", 3)
+    assert "false; true" in entry["problem"] and "base line 3" in entry["problem"]
+    assert not check(line=4)
+    assert not check(text="unrelated change")
+    assert not check(before="")
+    assert not check(before=HOOK_HEAD)
+    assert not check(before=HOOK_BASE.replace(" ERR", " EXIT"))
+    assert not check(after=HOOK_HEAD.replace("action.command", "action.name"))
+    assert not check(after=HOOK_HEAD.replace("render_hook", "other_hook"))
+    assert not check(after=HOOK_HEAD.replace("script +=", "other +="))
+    assert not check(after=HOOK_HEAD.replace("set +e", "set -e"))
+    assert not check(after=HOOK_HEAD.replace("if (", "if validate"))
+    assert not check(after=HOOK_HEAD.replace("action.command", "checked(action.command)"))
+    assert not check(after=HOOK_HEAD.replace("action.command", "action.command["))
+    retained = HOOK_BASE.splitlines()[2] + "\n    return"
+    assert not check(after=HOOK_HEAD.replace("    return", retained))
+    nested = HOOK_HEAD.replace("    script +=", "    def other():\n        script +=")
+    assert not check(after=nested, line=4)
+    assert not check(after=HOOK_HEAD + "#" * 262_144)
+    loop = HOOK_HEAD.replace("    script +=", "    for action in actions:\n        script +=")
+    assert check(after=loop, line=4)[0]["line"] == 4
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_generated_shell_status_replays_with_the_recorded_setting(tmp_path, monkeypatch, enabled):
+    from test_repository_context import blob_id
+
+    class HookProject(Project):
+        def get_commit(self, repository, sha):
+            return ("d" if sha == "b" * 40 else "c") * 40
+
+        def get_tree(self, repository, sha):
+            source = HOOK_BASE if sha == "d" * 40 else HOOK_HEAD
+            return ({"path": "build.py", "mode": "100644", "type": "blob",
+                     "sha": blob_id(source.encode()), "size": len(source.encode())},)
+
+        def get_blob(self, repository, sha, *, max_bytes):
+            return next(s.encode() for s in (HOOK_BASE, HOOK_HEAD) if blob_id(s.encode()) == sha)
+
+        def get_diff(self, ref):
+            return "diff --git a/build.py b/build.py\n" + "".join(difflib.unified_diff(
+                HOOK_BASE.splitlines(True), HOOK_HEAD.splitlines(True), "a/build.py", "b/build.py"))
+
+        def get_files(self, ref):
+            return [{"filename": "build.py", "status": "modified"}]
+
+    raw = HOOK_CONFIG if enabled else CONFIG
+    install(monkeypatch, {"security": ()})
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path, no_post=True,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=HookProject()))
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 0
+    assert len(replay.verdict.checks) == int(enabled)
+    assert result.preview.event == "COMMENT"
+    if enabled:
+        assert "build\\.py:3" in result.preview.body and "false; true" in result.preview.body

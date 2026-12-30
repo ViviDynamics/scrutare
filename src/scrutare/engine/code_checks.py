@@ -237,7 +237,8 @@ def _double_escape(path: str, lines: list[str], changed: dict[int, str],
                "reason": "Pass plain text and let the renderer escape it at the HTML boundary."}
 
 
-def check_code(changes: Additions, sources: dict[str, str]) -> list[dict[str, Any]]:
+def check_code(changes: Additions, sources: dict[str, str], *,
+               bases: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Require an exact added line and captured head text, including supporting definitions."""
     results: list[dict[str, Any]] = []
     for path in sorted(changes.keys() & sources.keys()):
@@ -246,6 +247,9 @@ def check_code(changes: Additions, sources: dict[str, str]) -> list[dict[str, An
                    and lines[n - 1] == s}
         if path.endswith(_JS):
             results.extend(_double_escape(path, lines, changed, sources))
+        elif changed and path.endswith(".py") and bases and path in bases:
+            from scrutare.engine.generated_shell import lost_status
+            results.extend(lost_status(path, bases[path], sources[path], changed))
         else:
             results.extend(_ignored_status(path, lines, changed))
     return results

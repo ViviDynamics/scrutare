@@ -576,6 +576,7 @@ class InspectionSettings:
     targeted: bool = False
     short_paths: bool = False
     compare_behavior: bool = False
+    generated_shell_checks: bool = False
 
     def __post_init__(self) -> None:
         if self.batch_lines is not None:
@@ -592,6 +593,10 @@ class InspectionSettings:
             raise ConfigError("inspection.compare_behavior: expected a boolean")
         if self.compare_behavior and not self.targeted:
             raise ConfigError("inspection.compare_behavior: requires inspection.targeted")
+        if type(self.generated_shell_checks) is not bool:
+            raise ConfigError("inspection.generated_shell_checks: expected a boolean")
+        if self.generated_shell_checks and not self.targeted:
+            raise ConfigError("inspection.generated_shell_checks: requires inspection.targeted")
 
 
 OverrunPolicy = Literal["void", "fallback"]
@@ -1738,7 +1743,8 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
             ("baseline", "v1"),
         )), inspection.get("batch_lines"), inspection.get("compact_context", False),
             inspection.get("targeted", False), inspection.get("short_paths", False),
-            inspection.get("compare_behavior", False)),
+            inspection.get("compare_behavior", False),
+            inspection.get("generated_shell_checks", False)),
         context,
         _finding_settings(raw.get("findings", {})),
         _analysis_settings(raw.get("analysis", {}), context),

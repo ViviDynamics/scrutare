@@ -173,7 +173,12 @@ def _document(run_dir: Path, config: ReviewConfig,
                  if e["side"] == "head" and e["status"] == "captured"}
         selected = {e["path"] for e in entries if e["side"] == "head" and e["eligible"]}
         changes = additions(_read(run_dir / "diff.patch"), selected)
-        document["code"] = {"version": 1, "flagged": check_code(changes, heads)}
+        bases = {}
+        if config.inspection.generated_shell_checks:
+            bases = {e["path"]: contents[e["artifact"]].decode("utf-8") for e in entries
+                     if e["side"] == "base" and e["status"] == "captured"
+                     and e["eligible"] and e["path"] in changes and e["path"].endswith(".py")}
+        document["code"] = {"version": 1, "flagged": check_code(changes, heads, bases=bases)}
     return document
 
 
