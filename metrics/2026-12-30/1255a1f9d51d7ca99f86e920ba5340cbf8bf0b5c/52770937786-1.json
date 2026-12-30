@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T14:37:59.897Z",
+  "runId": "pr-236",
+  "startedAt": "2026-12-30T14:37:32.888Z",
+  "finishedAt": "2026-12-30T14:37:32.900Z",
+  "wallMs": 12,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-efa89c888fbef582",
+        "outcome": "unverified",
+        "reason": "the VM boundary (execute-vm: block) could not start: the image ghcr.io/vividynamics/nare:2026.12.23@sha256:77127b80c7639135e84f6ea06d03c505b959ed02cccbb36e7ae3e12f371446f0, which head service app (qa.Dockerfile), COPY --from=ghcr.io/vividynamics/nare:2026.12.23@sha256:77127b80c7639135e84f6ea06d03c505b959ed02cccbb36e7ae3e12f371446f0 needs, could not be pulled on the runner, and the VM has no registry to pull it from: Error response from daemon: error from registry: unauthorized unauthorized "
+      }
+    ],
+    "counts": {
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.71",
+  "model": {
+    "plan": {
+      "inputTokens": 209458,
+      "outputTokens": 1458
+    }
+  },
+  "context": {
+    "pr": 236
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T14:33:08Z",
+      "completedAt": "2026-12-30T14:33:36Z",
+      "wallMs": 28000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T14:33:53Z",
+      "completedAt": "2026-12-30T14:36:50Z",
+      "wallMs": 177000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T14:36:58Z",
+      "completedAt": "2026-12-30T14:37:38Z",
+      "wallMs": 40000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T14:37:43Z",
+      "completedAt": "2026-12-30T14:38:02Z",
+      "wallMs": 19000
+    }
+  ]
+}
