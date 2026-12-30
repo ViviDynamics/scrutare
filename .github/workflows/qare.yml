@@ -36,13 +36,13 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.71
+    uses: ViviDynamics/qare/.github/workflows/pipeline.yml@2026.12.79
     with:
       # The reusable workflow takes strings. PRs cannot publish main findings or passes.
       main-lane: ${{ toJSON(github.event_name != 'pull_request') }}
       main-lane-dry-run: ${{ toJSON(github.event_name == 'pull_request') }}
       main-lane-record-passes: ${{ toJSON(github.event_name != 'pull_request') }}
-      qare-ref: '2026.12.71'
+      qare-ref: '2026.12.79'
       # Keep the generated hashes out of the planner and verifier prompts.
       # QARE retains the full diff and the QA build still verifies the lock.
       planner-diff-exclude: .qa/nare-requirements.txt
