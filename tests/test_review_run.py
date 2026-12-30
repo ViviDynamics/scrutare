@@ -105,6 +105,28 @@ def test_full_delivery_persists_exact_result_manifest_and_replays(
         result.run_dir = tmp_path
 
 
+def test_oversized_merged_preview_replays_the_same_comment_and_finding_count(tmp_path, monkeypatch):
+    from scrutare.poster.posting import render_preview
+
+    raw = RAW.replace(b"[security]", b"[security, senior-dev]")
+    reasons = {"security": "x" * 36_000, "senior-dev": "y" * 35_000}
+    install(monkeypatch, {
+        name: (finding(name, file="example.py", reason=reason),)
+        for name, reason in reasons.items()
+    })
+    result = asyncio.run(service().review_pr(
+        REF, parse_config(raw), config_bytes=raw, runs_root=tmp_path, no_post=True,
+        runtime=NareRuntime(Path(sys.executable)), capture_client=CaptureClient()))
+    comment, = result.preview.comments
+    assert len(comment.body) <= 65_536 and "verdict.json" in comment.body
+    assert "Findings: 1\n" in result.preview.body
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 0 and replay.posting.status == "absent"
+    group, = replay.verdict.findings
+    assert {s.persona: s.reason for s in group.sources} == reasons
+    assert render_preview(result.run_dir, replay.verdict).to_bytes() == result.preview.to_bytes()
+
+
 @pytest.mark.parametrize("no_post", [True, False])
 def test_blocking_inline_setting_preserves_advice_in_replay_and_resume(
         tmp_path, monkeypatch, no_post):
