@@ -273,6 +273,12 @@ async def review_pr(
                             ref, runs_root, config_bytes=config_bytes,
                             config_data=config.to_dict(), review_config=config,
                             analysis_capture=analysis_capture).absolute()
+        # The requested revision also applies to previews and to a no-op COMMENT.
+        # Check it before either can produce a result for a different head.
+        if expected_head is not None or whole_review_retry:
+            captured = json.loads((run_dir / "metadata.json").read_bytes())["head_sha"]
+            if expected_head is not None and captured != expected_head:
+                raise ReviewSupersededError("PR head moved; job superseded.", run_dir=run_dir)
         noop = _noop(run_dir)
         if noop is not None:
             # Nothing to review: no session, no tokens, and a COMMENT that says so. A
@@ -304,9 +310,6 @@ async def review_pr(
             await asyncio.sleep(0)
             return result
         if whole_review_retry:
-            captured = json.loads((run_dir / "metadata.json").read_bytes())['head_sha']
-            if expected_head is not None and captured != expected_head:
-                raise ReviewSupersededError("PR head moved; job superseded.", run_dir=run_dir)
             frozen = capture_bytes(run_dir)
             attempts = []
             with whole_review_history():

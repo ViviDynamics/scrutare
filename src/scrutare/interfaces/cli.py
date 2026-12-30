@@ -208,8 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runs_root=Path(".scrutare/runs"), runtime=runtime,
             analysis_capture=args.analysis_capture, replies_only=args.replies_only,
             no_post=args.no_post,
-            **({"whole_review_retry": True, "expected_head": args.expected_head}
-               if args.whole_review_retry else {}),
+            whole_review_retry=args.whole_review_retry, expected_head=args.expected_head,
         ))
     except PreflightError as exc:
         print(f"scrutare: {exc}", file=sys.stderr)

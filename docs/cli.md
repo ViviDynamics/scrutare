@@ -95,6 +95,11 @@ scrutare review --no-post --pr https://github.com/owner/repo/pull/12 \
   --config scrutare.yaml --nare-executable /absolute/path/to/nare
 ```
 
+Pass `--expected-head SHA` to review a specific revision. If the captured
+head differs, the command exits with code 3 before starting a reviewer or
+delivering a result. This also applies to previews and changes with no
+reviewable files, with or without `--whole-review-retry`.
+
 On success, `status` is `preview`. The `preview` object contains the proposed
 `commit_id`, `event`, `body` and inline `comments`. For a saved result, inspect
 both coverage and comments with `jq`.
@@ -138,7 +143,7 @@ These commands never post a review or change a verdict.
 | 0 | The result and manifest were saved for a delivered review, a preview or an unchanged replies-only run. |
 | 1 | Configuration, runtime, capture, execution, posting or required persistence failed. |
 | 2 | Command-line usage error. |
-| 3 | Superseded: the pull request head moved under `--whole-review-retry`, or the App stopped the review for a newer push (`SCRUTARE_STOP_FILE`, [push bursts](config.md#push-bursts-opt-in)) before it posted. Stdout is empty and the run is retained like an interrupted one. |
+| 3 | Superseded. The captured revision differed from `--expected-head`, the pull request head moved under `--whole-review-retry`, or the App stopped the review for a newer push (`SCRUTARE_STOP_FILE`, [push bursts](config.md#push-bursts-opt-in)) before it posted. Stdout is empty and the run is retained like an interrupted one. |
 | 4 | The opt-in route preflight failed; nothing was started. Stdout is a `status: not_started` document with the `reason`. See [the configuration reference](config.md#route-preflight-opt-in). |
 | 5 | `github.review_drafts` is `false` and the pull request is a draft; nothing was started, captured or posted. Stdout is a `status: held` document with `reason: draft` and the `head_sha` read. See [holds](config.md#holds-for-drafts-and-required-checks-opt-in). |
 | 130 | Interrupted; owned session processes are cleaned up. |

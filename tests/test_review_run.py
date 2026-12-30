@@ -619,6 +619,22 @@ class LockOnlyClient(CaptureClient):
                 {"filename": "web/yarn.lock", "status": "modified"}]
 
 
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("no_post", [False, True])
+def test_expected_head_rejects_stale_empty_reviews_before_delivery(
+        tmp_path, monkeypatch, retry, no_post):
+    poster = ThreadPoster(current=LockOnlyClient().get_pr(REF))
+    _, calls, _, _ = install(monkeypatch, {})
+    with pytest.raises(service().ReviewSupersededError, match="superseded") as error:
+        asyncio.run(service().review_pr(
+            REF, parse_config(RAW), config_bytes=RAW, runs_root=tmp_path, no_post=no_post,
+            whole_review_retry=retry, expected_head="0" * 40,
+            runtime=NareRuntime(Path(sys.executable)), capture_client=LockOnlyClient(),
+            review_client=poster))
+    assert not (calls or poster.reads or poster.creates or poster.replies)
+    assert not (error.value.run_dir / "result.json").exists()
+
+
 @pytest.mark.parametrize("capture", [LockOnlyClient, CaptureClient])
 def test_preview_never_delivers_even_with_empty_diff_or_escalation(tmp_path, monkeypatch, capture):
     raw = RAW + b"github: {human_reviewers: [alice]}\n"

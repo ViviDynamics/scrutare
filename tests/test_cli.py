@@ -188,6 +188,21 @@ def test_no_post_returns_the_rendered_review_without_a_delivery(tmp_path, monkey
     assert replay.exit_code == 0 and replay.posting.status == "absent"
 
 
+@pytest.mark.parametrize("delivery", [[], ["--no-post"]])
+def test_expected_head_without_retry_rejects_a_new_revision(
+        tmp_path, monkeypatch, capsys, gh, delivery):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    _, calls, _, _ = install(monkeypatch, {})
+    stale = "0" * 40
+    assert stale != SHA
+    assert cli_main(["review", "--pr", "12", "--expected-head", stale, *delivery]) == 3
+    output = capsys.readouterr()
+    assert not output.out and "superseded" in output.err
+    assert not calls
+    assert not list(Path(".scrutare/runs").rglob("posting.json"))
+
+
 def test_no_post_rejects_reply_delivery_before_capture(gh, capsys):
     assert cli_main(["review", "--pr", "12", "--replies-only", "--no-post"]) == 2
     assert not gh and "--no-post" in capsys.readouterr().err
