@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-30T15:15:20.738Z",
+  "runId": "pr-236",
+  "startedAt": "2026-12-30T15:13:51.465Z",
+  "finishedAt": "2026-12-30T15:14:43.645Z",
+  "wallMs": 52180,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-efa89c888fbef582",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason context, the turn's context estimate reached the window of 262144 tokens that NARE_CONTEXT_WINDOW set, which nare-context-window in the pipeline raises), so there is no plan)"
+      }
+    ],
+    "counts": {
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.71",
+  "model": {
+    "plan": {
+      "inputTokens": 0,
+      "outputTokens": 0
+    }
+  },
+  "context": {
+    "pr": 236
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-30T15:11:12Z",
+      "completedAt": "2026-12-30T15:11:42Z",
+      "wallMs": 30000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-30T15:11:56Z",
+      "completedAt": "2026-12-30T15:12:20Z",
+      "wallMs": 24000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-30T15:12:34Z",
+      "completedAt": "2026-12-30T15:14:55Z",
+      "wallMs": 141000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-30T15:15:01Z",
+      "completedAt": "2026-12-30T15:15:23Z",
+      "wallMs": 22000
+    }
+  ]
+}
