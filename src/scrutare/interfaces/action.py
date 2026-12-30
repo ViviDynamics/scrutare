@@ -283,7 +283,8 @@ def validate_success(
     # Independent assessment can also escalate unresolved potentially blocking claims.
     unresolved = verdict == "escalated" and rule == "unresolved_semantic_assessment"
     coverage = verdict == "escalated" and rule == "incomplete_coverage" and incomplete
-    if rule != rules[verdict] and not fallback and not unresolved and not coverage:
+    insufficient = verdict == "escalated" and rule == "insufficient_evidence"
+    if rule != rules[verdict] and not (fallback or unresolved or coverage or insufficient):
         raise ActionError("invalid recorded verdict rule")
     usage = mapping(result.get("usage"), "result usage")
     counters: list[int] = []

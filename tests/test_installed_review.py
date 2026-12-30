@@ -65,6 +65,7 @@ CASES = [
     ("approval", {"replies": [tool(), text({"findings": []})]}, 100, 0, "approve"),
     ("force-push", {"replies": [text(FINDING)]}, 100, 0, "changes_requested"),
     ("blocking", {"replies": [text(FINDING)]}, 100, 0, "changes_requested"),
+    ("preview", {"replies": [text(FINDING)]}, 100, 0, "changes_requested"),
     ("correction", {"replies": [text(BAD_ANCHOR)]}, 100, 0, "changes_requested"),
     ("comment", {"replies": [text(FINDING)]}, 100, 0, "changes_requested"),
     ("partial", {"replies": [tool(document=FINDING)]}, 1, 0, "changes_requested"),
@@ -180,6 +181,8 @@ def test_installed_review_pipeline(
         entrypoint = [python, "-m", "scrutare"] if case == "comment" or shell_caller else [console]
         arguments = [*entrypoint, "review", "--pr", "12", "--nare-executable",
                      tmp_path / "missing-nare" if case == "no-runtime" else runtime.executable]
+        if case == "preview":
+            arguments.append("--no-post")
         if shell_caller:
             arguments = ["/bin/bash", "-e", "-c",
                          '"$@"\nprintf continued > continuation-marker\n', "review-caller",
@@ -384,7 +387,7 @@ def test_installed_review_pipeline(
         assert set(canonical) == {"schema_version", "verdict", "rule", "config", "findings"} | (
             {"grouping"} if panel_grouping else set()) | (
             {"incomplete_coverage"} if case in ("mixed", "missing") else set())
-        assert canonical.get("grouping") == ("concurring_v4" if panel_grouping else None)
+        assert canonical.get("grouping") == ("concurring_v5" if panel_grouping else None)
         if case in ("mixed", "missing"):
             assert canonical["rule"] == "incomplete_coverage"
             assert canonical["incomplete_coverage"] == coverage
@@ -393,7 +396,18 @@ def test_installed_review_pipeline(
         assert isinstance(load(run / "findings.json"), list)
         if case == "partial-empty":
             assert load(run / "findings.json") == canonical["findings"] == []
-        if case == "closed":
+        if case == "preview":
+            assert not posts
+            assert not any((run / name).exists() for name in (
+                ".posting.lock", "posting.json", "review-payload.json"))
+            assert result.stdout == (run / "result.json").read_bytes()
+            saved = json.loads(result.stdout)
+            assert saved["status"] == "preview" and "review" not in saved
+            assert saved["preview"]["commit_id"] == saved["head_sha"] == "a" * 40
+            assert saved["preview"]["event"] == "REQUEST_CHANGES"
+            comment, = saved["preview"]["comments"]
+            assert (comment["path"], comment["line"], comment["side"]) == ("src/app.py", 1, "RIGHT")
+        elif case == "closed":
             assert posts == [] and result.stdout == b"" and b"closed or merged" in result.stderr
         else:
             post, = posts
@@ -454,7 +468,9 @@ def test_installed_review_pipeline(
         assert replayed["saved_verdict"]["sha256"] == digest(run / "verdict.json")
         assert replayed["recomputed_sha256"] == digest(run / "verdict.json")
         assert replayed["scrutare_version"] == VERSION
-        if exit_code == 0:
+        if case == "preview":
+            assert replay.returncode == 0 and replayed["posted_verdict"]["byte_identical"] is None
+        elif exit_code == 0:
             assert replay.returncode == 0 and replayed["posted_verdict"]["byte_identical"] is True
         else:
             assert replayed["posted_verdict"]["byte_identical"] is None

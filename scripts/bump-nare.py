@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,9 @@ REPOSITORY = "ViviDynamics/nare"
 REMOTE = f"https://github.com/{REPOSITORY}.git"
 PIN_FILE = Path("nare.pin")
 PIN_TEST = Path("tests/test_nare_runtime_pin.py")
+QA_IMAGE = "vividynamics/qare-core"
+QA_LOCK = Path(".qa/nare-requirements.txt")
+QA_FILE = Path("qa.Dockerfile")
 # User documents that name the pinned release in prose or commands. Each must mention
 # the current pin, so a document that stops naming it is noticed here, not left stale.
 DOCUMENTS = (
@@ -231,6 +235,81 @@ def replace_literals(text: str, old: Pin, new: Pin) -> tuple[str, int]:
     return text, releases + commits
 
 
+def github(path: str) -> str:
+    return subprocess.check_output(
+        ["gh", "api", path, "-H", "Accept: application/vnd.github.raw+json"], text=True,
+    )
+
+
+def public_qa_digest(tag: str) -> str:
+    """Resolve the manifest as the secret-free execute runner, ignoring Docker logins."""
+    calver_key(tag)
+    curl = ["curl", "-qfsS", "--max-time", "30"]
+    token_url = f"https://ghcr.io/token?scope=repository:{QA_IMAGE}:pull&service=ghcr.io"
+    try:
+        response = json.loads(subprocess.check_output([*curl, token_url], text=True))
+        token = response.get("token")
+        if not isinstance(token, str) or not token or not token.isprintable():
+            raise BumpError("no anonymous registry token for the QA image")
+        digest = subprocess.run([
+            *curl, "--head", "-H", "@-", "-H", "Accept: application/vnd.oci.image.index.v1+json",
+            "--output", "/dev/null", "--write-out", "%header{docker-content-digest}",
+            f"https://ghcr.io/v2/{QA_IMAGE}/manifests/{tag}",
+        ], input=f"Authorization: Bearer {token}\n", text=True, capture_output=True,
+            check=True).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        raise BumpError(f"cannot fetch {QA_IMAGE}:{tag} anonymously") from exc
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise BumpError(f"invalid image digest for {QA_IMAGE}:{tag}")
+    return digest
+
+
+def update_qa_image(text: str, old: Pin, new: Pin) -> str:
+    """The public QARE Core image installs a hash-checked pure Python nare wheel."""
+    pattern = re.compile(
+        rf"^FROM ghcr\.io/{QA_IMAGE}:[0-9.]+@sha256:[0-9a-f]{{64}} AS nare-source\n"
+        rf"ENV NARE_WHEEL=nare-{re.escape(old.release)}-py3-none-any\.whl\n"
+        r"ENV NARE_WHEEL_SHA256=[0-9a-f]{64}$", re.MULTILINE,
+    )
+    if len(pattern.findall(text)) != 1:
+        raise BumpError(f"{QA_FILE} must pin one QA image and wheel for {old.release}")
+    qare = json.loads(github("repos/ViviDynamics/qare/releases/latest"))
+    tag = str(qare.get("tag_name", ""))
+    calver_key(tag)
+    source = github(f"repos/ViviDynamics/qare/contents/images/core/Dockerfile?ref={tag}")
+    wheel = f"nare-{new.release}-py3-none-any.whl"
+    url = f"https://github.com/{REPOSITORY}/releases/download/{new.release}/{wheel}"
+    release = json.loads(github(f"repos/{REPOSITORY}/releases/tags/{new.release}"))
+    hashes = [asset.get("digest") for asset in release.get("assets", [])
+              if asset.get("name") == wheel]
+    if len(hashes) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(hashes[0])):
+        raise BumpError(f"missing or invalid release digest for {wheel}")
+    sha = str(hashes[0]).removeprefix("sha256:")
+    if (f"ARG NARE_WHEEL={url}" not in source.splitlines()
+            or f"ARG NARE_SHA256={sha}" not in source.splitlines()):
+        raise BumpError(f"QARE Core {tag} does not yet supply the verified {wheel}")
+    digest = public_qa_digest(tag)
+    return pattern.sub(
+        f"FROM ghcr.io/{QA_IMAGE}:{tag}@{digest} AS nare-source\n"
+        f"ENV NARE_WHEEL={wheel}\nENV NARE_WHEEL_SHA256={sha}", text,
+    )
+
+
+def qa_requirements(pin: Pin) -> str:
+    """Export only runtime dependencies from the verified commit, with no resolution."""
+    with tempfile.TemporaryDirectory() as directory:
+        for name in ("pyproject.toml", "uv.lock"):
+            data = github(f"repos/{REPOSITORY}/contents/{name}?ref={pin.commit}")
+            (Path(directory) / name).write_text(data)
+        result = subprocess.check_output([
+            "uv", "export", "--offline", "--frozen", "--no-dev", "--no-emit-project",
+            "--no-header", "--no-annotate", "--format", "requirements-txt",
+        ], cwd=directory, text=True)
+    if "--hash=sha256:" not in result or "://" in result:
+        raise BumpError("expected hash-locked index dependencies for the QA build")
+    return result
+
+
 def plan_bump(root: Path, target: str, releases: Sequence[Release], remote: str,
               contracts: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
               ) -> Bump | None:
@@ -259,6 +338,9 @@ def plan_bump(root: Path, target: str, releases: Sequence[Release], remote: str,
     if count != 1:
         raise BumpError(f"{PIN_TEST} must assign PREVIOUS exactly once")
     changes[PIN_TEST] = (test, moved)
+    qa = (root / QA_FILE).read_text()
+    changes[QA_FILE] = (qa, update_qa_image(qa, old, new))
+    changes[QA_LOCK] = ((root / QA_LOCK).read_text(), qa_requirements(new))
     in_range = [release for release in releases
                 if calver_key(old.release) < calver_key(release.tag) <= calver_key(target)]
     diff = diff_contracts(*contracts) if contracts is not None else None

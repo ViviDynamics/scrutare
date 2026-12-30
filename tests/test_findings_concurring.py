@@ -517,6 +517,29 @@ GUARD = evidenced(
     "security", cited("src/app/serialize.py", 116, 119))
 
 
+@pytest.mark.parametrize("left,right", [
+    ("<", ">"), ("==", "!="), (">=", "<="), ("<", "<="), (">", ">="),
+    ("===", "!=="), ("≤", "≥"), ("< instead of >", "> instead of <"),
+])
+@pytest.mark.parametrize("path,line", [("app.py", 10), ("app.py", 12), ("other.py", 210)])
+def test_different_comparisons_never_concur_even_through_citations(left, right, path, line):
+    def claim(op):
+        return f"Bounds check uses {op} for the final index"
+
+    a = evidenced("app.py", 10, claim(left), "a", cited(path, line, line))
+    b = evidenced(path, line, claim(right), "b", cited(path, line, line))
+    assert not findings_concur(a, b)
+    assert len(dedupe_findings([a, b], grouping="concurring_v5")) == 2
+    # The old rule ignored operators, including in saved cross-file verdicts.
+    assert len(dedupe_findings([a, b], grouping="concurring_v4")) == 1
+
+
+def test_matching_comparisons_still_concur_when_spacing_differs():
+    a = finding(1, "Range uses i<=size for the last index", "a")
+    b = finding(2, "Range uses i <= size for last index", "b")
+    assert len(dedupe_findings([a, b], grouping="concurring_v5")) == 1
+
+
 def test_one_claim_anchored_in_two_files_merges_when_a_citation_covers_the_other_anchor():
     assert findings_concur(HELPER, GUARD)
     group, = dedupe_findings([HELPER, GUARD], grouping="concurring_v4")
@@ -689,16 +712,16 @@ def test_a_cross_file_source_shows_its_file_in_the_comment():
     assert f"Source problem:\n\n> {GUARD.problem}" in body
 
 
-def test_replay_reproduces_a_cross_file_v4_verdict(tmp_path):
+@pytest.mark.parametrize("grouping", ["concurring_v4", "concurring_v5"])
+def test_replay_reproduces_a_cross_file_verdict(tmp_path, grouping):
     from scrutare.config import parse_config
     from scrutare.replay import replay_run
 
     config = parse_config("models: {default: {model: m}}\ncontext: {enabled: true}\n"
                           "findings: {evidence: v2}\n")
-    groups = dedupe_findings([HELPER, GUARD], grouping="concurring_v4")
-    original = derive_verdict(groups, config.verdict, evidence_version=2,
-                              grouping="concurring_v4")
-    assert json.loads(original.to_bytes())["grouping"] == "concurring_v4"
+    groups = dedupe_findings([HELPER, GUARD], grouping=grouping)
+    original = derive_verdict(groups, config.verdict, evidence_version=2, grouping=grouping)
+    assert json.loads(original.to_bytes())["grouping"] == grouping
     (tmp_path / "findings.json").write_text(json.dumps([g.to_dict() for g in groups]))
     (tmp_path / "config.json").write_text(json.dumps(config.to_dict()))
     (tmp_path / "verdict.json").write_bytes(original.to_bytes())

@@ -17,6 +17,137 @@ what a hosted review finds. Treat its verdicts as advisory (`github.post_mode:
 comment`) until a model qualifies. Progress is tracked in
 [#137](https://github.com/ViviDynamics/scrutare/issues/137).
 
+## Try one repository
+
+Start with the [pilot configuration](../examples/self-hosted-pilot.yaml)
+and the [local preview command](cli.md#preview-a-review) from this checkout.
+Copy the YAML to a private location. Replace the endpoint and model, then
+check that the route supports the profile's JSON schema output and the
+configured reasoning effort. Remove `effort` if the endpoint lacks that option.
+
+The pilot uses two perspectives, repository context and v2 citations. Each
+review permits one model request in flight on the route. Run one PR at a time
+because separate reviews have independent limits. The token allowances apply
+after turns and can overshoot. The long session timeout is for the CLI.
+Check the [App deadline](app.md) before adapting this example to a service.
+
+Try a small change with a known regression and one you believe is clean.
+For each preview, check whether the finding explains the actual failure,
+whether any proposed thread would waste a maintainer's time, and which
+reviewers finished. Record usage and elapsed time privately. A nearby line
+match alone is weak evidence of a useful finding.
+
+This configuration is an experiment. If the previews help, keep
+`github.post_mode: comment` for a team trial. Omitting `--no-post` runs a
+fresh review and publishes it. Leave merge decisions with people until you
+have measured missed defects and false alarms on your own projects.
+
+### Try one reviewer on larger changes
+
+The [focused configuration](../examples/self-hosted-focused.yaml) runs the
+senior developer alone. It targets 500 changed lines per task, shares 300,000
+tokens and a 20-minute session window across the PR, and reserves the final
+answer turn once the session reaches 70% of its token allowance. Each reply
+is limited to 8,192 tokens. Check the [batching rules](config.md#focused-file-batches)
+before relying on these limits.
+
+It enables [compact context](config.md#compact-source-index). Each task starts
+with its patch and a short index of captured sources. The reviewer can request
+line ranges to verify a claim or check related code. Look at both input tokens
+and how many tasks finished when judging whether this helped.
+
+The focused configuration requires reads of cited sources and a short citation
+at the reported line for blocking model claims. Look for `insufficient_evidence`
+and `incomplete_coverage` in the preview. Either needs a person to follow up.
+Compare the two configurations on the same changes before choosing one.
+
+### Try a specific failure path
+
+The [targeted configuration](../examples/self-hosted-targeted.yaml) keeps
+the focused example's reviewer, deadlines and token budgets. It adds
+[two code checks](config.md#targeted-review), searches for
+[tests and API contracts](repository-context.md#tests-and-api-contracts)
+and raises the per-file limit to 256 KiB within the same 1 MiB total.
+Inspect the captured paths before using it with a remote endpoint.
+
+To test caller behavior in a private preview, uncomment
+`compare_behavior: true` in a copy of the example. This experiment asks
+the reviewer to try the same input before and after the change and follow
+the result back to the caller. Check the first observable difference and
+confirm the earlier behavior was supported. Opening both files does not
+establish that the reviewer compared the relevant code. Keep a human
+reviewer responsible for approval.
+
+For an independent check, start with [project rules](regression.md)
+and required examples from a trusted checkout. Run the baseline offline,
+then ask the model for additional inputs with `regression propose --contract`.
+Each comparison reports which examples came from the project, the model,
+or both. For a string with optional flags, enable
+[`patch_literals`](regression.md#try-values-from-changed-lines) in the
+contract to check quoted values from the patch offline. Also enable
+[`vary_model_flags`](regression.md#vary-one-flag-per-model-input) for
+mixed inputs to change one flag per suggestion locally. The model
+receives no shell access or test results.
+
+For projects with a trusted contract, keep the review advisory and use
+[`regression compare --review`](regression.md#read-the-comparison) as a
+separate CI check. Preserve its exit status. A detected regression fails
+the check even if the reviewer approved the patch. An incomplete comparison
+also needs attention before merging.
+
+The example sets `inspection.short_paths` so the reviewer can open the
+[index and patch](config.md#compact-source-index) together and read files
+by short names. It enables `findings.match_trace_lines` to locate a
+misplaced quote that appears once in its cited file. It also enables
+[`verdict.require_statement_quotes`](config.md#failure-paths) to reject
+bare headers as evidence and let a unique nearby quoted line identify
+where a comment belongs. With `findings.match_deleted_lines`, a unique
+quote of a removed statement can also correct the side of a comment
+at that exact line.
+
+`findings.trace_correction` allows one tool-free turn to fix the
+references within the session budget. If the reviewer
+joined two adjacent lines and every repair has verified choices, the
+reviewer selects a line number for each step or declines the repair.
+Scrutare copies each line from the capture and rechecks the entire path.
+With `findings.match_corrected_lines`, Scrutare can also recover a wrong
+line number and comment location together. This requires unique quotes,
+recorded reads of the full lines and a single eligible changed line for
+any comment move. The original claim and effects stay intact.
+If a repair leaves a comment on a cited blank line, `findings.match_blank_lines` can move
+it to a single adjacent, uniquely quoted operation on the same side. Look for
+`trace_correction` in the attempt's `result.json`. A `retained` outcome
+means the original evidence still needs review.
+
+The targeted profile also enables `findings.match_off_patch_lines`.
+A unique nearby operation quoted through the original citation can move
+a comment onto the patch if the full failure path checks out. Otherwise
+the panel tries its usual correction. With `verdict.escalate_dropped_blockers`
+enabled, a dropped potential blocker prevents approval. Check
+`verification.dropped` in the local `panel.json` for the original claim.
+
+The [soft deadline](config.md#soft-deadline) reserves the ninth response
+for an answer with tools disabled. A read request on response eight
+triggers the handoff. With `enforce_wrapup_seconds` enabled, the
+ten-minute timer can also interrupt an in-flight response after the
+first read. A direct answer without reads can finish normally.
+For a shorter review, set `session_wrapup_turns: 6`.
+This moves the read threshold to response five and can leave more work
+for a human reviewer. The hard limit stays at twenty minutes. A timed
+answer can preserve findings, but it leaves the review incomplete and
+requires human follow-up. Remove `enforce_wrapup_seconds`, `session_wrapup_seconds`,
+`session_wrapup_turns` and `reserve_final_turn` to keep the hard limit alone.
+
+The targeted example also enables one [cut-off correction](config.md#cut-off-recovery-opt-in)
+per invocation. This can consume another response within the existing
+time and token budgets. Remove `max_cutoffs` to stop at the first cut.
+
+Try a small workflow or rendering change. Follow the example input and
+[reported steps](config.md#failure-paths) through the cited lines. Check that
+the input is supported and the consequence actually follows. Compare with
+a fixed version of the same change. Count each real defect once and keep
+deterministic warnings separate from model findings.
+
 ## Configuration
 
 ```yaml

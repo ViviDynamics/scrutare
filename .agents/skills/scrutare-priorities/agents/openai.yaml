@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scrutare Review Priorities"
+  short_description: "Turn team priorities into focused Scrutare reviewers"
+  default_prompt: "Use $scrutare-priorities to ask what matters in each area of this project, then draft and preview a review configuration without changing it."

@@ -40,10 +40,18 @@ resolver records that lookup and returns an empty answer. APT downloads
 from `deb.debian.org`, and uv uses `pypi.org` and `files.pythonhosted.org`.
 Those are the four names in the build's network record.
 
-QARE imports the base images before boot. The QA image copies only the
-installed nare environment from a published linux/amd64 Scrutare image
-pinned by digest. It builds Scrutare from this checkout. When updating
-`nare.pin`, choose an image that carries that release. A mismatch stops the build.
+QARE imports public images before boot without registry credentials. The QA
+build takes the pure Python nare package from a digest-pinned QARE Core image.
+It checks the installed wheel's recorded SHA-256 against the release asset,
+then repacks the package without the original installer's local files.
+The QA build installs it in a fresh Python 3.14 environment with the hashed
+dependencies in `.qa/nare-requirements.txt` and checks the version against
+`nare.pin`. Scrutare itself builds from this checkout.
+
+The [bump script](../scripts/bump-nare.py) updates the build image and exports
+the dependencies from nare's locked commit. The QARE workflow version selects
+the runner separately. Updating the QA build image leaves the workflow and
+nightly suites unchanged.
 
 ## Standing checks on main
 
@@ -72,10 +80,16 @@ this repository's `qa-assets` branch. Other PRs run with the main lane
 disabled, including PRs from a fork with a branch of the same name.
 
 On PRs, QARE plans up to three criteria together and verifies each
-separately. Each turn can use up to 32,768 tokens for reasoning and the
-answer within a 262,144-token context window. A long turn can cost more.
-If the planner cannot return a valid plan, all three criteria can remain
-unverified. The nightly ledger still selects its suite directly.
+separately. Nare reserves 32,768 of the 262,144 context tokens for reasoning
+and the answer. A PR with at least 10,000 additions or 10,000 deletions
+reserves 24,576 instead, leaving more room for the verifier's JSON diff.
+Line counts approximate prompt size. A very large diff can still leave
+criteria unverified.
+
+The planner and verifier omit the generated `.qa/nare-requirements.txt`
+alongside QARE's default lockfile exclusions. The full diff stays in the QA
+inputs and the build still checks the hashes. The nightly ledger selects
+its suite directly.
 
 Use a distinct check for each behavior in the QA stack.
 

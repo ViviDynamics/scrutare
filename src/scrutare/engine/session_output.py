@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
-from scrutare.config import CATEGORIES
+from scrutare.config import CATEGORIES, VerdictSettings
 from scrutare.engine.assessment_inputs import AssessmentInput
 from scrutare.engine.debate_inputs import DebateInput
 from scrutare.engine.persona_inputs import PersonaReanchorInput
@@ -25,6 +25,13 @@ from scrutare.findings.citation_correction import (
 from scrutare.findings.evidence import CitationValidationError
 from scrutare.findings.models import Finding, FindingError, parse_finding
 from scrutare.findings.protocol_correction import ProtocolContext, ProtocolDefect
+from scrutare.findings.read_evidence import ReadSpan, verified_reads
+from scrutare.findings.trace_correction import (
+    TraceDefect,
+    match_trace_lines,
+    trace_defects,
+    trace_repair_request,
+)
 from scrutare.findings.verification import ReanchorCorrection
 
 
@@ -77,12 +84,27 @@ class DecodedReanchorSession:
 
 
 @dataclass(frozen=True)
+class _Usage:
+    """Nare's observed counters, total charge and optional subtotal."""
+
+    tokens: TokenUsage
+    cost: float | None
+    incomplete: bool = False
+    known_cost: float | None = None
+
+    def agrees_with(self, other: _Usage) -> bool:
+        return (self.tokens == other.tokens and self.incomplete == other.incomplete
+                and _same_cost(self.cost, other.cost)
+                and _same_cost(self.known_cost, other.known_cost))
+
+
+@dataclass(frozen=True)
 class _DecodedEvidence:
     session_id: str | None
     status: str | None
     stop_reason: str | None
     exit_code: int
-    usage: TokenUsage
+    receipt: _Usage
     output_available: bool
     budget_limit: int
     partial: bool
@@ -92,7 +114,6 @@ class _DecodedEvidence:
     output: object
     saved_output: object
     cut_off: bool = False
-    cost: float | None = None
     retries: int | None = None
     # Whether nare says the backend reported every dollar of `cost` (none calculated).
     reported: bool = False
@@ -101,10 +122,15 @@ class _DecodedEvidence:
     # unrounded, so a resumed turn reconciles against the same sums nare keeps.
     queue_seconds: float = 0.0
     slot_seconds: float = 0.0
+    reads: tuple[ReadSpan, ...] = ()
+
+    @property
+    def usage(self) -> TokenUsage:
+        return self.receipt.tokens
 
     @property
     def session_cost(self) -> SessionCost:
-        return _cost(self.cost, self.reported)
+        return _cost(self.receipt.cost, self.reported)
 
 
 class CitationCorrectionOffered(Exception):
@@ -121,6 +147,26 @@ class CitationCorrectionOffered(Exception):
         self.reason = reason
         self.citation_reason = citation_reason
         self.evidence = evidence
+
+
+class TraceCorrectionOffered(Exception):
+    """A checked discovery answer with weak references, retained if the repair fails."""
+
+    reason = "insufficient_evidence"
+    citation_reason = None
+
+    def __init__(self, defects: tuple[TraceDefect, ...], evidence: _DecodedEvidence,
+                 original: tuple[Finding, ...], *, root: Path, require_statement_quotes: bool,
+                 match_blank_lines: bool = False, match_off_patch_lines: bool = False,
+                 match_corrected_lines: bool = False) -> None:
+        super().__init__("trace correction offered")
+        self.defects, self.evidence, self.original = defects, evidence, original
+        self.require_statement_quotes = require_statement_quotes
+        self.match_blank_lines = match_blank_lines
+        self.match_off_patch_lines = match_off_patch_lines
+        self.reads = evidence.reads if match_corrected_lines else ()
+        self.request = trace_repair_request(
+            defects, original, root, strict=require_statement_quotes)
 
 
 class ProtocolCorrectionOffered(Exception):
@@ -159,7 +205,7 @@ def cut_off_at_max_tokens(events: list[Any], status: object, stop: object) -> bo
             and isinstance(detail.get("budget"), dict) and isinstance(detail.get("usage"), dict))
 
 
-def findings_schema(*, evidence_version: int = 1) -> dict[str, object]:
+def findings_schema(*, evidence_version: int = 1, failure_path: bool = False) -> dict[str, object]:
     """Return a fresh schema using only nare-supported JSON Schema keywords."""
     schema: dict[str, Any] = {
         "type": "object",
@@ -188,7 +234,7 @@ def findings_schema(*, evidence_version: int = 1) -> dict[str, object]:
     if evidence_version == 2:
         from scrutare.findings.evidence import evidence_schema
         item = schema["properties"]["findings"]["items"]
-        item["properties"]["evidence"] = evidence_schema()
+        item["properties"]["evidence"] = evidence_schema(failure_path=failure_path)
         item["required"].append("evidence")
     elif evidence_version != 1:
         raise ValueError("Unsupported evidence version")
@@ -255,14 +301,21 @@ def _integer(value: object, *, positive: bool = False) -> int:
     return value
 
 
-def _usage(value: object) -> tuple[TokenUsage, float | None]:
+def _usage(value: object) -> _Usage:
     document = _object(value)
     counters = [_integer(document[field])
                 for field in ("input", "output", "cache_read", "cache_write")]
     if "total" in document and _integer(document["total"]) != sum(counters):
         _fail()
     cost = document["cost"]
-    return TokenUsage(*counters), None if cost is None else _number(cost)
+    incomplete = document.get("incomplete", False)
+    if type(incomplete) is not bool:
+        _fail()
+    subtotal = _number(document["known_cost"]) if "known_cost" in document else None
+    if subtotal is not None and (cost is not None or subtotal == 0):
+        _fail()
+    return _Usage(TokenUsage(*counters), None if cost is None else _number(cost),
+                  incomplete, subtotal)
 
 
 def _reported(value: object) -> bool:
@@ -398,8 +451,8 @@ def decode_live_event(line: bytes) -> LiveEvent:
             return LiveEvent()
         if kind != "cost":
             return LiveEvent(None, _retry(document), None, *_capacity_record(document))
-        usage, cost = _usage(document["detail"])
-        return LiveEvent(usage, False, _cost(cost, _reported(document["detail"])))
+        usage = _usage(document["detail"])
+        return LiveEvent(usage.tokens, False, _cost(usage.cost, _reported(document["detail"])))
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         raise SessionProtocolError("Invalid nare event; inspect private capture.") from None
 
@@ -407,6 +460,23 @@ def decode_live_event(line: bytes) -> LiveEvent:
 def decode_cost_event(line: bytes) -> TokenUsage | None:
     """Decode a single event's disjoint turn counters, ignoring additive event types."""
     return decode_live_event(line).usage
+
+
+def interrupted_trace(first: _DecodedEvidence, original: tuple[Finding, ...],
+                      stream: bytes) -> DecodedSession:
+    """Keep only the checked answer. Interrupted repairs contribute receipts, never edits."""
+    counters = first.usage.to_dict()
+    for line in stream.split(b"\n"):
+        if line.strip():
+            usage = decode_cost_event(line)
+            if usage is not None:
+                for name, count in usage.to_dict().items():
+                    counters[name] += count
+    del counters["total"]
+    return DecodedSession(
+        first.session_id, first.status, first.stop_reason, first.exit_code,
+        TokenUsage(**counters), original, True, first.budget_limit, True,
+        first.nare_version, first.contract, first.turns)
 
 
 # nare reports seconds rounded to milliseconds, so sums of its own records may differ from
@@ -621,6 +691,29 @@ def _same_cost(left: float | None, right: float | None) -> bool:
     return math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-12)
 
 
+def _reconcile_usage(total: _Usage, turns: list[_Usage], baseline: _DecodedEvidence | None,
+                     *, may_have_interrupted: bool) -> None:
+    """Check all reported tokens and charges, including a resumed session's prior usage."""
+    parts = turns if baseline is None else [baseline.receipt, *turns]
+    summed = TokenUsage(*(sum(getattr(part.tokens, field) for part in parts)
+                          for field in ("input", "output", "cache_read", "cache_write")))
+    # An interrupted request adds no cost event. Even a later successful retry
+    # leaves the total unknown. Missing token counts alone can still have a receipt.
+    interrupted = may_have_interrupted and total.incomplete and total.cost is None
+    if total.tokens != summed or total.incomplete != (
+            interrupted or any(part.incomplete for part in parts)):
+        _fail()
+    known = sum(part.cost if part.cost is not None else part.known_cost or 0.0
+                for part in parts)
+    unknown = interrupted or any(part.cost is None for part in parts)
+    if not _same_cost(total.cost, None if unknown else known):
+        _fail()
+    # Older releases omit subtotals even when only some turns have prices.
+    if unknown and (total.incomplete or total.known_cost is not None):
+        if not _same_cost(total.known_cost, known or None):
+            _fail()
+
+
 def _findings(
     value: object, persona: str, *, evidence_version: int = 1,
     expected_root: Path | None = None, candidate_namespace: str = "",
@@ -646,6 +739,7 @@ def _findings(
 def _decode_evidence(
     stdout: bytes, session_document: bytes | None, *, exit_code: int,
     expected_limit: int, expected_root: Path, baseline: _DecodedEvidence | None = None,
+    tool_free: bool = False,
 ) -> _DecodedEvidence:
     """Reconcile fresh execution and saved evidence independently of the typed payload.
 
@@ -658,7 +752,7 @@ def _decode_evidence(
                 or not isinstance(expected_root, Path) or not expected_root.is_absolute()):
             _fail()
         if exit_code == 2 and stdout == b"" and session_document is None:
-            return _DecodedEvidence(None, None, None, 2, TokenUsage(), False,
+            return _DecodedEvidence(None, None, None, 2, _Usage(TokenUsage(), None), False,
                                     expected_limit, False, None, None, None, None, None)
         if exit_code == 2 or session_document is None:
             _fail()
@@ -667,7 +761,7 @@ def _decode_evidence(
                    if line.strip()]
         if not records or records[-1].get("type") != "result":
             _fail()
-        turns: list[tuple[TokenUsage, float | None]] = []
+        turns: list[_Usage] = []
         for record in records[:-1]:
             kind = _envelope(record)
             if kind == "result":
@@ -693,32 +787,19 @@ def _decode_evidence(
         error = result["error"]
         if error is not None and not isinstance(error, str):
             _fail()
-        total_usage, cost = _usage(result["usage"])
-        summed = TokenUsage(*(sum(getattr(turn[0], field) for turn in turns)
-                              for field in ("input", "output", "cache_read", "cache_write")))
-        summed_cost = None if any(turn[1] is None for turn in turns) else sum(
-            turn[1] for turn in turns if turn[1] is not None
-        )
-        # With no reported turns nare starts with known zero dollar usage.
-        if baseline is not None:
-            summed = TokenUsage(*(getattr(summed, field) + getattr(baseline.usage, field)
-                                  for field in ("input", "output", "cache_read",
-                                                "cache_write")))
-            summed_cost = (None if summed_cost is None or baseline.cost is None
-                           else summed_cost + baseline.cost)
-        if total_usage != summed or not _same_cost(cost, summed_cost):
-            _fail()
-        _budget(result["budget"], expected_limit, total_usage, cost)
+        total = _usage(result["usage"])
+        resent = sum(_retry(record) for record in records[:-1])
+        _reconcile_usage(total, turns, baseline,
+                         may_have_interrupted=status == "error" or resent > 0)
+        _budget(result["budget"], expected_limit, total.tokens, total.cost)
         for record in records[:-1]:
             if record["type"] == "error":
                 detail = record["detail"]
                 if "budget" in detail or "usage" in detail:
-                    event_usage, event_cost = _usage(detail["usage"])
-                    if event_usage != total_usage or not _same_cost(event_cost, cost):
+                    if not total.agrees_with(_usage(detail["usage"])):
                         _fail()
-                    _budget(detail["budget"], expected_limit, event_usage, event_cost)
+                    _budget(detail["budget"], expected_limit, total.tokens, total.cost)
         # Each resend leaves one retry event, and nare counts them over the session's life.
-        resent = sum(_retry(record) for record in records[:-1])
         retries = result.get("retries")
         if retries is None:
             if resent:
@@ -759,14 +840,15 @@ def _decode_evidence(
                 or _integer(saved["contract"], positive=True) != contract
                 or _text(saved["nare"]) != version or saved["output"] != output):
             _fail()
-        saved_usage, saved_cost = _usage(saved["usage"])
-        if saved_usage != total_usage or not _same_cost(saved_cost, cost):
+        if not total.agrees_with(_usage(saved["usage"])):
             _fail()
         _budget(saved["budget"], expected_limit)
         policy = _object(saved["policy"])
-        # A correction turn continues the same session with no tools at all.
-        if (policy["tools"] != ([] if baseline is not None else ["read"])
+        # Corrections and standalone regression proposals have no tools.
+        if (policy["tools"] != ([] if baseline is not None or tool_free else ["read"])
                 or policy["root"] != str(expected_root)):
+            _fail()
+        if tool_free and (count != len(turns) or any(r["type"] == "tool_use" for r in records)):
             _fail()
         if "turns" in saved and _integer(saved["turns"]) != count:
             _fail()
@@ -782,18 +864,18 @@ def _decode_evidence(
                 or count - baseline.turns != len(turns)):
             _fail()
         if (baseline is not None and len(turns) == 2
-                and baseline.usage.total + turns[0][0].total >= expected_limit):
+                and baseline.usage.total + turns[0].tokens.total >= expected_limit):
             # Nare checks cumulative usage before admitting its summary; only
             # the final admitted request may cross the ceiling.
             _fail()
-        return _DecodedEvidence(identity, status, stop, exit_code, total_usage,
+        return _DecodedEvidence(identity, status, stop, exit_code, total,
                                 output is not None, expected_limit,
                                 (status == "error" and stop == "budget")
-                                or total_usage.total > expected_limit,
+                                or total.tokens.total > expected_limit,
                                 version, contract, count, output, saved["output"],
-                                cut_off_at_max_tokens(records[:-1], status, stop), cost,
+                                cut_off_at_max_tokens(records[:-1], status, stop),
                                 retries, _reported(result["usage"]), capacity,
-                                queue_seconds, slot_seconds)
+                                queue_seconds, slot_seconds, verified_reads(records, saved))
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         raise SessionProtocolError(
             "Session evidence is invalid or inconsistent; inspect private capture."
@@ -806,7 +888,12 @@ def decode_session(
     descriptor: DebateInput | AssessmentInput | None = None,
     evidence_version: int = 1, candidate_namespace: str = "",
     discard_cut_off: bool = False, offer_citation_correction: bool = False,
-    protocol_context: ProtocolContext | None = None,
+    protocol_context: ProtocolContext | None = None, trace_policy: VerdictSettings | None = None,
+    match_lines: bool = False, match_deleted_lines: bool = False,
+    match_blank_lines: bool = False, match_off_patch_lines: bool = False,
+    match_corrected_lines: bool = False,
+    match_deleted_blocks: bool = False,
+    baseline: _DecodedEvidence | None = None, recorded_root: Path | None = None,
 ) -> DecodedSession:
     """Reconcile fresh findings evidence, attributing candidates only to the caller.
 
@@ -823,7 +910,8 @@ def decode_session(
                 or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", persona)):
             _fail()
         evidence = _decode_evidence(stdout, session_document, exit_code=exit_code,
-                                    expected_limit=expected_limit, expected_root=expected_root)
+                                    expected_limit=expected_limit, baseline=baseline,
+                                    expected_root=recorded_root or expected_root)
         parser = (descriptor.parse_output if descriptor is not None
                   else lambda value: _findings(value, persona, evidence_version=evidence_version,
                                              expected_root=expected_root,
@@ -864,6 +952,22 @@ def decode_session(
         # Validate saved semantics independently: bool/int equality can conceal corruption.
         if evidence.saved_output is not None and not discarded:
             parser(evidence.saved_output)
+        if (trace_policy is not None and descriptor is None and evidence_version == 2
+                and evidence.status == "done" and evidence.stop_reason == "end_turn"
+                and not discarded and evidence.usage.total < expected_limit):
+            if match_lines:
+                findings = match_trace_lines(findings, trace_policy, expected_root,
+                                             match_deleted_lines=match_deleted_lines,
+                                             match_deleted_blocks=match_deleted_blocks,
+                                             match_off_patch_lines=match_off_patch_lines)
+            weak = trace_defects(findings, trace_policy)
+            if weak:
+                raise TraceCorrectionOffered(
+                    weak, evidence, findings, root=expected_root,
+                    require_statement_quotes=trace_policy.require_statement_quotes,
+                    match_blank_lines=match_blank_lines,
+                    match_off_patch_lines=match_off_patch_lines,
+                    match_corrected_lines=match_corrected_lines)
         return DecodedSession(
             evidence.session_id, evidence.status, evidence.stop_reason, evidence.exit_code,
             evidence.usage, findings, evidence.output_available and not discarded,
@@ -881,7 +985,7 @@ def decode_session(
 
 def decode_citation_correction(
     stdout: bytes, session_document: bytes | None, *,
-    offered: CitationCorrectionOffered | ProtocolCorrectionOffered,
+    offered: CitationCorrectionOffered | ProtocolCorrectionOffered | TraceCorrectionOffered,
     persona: str, exit_code: int, expected_limit: int, expected_root: Path,
     candidate_namespace: str = "", discard_cut_off: bool = False,
 ) -> DecodedSession:
@@ -914,7 +1018,20 @@ def decode_citation_correction(
             and evidence.status in ("done", "blocked") and evidence.stop_reason == "budget"
             and not evidence.partial):
         raise SessionProtocolError("protocol correction: invalid native terminal state")
-    if answered:
+    if isinstance(offered, TraceCorrectionOffered):
+        # Never replace a usable, nonblocking claim with an empty answer. A rejected
+        # repair still incurs the resumed turn's full usage and goes to human review.
+        findings = offered.original
+        if answered:
+            try:
+                findings = offered.request.resolve(
+                    offered.original, offered.defects, evidence.output, evidence.saved_output,
+                    expected_root, strict=offered.require_statement_quotes,
+                    match_blank_lines=offered.match_blank_lines,
+                    match_off_patch_lines=offered.match_off_patch_lines, reads=offered.reads)
+            except FindingError:
+                pass
+    elif answered:
         try:
             if isinstance(offered, ProtocolCorrectionOffered):
                 assert isinstance(offered, ProtocolCorrectionOffered)

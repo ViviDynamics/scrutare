@@ -38,14 +38,14 @@ scrutare --version
 ```
 
 Install gh separately and use already authorized GitHub access. Install nare
-2026.12.1 in a separate Python 3.14 environment with its own locked dependencies:
+2026.12.23 in a separate Python 3.14 environment with its own locked dependencies:
 
 ```sh
-git clone --depth 1 --branch 2026.12.1 https://github.com/ViviDynamics/nare.git nare-2026.12.1
-test "$(git -C nare-2026.12.1 rev-parse HEAD)" = 2193c0e24eec283dc8a353c500501cc066995e57
-uv sync --project nare-2026.12.1 --python 3.14 --locked --no-dev
+git clone --depth 1 --branch 2026.12.23 https://github.com/ViviDynamics/nare.git nare-2026.12.23
+test "$(git -C nare-2026.12.23 rev-parse HEAD)" = 87dc640fbbd2fea55c6b814916b263a7689ccac4
+uv sync --project nare-2026.12.23 --python 3.14 --locked --no-dev
 scrutare review --pr https://github.com/owner/repo/pull/12 \
-  --nare-executable "$PWD/nare-2026.12.1/.venv/bin/nare"
+  --nare-executable "$PWD/nare-2026.12.23/.venv/bin/nare"
 ```
 
 Prepare `scrutare.yaml` and authorized provider credentials before review. The
@@ -98,9 +98,12 @@ perform a live PR review.
 installation uses: its release tag and commit as `NARE_RELEASE` and `NARE_COMMIT`.
 The Dockerfile copies it into the builder stage, the CI and release workflows and
 `scripts/smoke-container.sh` source it, and the installed tests read the expected
-version from it. Every install clones the tag and refuses a checkout whose commit
-differs. The documents above keep literal versions so they can be copied; the bump
-script rewrites them.
+version from it. Source installations check the tag's commit. The restricted
+QA build checks the wheel digest recorded in the pinned public QARE Core image
+before repacking the Python package. It installs dependencies from
+`.qa/nare-requirements.txt` with hash checks and verifies the installed nare
+version against `nare.pin`. The bump script keeps the literal versions in the
+examples above in sync.
 
 `scripts/bump-nare.py` moves the pin:
 
@@ -114,8 +117,19 @@ python3 scripts/bump-nare.py bump 2026.11.200 \
 It reads nare's published releases through `gh api` (drafts and prereleases are
 skipped), verifies the target tag's commit with `git ls-remote`, rewrites
 `nare.pin`, the literal versions in the user documents and the previous pin in
-`tests/test_nare_runtime_pin.py`, and prints the release notes in the range. Given
-both releases' `nare contract` output it also lists the contract version, added,
+`tests/test_nare_runtime_pin.py`, and prints the release notes in the range.
+For a newer pin, both the dry run and the update check that the latest
+published QARE Core release installs that exact nare wheel and SHA-256.
+The script uses curl to resolve the image digest anonymously, as the QA
+runner does. If the image is inaccessible or QARE Core does not yet carry
+the release, the bump stops before writing files. Retry when a matching
+public image is available.
+
+The script updates `qa.Dockerfile` and uses `uv export --offline --frozen`
+with the verified commit's project and lock files to regenerate
+`.qa/nare-requirements.txt`. The QA build can then install the locked runtime
+without reaching GitHub from the VM. Given both releases' `nare contract`
+output the script also lists the contract version, added,
 removed and changed flags and entries, and every changed default. A pin that is
 already current is a no-op; an older target, an unpublished release, a missing
 tag or a tag that no longer names the pinned commit is refused before anything is

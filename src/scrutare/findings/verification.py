@@ -2,9 +2,12 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 
+from scrutare.config import VerdictSettings
 from scrutare.findings.models import Anchor, Finding, FindingError
+from scrutare.findings.trace_correction import match_trace_lines
 
 DropReason = Literal["missing_correction", "invalid_correction"]
 
@@ -98,6 +101,13 @@ class VerificationResult:
         ):
             raise FindingError("dropped: expected a tuple of DroppedFinding values")
 
+    def dropped_blockers(self, policy: VerdictSettings) -> int:
+        """Count unresolved requests once, using the review's configured categories."""
+        if not policy.escalate_dropped_blockers:
+            return 0
+        return len({drop.original for drop in self.dropped
+                    if drop.original.category in policy.blocking_categories})
+
 
 def check_anchors(findings: Iterable[Finding], anchors: frozenset[Anchor]) -> AnchorCheck:
     """Capture findings once and request one correction per equal invalid original."""
@@ -109,11 +119,13 @@ def check_anchors(findings: Iterable[Finding], anchors: frozenset[Anchor]) -> An
 
 
 def finish_reanchor(
-    check: AnchorCheck, corrections: Iterable[ReanchorCorrection] = ()
+    check: AnchorCheck, corrections: Iterable[ReanchorCorrection] = (), *,
+    trace_policy: VerdictSettings | None = None, root: Path | None = None,
 ) -> VerificationResult:
     """Finalize the supplied round against the captured index, without further requests.
 
-    Corrections cannot change evidence or name an accepted/unrequested finding.
+    The model supplies only a new anchor. With a strict trace policy, recheck
+    original quotes locally at that anchor before deduplication.
     Equal duplicate originals share one correction; all input occurrences survive
     or drop in their original order for the later dedupe stage.
     """
@@ -131,6 +143,7 @@ def finish_reanchor(
         supplied[correction.original] = correction.anchor
 
     accepted: list[Finding] = []
+    moved: list[int] = []
     dropped: list[DroppedFinding] = []
     for finding in check.findings:
         if finding.anchor in check.anchors:
@@ -142,5 +155,15 @@ def finish_reanchor(
         elif anchor not in check.anchors:
             dropped.append(DroppedFinding(finding, "invalid_correction"))
         else:
+            moved.append(len(accepted))
             accepted.append(replace(finding, anchor=anchor))
+    if trace_policy is not None:
+        if root is None or not trace_policy.require_statement_quotes:
+            raise FindingError("rechecking citations requires captured sources and strict quotes")
+        checked = match_trace_lines(tuple(accepted[i] for i in moved), trace_policy, root)
+        for i, finding in zip(moved, checked, strict=True):
+            # The ordinary matcher can suggest a different nearby line. The
+            # panel has already used its one opportunity to move this comment.
+            if finding.anchor == accepted[i].anchor:
+                accepted[i] = finding
     return VerificationResult(tuple(accepted), tuple(dropped))

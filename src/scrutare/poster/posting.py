@@ -4,13 +4,19 @@ import hashlib
 import math
 import re
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import sleep, time
 from typing import Any
 from uuid import uuid4
 
-from scrutare.config import ConfigError, ReviewConfig, parse_config
+from scrutare.config import (
+    ConfigError,
+    InlineComments,
+    ReviewConfig,
+    parse_config,
+    parse_saved_config,
+)
 from scrutare.engine.github import GitHubError, PullRequestRef, assert_pr_open, resolve_pr
 from scrutare.engine.paths import ExcludedFile
 from scrutare.engine.review_inputs import ReviewInputError, saved_exclusions
@@ -31,7 +37,12 @@ from scrutare.poster.errors import (
     PostingUncertain,
 )
 from scrutare.poster.journal import atomic_write, canonical, read_json, run_lock
-from scrutare.poster.payload import ReviewPayload, build_review_payload, legacy_summary
+from scrutare.poster.payload import (
+    GITHUB_BODY_LIMIT,
+    ReviewPayload,
+    build_review_payload,
+    legacy_summary,
+)
 from scrutare.poster.reviewers import normalize_human_reviewers
 
 _UNCERTAIN = "Review delivery is uncertain; reconcile the saved run before posting again."
@@ -45,7 +56,9 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _capture(run_dir: Path, verdict: Verdict) -> tuple[PullRequestRef, str, ReviewConfig, bytes]:
+def _read_capture(run_dir: Path, verdict: Verdict, *,
+                  preview: bool = False) -> tuple[dict[str, Any], ReviewConfig, bytes]:
+    """Check the recorded PR, policy and diff without resolving a delivery destination."""
     try:
         metadata = read_json(run_dir / "metadata.json")
         if not isinstance(metadata, dict) or type(metadata.get("schema_version")) is not int:
@@ -55,23 +68,35 @@ def _capture(run_dir: Path, verdict: Verdict) -> tuple[PullRequestRef, str, Revi
         repository = metadata["repository"]
         if not isinstance(repository, str) or not repository.strip():
             raise ValueError
-        ref = resolve_pr(str(metadata["pr_number"]), repository=repository)
         nested = metadata["pull_request"]
         assert_pr_open(nested)
-        head = metadata["head_sha"]
-        if (nested["number"] != ref.number or nested["head"]["sha"] != head
-                or nested["base"]["repo"]["full_name"].lower()
-                != f"{ref.owner}/{ref.repo}".lower()):
+        if (nested["number"] != metadata["pr_number"]
+                or nested["head"]["sha"] != metadata["head_sha"]
+                or nested["base"]["repo"]["full_name"].lower() != repository.lower()):
             raise ValueError
-        config = parse_config((run_dir / "config.yaml").read_bytes())
-        if (canonical(read_json(run_dir / "config.json")) != canonical(config.to_dict())
+        raw = (run_dir / "config.yaml").read_bytes()
+        resolved = read_json(run_dir / "config.json")
+        # Existing journals bind the exact event and payload. A new posting
+        # attempt must always agree with the current advisory default.
+        config = (parse_saved_config(raw, resolved)
+                  if preview or (run_dir / "posting.json").is_file() else parse_config(raw))
+        if (canonical(resolved) != canonical(config.to_dict())
                 or config.verdict != verdict.config):
             raise ValueError
-        return ref, head, config, (run_dir / "diff.patch").read_bytes()
+        return metadata, config, (run_dir / "diff.patch").read_bytes()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ConfigError, GitHubError):
         raise PostingError(
             "Captured metadata, configuration or verdict disagree; inspect the saved run."
         ) from None
+
+
+def _capture(run_dir: Path, verdict: Verdict) -> tuple[PullRequestRef, str, ReviewConfig, bytes]:
+    metadata, config, diff = _read_capture(run_dir, verdict)
+    try:
+        ref = resolve_pr(str(metadata["pr_number"]), repository=metadata["repository"])
+    except (ValueError, GitHubError):
+        raise PostingError("Invalid captured pull request identity.") from None
+    return ref, metadata["head_sha"], config, diff
 
 
 def _evidence(run_dir: Path, verdict: Verdict) -> None:
@@ -148,13 +173,16 @@ def _relocates(run_dir: Path, config: ReviewConfig, verdict: Verdict) -> bool:
     Never with replies on, since reply handling ties a thread to its finding by the
     finding's anchor. A journal saved before relocation existed placed every comment on
     its finding's anchor, so a resumed run keeps doing that and renders the bytes it bound.
-    Without replies no comment is skipped as already posted, so comments are saved one per
-    finding in finding order, and the run already relocated exactly when some comment is
+    The blocking-only setting was added after relocation, so those journals always relocate.
+    Otherwise without replies, comments are saved one per finding in finding order,
+    and the run already relocated exactly when some comment is
     off its own finding's anchor. Comparing in order keeps a comment that moved onto
     another finding's anchor from looking unrelocated.
     """
     if config.replies.enabled:
         return False
+    if config.github.inline_comments == "blocking":
+        return True
     path = run_dir / "review-payload.json"
     if not (run_dir / "posting.json").exists() or not path.exists():
         return True
@@ -324,6 +352,45 @@ def _record_rejection(
     return True
 
 
+def _render(
+    run_dir: Path, verdict: Verdict, head: str, config: ReviewConfig, diff: bytes, run_id: str,
+    *, legacy_unbounded: bool = False,
+) -> ReviewPayload:
+    """Render the same captured evidence for a private preview and a delivery."""
+    if verdict.exhaustion is not None:
+        if (verdict.exhaustion.strategy != config.strategy
+                or verdict.exhaustion.round_limit != config.rounds.max):
+            raise PostingError("Exhaustion differs from the captured strategy or round bound.")
+    reviewed, excluded = _selection(run_dir)
+    return build_review_payload(
+        verdict, diff, head_sha=head, strategy=config.strategy,
+        post_mode=config.github.post_mode, run_id=run_id,
+        inline_comments=config.github.inline_comments,
+        human_reviewers=config.github.human_reviewers if verdict.verdict == "escalated" else (),
+        existing_threads=_existing_threads(run_dir, config, head),
+        relocate_blank=_relocates(run_dir, config, verdict),
+        footer=_timing_footer(run_dir, config), excluded=excluded,
+        reviewed_nothing=bool(excluded) and not reviewed,
+        targeted=config.inspection.targeted,
+        diff_only=not config.context.enabled, _legacy_unbounded=legacy_unbounded)
+
+
+def render_preview(run_dir: Path, verdict: Verdict, *,
+                   inline_comments: InlineComments | None = None) -> ReviewPayload:
+    """Render a hypothetical review without writing artifacts or claiming a delivery ID."""
+    metadata, config, diff = _read_capture(run_dir, verdict, preview=True)
+    if inline_comments is not None:
+        config = replace(config, github=replace(config.github, inline_comments=inline_comments))
+    return _render(run_dir, verdict, metadata["head_sha"], config, diff, "0" * 32)
+
+
+def prepare_preview(run_dir: Path, verdict: Verdict) -> ReviewPayload:
+    """Keep replay evidence even for a filtered change, without creating posting intent."""
+    payload = render_preview(run_dir, verdict)
+    _evidence(run_dir, verdict)
+    return payload
+
+
 def post_review(
     run_dir: Path, verdict: Verdict, *, client: ReviewClient | None = None,
     sleeper: Callable[[float], None] | None = None,
@@ -346,10 +413,6 @@ def _post_review_locked(
         raise PostingError("Verdict evidence must be encodable as UTF-8 JSON.") from None
     ref, head, config, diff = _capture(run_dir, verdict)
     reviewers: tuple[str, ...] = ()
-    if verdict.exhaustion is not None:
-        if (verdict.exhaustion.strategy != config.strategy
-                or verdict.exhaustion.round_limit != config.rounds.max):
-            raise PostingError("Exhaustion differs from the captured strategy or round bound.")
     if verdict.verdict == "escalated":
         reviewers = normalize_human_reviewers(config.github.human_reviewers)
     path = run_dir / "posting.json"
@@ -361,23 +424,25 @@ def _post_review_locked(
     run_id = state.get("run_id") if existing else uuid4().hex
     if not isinstance(run_id, str) or re.fullmatch(r"[0-9a-f]{32}", run_id) is None:
         raise PostingError("Invalid posting run identity; inspect the saved run.")
-    reviewed, excluded = _selection(run_dir)
-    payload = build_review_payload(verdict, diff, head_sha=head, strategy=config.strategy,
-                                   post_mode=config.github.post_mode, run_id=run_id,
-                                   human_reviewers=reviewers,
-                                   existing_threads=_existing_threads(run_dir, config, head),
-                                   relocate_blank=_relocates(run_dir, config, verdict),
-                                   footer=_timing_footer(run_dir, config), excluded=excluded,
-                                   reviewed_nothing=bool(excluded) and not reviewed,
-                                   diff_only=not config.context.enabled)
+    payload = _render(run_dir, verdict, head, config, diff, run_id)
     if existing:
         try:
             saved_payload = (run_dir / "review-payload.json").read_bytes()
         except OSError:
             saved_payload = b""
-        legacy = legacy_summary(payload)
-        if saved_payload != payload.to_bytes() and saved_payload == legacy.to_bytes():
-            payload = legacy  # Started before the summary labels; resume the bound bytes.
+        if saved_payload != payload.to_bytes():
+            if saved_payload == legacy_summary(payload).to_bytes():
+                payload = legacy_summary(payload)
+            elif len(saved_payload) > GITHUB_BODY_LIMIT and state.get("status") in (
+                    "posted", "sending", "unknown"):
+                # Old receipts and uncertain deliveries bind the original unabridged
+                # bytes. Reconstruct them only to verify or reconcile, never for a POST.
+                original = _render(run_dir, verdict, head, config, diff, run_id,
+                                   legacy_unbounded=True)
+                if saved_payload == original.to_bytes():
+                    payload = original
+                elif saved_payload == legacy_summary(original).to_bytes():
+                    payload = legacy_summary(original)
     intent = {"schema_version": 1, "repository": f"{ref.owner}/{ref.repo}",
               "pr_number": ref.number, "head_sha": head, "event": payload.event,
               "run_id": run_id, "payload_sha256": _hash(payload.to_bytes()),

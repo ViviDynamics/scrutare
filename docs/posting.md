@@ -1,12 +1,13 @@
 # Posting a captured review
 
 The Python poster API accepts an existing ingestion run and a code-derived
-`Verdict`. It sends one complete GitHub review containing a summary and one
-inline comment per merged finding, retaining every source persona, category and
-reason. It does not run reviewers or call models. The separate
+`Verdict`. By default it sends one GitHub `COMMENT` review containing a summary and one
+inline comment per merged model finding. The full source evidence stays in
+`verdict.json`. The poster does not run reviewers or call models. The separate
 [`scrutare replay`](replay.md) command audits saved and locally recorded posted
 verdict identity offline.
-The `scrutare review` command still captures inputs only.
+The CLI runs the whole review. Use [`review --no-post`](cli.md#preview-a-review)
+to inspect the proposed payload locally.
 
 `post_review(run_dir: Path, verdict: Verdict, *, client: ReviewClient | None = None,
 sleeper: Callable[[float], None] | None = None) -> PostedReview` uses existing
@@ -35,7 +36,37 @@ before any network access. Top-level repository, PR number and head must also
 match the nested captured PR object. Changes to a started run's evidence,
 strategy, mode, policy or payload fail safely.
 
+## Inline comments
+
+For a quieter trial, combine these independent settings.
+
+```yaml
+github:
+  post_mode: comment
+  inline_comments: blocking
+```
+
+`post_mode` selects the GitHub event. `inline_comments` controls which model
+findings open threads. With `blocking`, a group stays inline if any source
+blocks under the recorded verdict policy. Other groups appear in a collapsed
+list with location, categories and a short description for the first ten,
+plus the remaining count. File checks stay in the summary. All findings count
+toward the verdict. Both modes run the same model sessions.
+
+Scrutare limits the summary and each inline body to 65,536 characters after
+escaping. Long comments prioritize the lead finding and include a digest of the
+full rendering so truncated claims remain distinguishable. A long summary can
+omit repeated evidence and replace details with counts. The saved findings
+and verdict retain the original evidence. A header that alone exceeds the
+limit fails before any write.
+
 ## Events and lifecycle
+
+The default for new runs is `github.post_mode: comment`. To retain approvals
+and change requests when upgrading, set `github.post_mode: review` explicitly.
+The internal verdict is available in either mode. Use `--no-post` for a
+private preview. Existing posting journals and offline previews retain the
+event selected by the saved configuration.
 
 | Captured mode | Code verdict | GitHub event | Receipt state |
 | --- | --- | --- | --- |

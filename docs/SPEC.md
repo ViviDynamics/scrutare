@@ -140,7 +140,7 @@ verdict:
   advisory_categories: [style, consistency, docs]   # never blocks
 
 github:
-  post_mode: review        # review (block) | comment (never block)
+  post_mode: comment       # default advisory delivery, use review for approvals and blocks
   human_reviewers: []      # escalation targets
   paths:
     include: []
@@ -174,8 +174,8 @@ Design choices:
   finding means `changes_requested`, none means `approve`.
 - One review per run: inline comments anchored to diff lines, persona
   attribution, a summary, and the head SHA the run reviewed.
-- `post_mode: comment` posts the same content as a comment that never blocks; an
-  approve verdict is shown as no blocking findings rather than as an approval.
+- The default `post_mode: comment` sends an advisory review. Only an explicit
+  `post_mode: review` can approve or request changes on GitHub.
 
 ## 7. Escalation
 

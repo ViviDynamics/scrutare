@@ -4,7 +4,6 @@ import asyncio
 import importlib
 import json
 from dataclasses import FrozenInstanceError, replace
-from pathlib import Path
 
 import pytest
 from test_fanout import configure
@@ -416,7 +415,7 @@ def test_correction_evidence_failure_records_failure_and_releases_unlaunched_lea
 
 def test_panel_repeated_cancellation_reaps_real_correction_groups_and_settles(
         capture, tmp_path, monkeypatch):
-    from test_nare_session import HANG_BODY, alive, fixture_pids, running_executable
+    from test_nare_session import HANG_BODY, alive, fixture_pids, process_state, running_executable
 
     config = configure(capture, personas=["security", "devops"], per=100, review=200)
     hang_correction = ('if a.prompt.startswith("Correct"):\n'
@@ -450,7 +449,7 @@ def test_panel_repeated_cancellation_reaps_real_correction_groups_and_settles(
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert all(not alive(pid) for group in groups for pid in group)
-            assert all(not Path(f"/proc/{group[0]}").exists() for group in groups)
+            assert all(process_state(group[0]) is None for group in groups)
             ledger = contexts[0].ledger
             assert ledger.usage.total == 40
             assert not ledger.accounting_complete

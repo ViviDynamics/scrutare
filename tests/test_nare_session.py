@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -447,12 +448,21 @@ while True:
 '''
 
 
+def process_state(pid):
+    if sys.platform == "darwin":
+        state = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "state="],
+                               capture_output=True, timeout=5, text=True)
+        assert state.returncode in (0, 1) and not state.stderr
+        return state.stdout.strip()[:1] or None
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
 def alive(pid):
     # Killed grandchildren may await the host init's reap; they cannot run or retain pipes.
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except FileNotFoundError:
-        return False
+    return process_state(pid) not in (None, "Z")
 
 
 async def fixture_pids(path, task, *, spawned=None):
@@ -482,7 +492,8 @@ def test_timeout_and_cancellation_kill_owned_group_and_settle(capture, tmp_path,
         task = asyncio.create_task(module().run_persona_session(
             descriptor, ModelRail("openai", None, "fixture"), lease,
             ledger=ledger, artifact_directory=attempt,
-            runtime=NareRuntime(path, timeout_seconds=5 if cancel else 0.2),
+            # Allow the fixture's one-second startup window before testing a timeout.
+            runtime=NareRuntime(path, timeout_seconds=5 if cancel else 1),
             capability=NareCapability("2026.10.0", 1)))
         try:
             pids = await fixture_pids(attempt / "cwd" / "pids.json", task)
@@ -495,7 +506,7 @@ def test_timeout_and_cancellation_kill_owned_group_and_settle(capture, tmp_path,
                 outcome = await task
                 assert outcome.status == "failed" and outcome.reason == "timeout"
             assert all(not alive(pid) for pid in pids)
-            assert not Path(f"/proc/{pids[0]}").exists()
+            assert process_state(pids[0]) is None
             assert ledger.usage == TokenUsage(4, 2, 3, 1)
             assert not ledger.accounting_complete
             assert ledger.snapshot()["active_reservations"] == []
@@ -525,6 +536,12 @@ def test_inspection_rejects_duplicate_contract_fields(tmp_path):
 
 
 def test_inspection_has_private_environment_and_only_metadata_commands(tmp_path, monkeypatch):
+    import tempfile
+
+    # Exercise a symlinked temporary root on Linux as well as macOS.
+    linked = tmp_path / "temp-link"
+    linked.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(linked))
     for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "NARE_BASE_URL"):
         monkeypatch.setenv(key, "credential-sentinel")
     path = executable(tmp_path)
@@ -569,7 +586,7 @@ def test_cancellation_during_spawn_still_reaps_the_owned_group(capture, tmp_path
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert all(not alive(pid) for pid in pids)
-            assert not Path(f"/proc/{pids[0]}").exists()
+            assert process_state(pids[0]) is None
             assert not ledger.accounting_complete
         finally:
             if not task.done():
@@ -750,7 +767,7 @@ USAGE = {"input": 5, "output": 3, "cache_read": 4, "cache_write": 2, "cost": Non
                                      else TokenUsage(5, 3, 4, 2))
             assert outcome.exit_code == (0 if failure == "malformed" else None)
             pid = json.loads((attempt / "cwd" / "child-pid.json").read_bytes())
-            assert not Path(f"/proc/{pid}").exists()
+            assert process_state(pid) is None
             assert ledger.usage.total == outcome.usage.total + 7
             assert ledger.snapshot()["active_reservations"] == []
             assert not ledger.accounting_complete

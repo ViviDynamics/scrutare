@@ -35,8 +35,17 @@ restarts. Configuration changes are refused instead of silently resetting the
 pool or bound. Keep the history alongside the run artifacts, including when
 running in CI or from a webhook worker. A fresh runs directory starts new history.
 
+When upgrading a project that relied on implicit GitHub approvals, the new
+advisory default changes the resolved configuration. To finish an existing
+history under its original policy, explicitly set `github.post_mode: review`.
+For advisory delivery, keep the old history for audit and start a fresh
+history with `github.post_mode: comment`.
+
 `rounds.max` counts actual review waves across pushes. The round is reserved
 before a child process starts, so a failed or interrupted wave still counts.
+If every reviewer stops before answering, a verified file warning can still
+reach the review summary. That fallback leaves the finding pool unchanged.
+A failed reassessment of a contested thread stays failed.
 An identical push without a new contest consumes no round. Unresolved blocking
 findings at the last round escalate, as does any new reviewable patch after the
 bound. Escalation uses the existing GitHub delivery and human reviewer request

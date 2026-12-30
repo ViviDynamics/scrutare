@@ -33,6 +33,7 @@ def test_installed_iterative_cross_push_review(tmp_path, installed, wheel_cli):
            "PYTHONDONTWRITEBYTECODE": "1"}
     (working / "scrutare.yaml").write_text(
         "strategy: iterative\nrounds: {max: 2}\npersonas: [senior-dev]\n"
+        "github: {post_mode: review}\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\n"
         "budgets: {per_persona_tokens: 100, review_max_tokens: 100}\n")
@@ -104,6 +105,7 @@ def test_installed_reply_without_a_push_is_answered_once_in_its_thread(
            "PYTHONDONTWRITEBYTECODE": "1"}
     (working / "scrutare.yaml").write_text(
         "strategy: iterative\nrounds: {max: 3}\npersonas: [senior-dev]\n"
+        "github: {post_mode: review}\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\n"
         "budgets: {per_persona_tokens: 100, review_max_tokens: 100}\n"

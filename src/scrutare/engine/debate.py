@@ -17,6 +17,7 @@ from scrutare.engine.panel import (
     _correction_inputs,
     _fatal_correction,
     _validate_binding,
+    checks_without_answers,
 )
 from scrutare.engine.panel_artifacts import preflight_panel, publish_panel
 from scrutare.engine.review_inputs import (
@@ -253,6 +254,10 @@ async def run_debate(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntim
                         )
                         status, reason = "partial" if partial else "complete", "deadlock"
                 _validate_binding(context, hashes)
+        if verdict is None and reason == "initial":
+            verdict = checks_without_answers(context.run_dir, config, initial)
+            if verdict is not None:
+                status = "partial"
     except (ReviewInputError, SessionArtifactError):
         status, reason, verdict = "failed", "evidence", None
     result = PanelResult(
@@ -281,6 +286,8 @@ async def run_debate(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntim
     }
     if degradation is not None and verdict is not None:
         document["degraded"] = degradation.to_dict()
+    if verdict is not None and verdict.missing:
+        document["incomplete_coverage"] = verdict.to_dict()["incomplete_coverage"]
     write_owned_json(context.run_dir / "debate.json", document, prepared_root=context.inputs.root)
     publish_panel(context.run_dir, context.inputs.root, document, verdict)
     return result

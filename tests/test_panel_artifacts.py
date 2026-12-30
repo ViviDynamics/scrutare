@@ -130,7 +130,7 @@ def test_real_producer_replays_and_composes_with_existing_fake_poster(tmp_path, 
     audit = replay_run(capture)
     assert audit.saved_identical is True and audit.posted_identical is True
     assert audit.posting.status == "posted"
-    assert json.loads((capture / "posting.json").read_bytes())["event"] == "REQUEST_CHANGES"
+    assert json.loads((capture / "posting.json").read_bytes())["event"] == "COMMENT"
 
 
 def test_serialization_failure_precedes_any_publication(capture):

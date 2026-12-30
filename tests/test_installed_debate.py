@@ -84,6 +84,7 @@ def test_installed_debate_pipeline(
     working.mkdir()
     (working / "scrutare.yaml").write_text(
         "strategy: debate\nrounds: {max: 2}\npersonas: [security]\n"
+        "github: {post_mode: review}\n"
         "models: {default: {provider: openai, model: offline-model, "
         "base_url: 'https://offline.invalid/v1'}}\n"
         "budgets: {per_persona_tokens: 100, review_max_tokens: 200}\n"

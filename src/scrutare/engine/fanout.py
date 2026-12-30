@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -74,6 +74,8 @@ class _ExecutionContext:
     initial_leases: tuple[BudgetLease | None, ...]
     assessment_persona: str | None = None
     routing: dict[str, Any] | None = None
+    batches: int = 0
+    deadline: float | None = None
 
 
 async def _prepare_execution(
@@ -118,8 +120,10 @@ async def _prepare_execution(
         for d in descriptors
     )
     # Admission is synchronous and ordered: no child can spend before every grant is reserved.
+    batches = len(list(inputs.root.glob("batch-*.patch")))
     leases = tuple(
-        ledger.admit(d.persona.name, f"{d.persona.name}/attempt-0001") for d in descriptors
+        ledger.admit(d.persona.name, f"{d.persona.name}/attempt-0001",
+                     remaining_tasks=batches or 1) for d in descriptors
     )
     if routing_record is not None:
         routing_record = {**routing_record, "inputs_sha256": prepared_content_hashes(inputs),
@@ -135,9 +139,11 @@ async def _prepare_execution(
     capability = await inspect_nare_runtime(runtime)
     require_rail_options(config.models, capability)
     require_findings_options(config.findings, capability)
+    deadline = (asyncio.get_running_loop().time() + runtime.timeout_seconds
+                if config.inspection.batch_lines is not None else None)
     return _ExecutionContext(inputs, descriptors, ledger, capability, runtime, config, run,
                              attempts, leases, assessment_persona=assessor,
-                             routing=routing_record)
+                             routing=routing_record, batches=batches, deadline=deadline)
 
 
 _Outcome = TypeVar("_Outcome")
@@ -161,42 +167,59 @@ async def _await_wave(tasks: list[asyncio.Task[_Outcome]]) -> list[_Outcome]:
         raise
 
 
-async def _run_initial_wave(context: _ExecutionContext) -> FanOutResult:
-    """Settle initial sessions and preserve their immutable manifest beside the live ledger."""
-    inputs, descriptors, ledger = context.inputs, context.descriptors, context.ledger
+def _skipped(context: _ExecutionContext, name: str, attempt: Path, reason: str) -> SessionOutcome:
+    outcome = SessionOutcome(name, "not_started", reason, (), False, TokenUsage(),
+                             True, 0, 0, None, attempt, 0)
+    write_owned_json(attempt / "result.json", {
+        "schema_version": 1, "scrutare_version": __version__,
+        "nare_version": context.capability.version, "contract": context.capability.contract,
+        **outcome.to_dict(),
+    }, prepared_root=context.inputs.root)
+    return outcome
+
+
+async def _run_batches(context: _ExecutionContext) -> tuple[SessionOutcome, ...]:
+    """Fresh transcripts, one reviewer. Return unused time and tokens to later tasks."""
+    assert context.deadline is not None
+    descriptor, = context.descriptors
+    name = descriptor.persona.name
+    results = []
+    for index in range(context.batches):
+        left = context.batches - index
+        if index == 0:
+            attempt, = context.initial_attempts
+            lease, = context.initial_leases
+        else:
+            # attempt-0002 belongs to the panel's single anchor correction.
+            attempt = create_attempt_directory(context.run_dir, name, index + 2,
+                                               prepared_root=context.inputs.root)
+            lease = context.ledger.admit(name, f"{name}/{attempt.name}", remaining_tasks=left)
+        seconds = context.deadline - asyncio.get_running_loop().time()
+        if lease is None or seconds <= 0:
+            if lease is not None:
+                context.ledger.settle(lease, TokenUsage(), True)
+            why = ("timeout" if seconds <= 0 else "review_budget"
+                   if context.ledger.accounting_complete else "accounting_incomplete")
+            results.append(_skipped(context, name, attempt, why))
+            continue
+        results.append(await run_persona_session(
+            replace(descriptor, batch=index + 1), context.config.models.for_persona(name),
+            lease, ledger=context.ledger, artifact_directory=attempt,
+            runtime=replace(context.runtime, timeout_seconds=seconds / left),
+            capability=context.capability))
+    return tuple(results)
+
+
+async def _concurrent(context: _ExecutionContext) -> tuple[SessionOutcome, ...]:
+    descriptors, ledger = context.descriptors, context.ledger
     config, runtime, capability = context.config, context.runtime, context.capability
-    run, attempts, leases = context.run_dir, context.initial_attempts, context.initial_leases
+    attempts, leases = context.initial_attempts, context.initial_leases
     tasks: list[asyncio.Task[SessionOutcome]] = []
     admitted: list[int] = []
     outcomes: list[SessionOutcome | None] = [None] * len(descriptors)
     for index, (descriptor, attempt, lease) in enumerate(zip(descriptors, attempts, leases)):
         if lease is None:
-            outcome = SessionOutcome(
-                descriptor.persona.name,
-                "not_started",
-                "review_budget",
-                (),
-                False,
-                TokenUsage(),
-                True,
-                0,
-                0,
-                None,
-                attempt,
-                0,
-            )
-            outcomes[index] = outcome
-            write_owned_json(
-                attempt / "result.json",
-                {
-                    "schema_version": 1,
-                    "scrutare_version": __version__,
-                    "nare_version": capability.version,
-                    "contract": capability.contract,
-                    **outcome.to_dict(),
-                },
-                prepared_root=inputs.root,
-            )
+            outcomes[index] = _skipped(context, descriptor.persona.name, attempt, "review_budget")
     for index, (descriptor, attempt, lease) in enumerate(zip(descriptors, attempts, leases)):
         if lease is not None:
             admitted.append(index)
@@ -216,7 +239,14 @@ async def _run_initial_wave(context: _ExecutionContext) -> FanOutResult:
     completed = await _await_wave(tasks)
     for index, outcome in zip(admitted, completed):
         outcomes[index] = outcome
-    ordered = tuple(outcome for outcome in outcomes if outcome is not None)
+    return tuple(outcome for outcome in outcomes if outcome is not None)
+
+
+async def _run_initial_wave(context: _ExecutionContext) -> FanOutResult:
+    """Settle initial sessions and preserve their immutable manifest beside the live ledger."""
+    inputs, descriptors, ledger = context.inputs, context.descriptors, context.ledger
+    config, capability, run = context.config, context.capability, context.run_dir
+    ordered = await (_run_batches(context) if context.batches else _concurrent(context))
     snapshot = ledger.snapshot()
     result = FanOutResult(
         outcomes=ordered,

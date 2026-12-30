@@ -8,7 +8,6 @@ import socket
 import threading
 import time
 from dataclasses import replace
-from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -337,16 +336,25 @@ def test_worker_process_enforces_deadline_on_the_cli(script):
     assert runner.process is None
 
 
-def gone(pid):
-    """Whether a process has exited: absent, or a zombie awaiting its reaper."""
+def test_worker_tracks_a_session_outside_its_process_group():
+    import subprocess
+    import sys
+
+    from scrutare.interfaces.app_server import WorkerProcess
+
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                               start_new_session=True)
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return True
+        assert process.pid in WorkerProcess._descendants(os.getpid())
+    finally:
+        process.kill()
+        process.wait()
 
 
 def test_stop_interrupts_a_running_cli_then_kills_sessions_in_their_own_groups(tmp_path):
     import sys
+
+    from test_nare_session import alive
 
     from scrutare.interfaces.app import WorkerStopping
     from scrutare.interfaces.app_server import WorkerProcess
@@ -373,17 +381,17 @@ def test_stop_interrupts_a_running_cli_then_kills_sessions_in_their_own_groups(t
                 break
             time.sleep(0.05)
         session = int(marker.read_text())
-        assert not gone(session)
+        assert alive(session)
     finally:
         runner.stop()
         thread.join(60)
     assert not thread.is_alive()
     assert outcome[0].returncode < 0
     for _ in range(600):
-        if gone(session):
+        if not alive(session):
             break
         time.sleep(0.05)
-    assert gone(session), "orphaned session survived the kill"
+    assert not alive(session), "orphaned session survived the kill"
     # After stop, a claimed job is released rather than started.
     with pytest.raises(WorkerStopping):
         runner([sys.executable, "-c", "pass"], capture_output=True, shell=False, timeout=5)

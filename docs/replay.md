@@ -5,7 +5,8 @@ whether its canonical bytes match the saved verdict and the locally recorded
 posted verdict. It requires no `gh`, authentication, model, network, repository
 checkout or current-directory configuration. It reads the supplied directory
 without writing artifacts, taking locks, refreshing PR lifecycle, or recovering
-delivery. The `review` command still captures inputs only.
+delivery. A [local preview](cli.md#preview-a-review) has a saved verdict
+and no posted verdict.
 
 ```sh
 scrutare replay "/path/to/run artifacts"
@@ -29,6 +30,26 @@ a traceback. When an audit result is available, including an incomplete result,
 the CLI prints one deterministic JSON object to stdout and uses its exit code.
 Finding text and controls in differences are JSON-escaped. Usage errors exit 2.
 
+## Preview a saved review
+
+Use a completed local run to try both inline comment settings without using
+model tokens or writing to GitHub. The run directory stays unchanged.
+
+```sh
+scrutare replay /path/to/run --preview all | jq '.preview.comments | length'
+scrutare replay /path/to/run --preview blocking | jq '.preview'
+```
+
+After an identical audit, the CLI adds `preview` to the usual report. It
+renders the recorded verdict against the captured diff using the current
+renderer and the selected inline setting. The event uses the run's original
+posting mode. The all-zero run marker is a placeholder. The preview has no
+effect on the byte comparisons or the saved delivery record.
+
+A different or incomplete audit has no preview. Previewing requires the
+capture, including the original PR metadata, config and diff. If a minimal
+run can be audited but lacks these inputs, the preview command exits 2.
+
 ## Required evidence and authority
 
 An ingestion-only run has no verdict to replay. A caller of the findings and
@@ -48,8 +69,9 @@ including duplicates. Sources decide classification; redundant categories,
 personas and reasons are checked and reported if inconsistent. Replay preserves
 group order, source order, original text and anchors instead of deduplicating
 the stored groups again. Where replay regroups evidence-v2 sources, it uses the
-grouping the saved verdict records (`"grouping": "concurring_v4"` for current panel
-reviews, `"concurring_v3"` for panel reviews recorded before evidence-linked
+grouping the saved verdict records (`"grouping": "concurring_v5"` for current panel
+reviews, `"concurring_v4"` for reviews before the comparison operator guard,
+`"concurring_v3"` for panel reviews recorded before evidence-linked
 anchors, `"concurring_v2"` for panel reviews recorded before the opposite-claim
 guard, `"concurring"` for panel reviews recorded before the identical-anchor
 paraphrase rule, otherwise exact), never the current default.

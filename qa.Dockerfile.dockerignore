@@ -5,9 +5,14 @@
 .agents
 .superpowers
 .claude
-# Only the two tracked skill documents are inputs to the QA tests.
+# Only tracked skill files and the command list are inputs to the QA tests.
+!.agents/test-commands.md
 !.agents/skills/qare-author/SKILL.md
 !.claude/skills/qare-author/SKILL.md
+!.agents/skills/scrutare-priorities/SKILL.md
+!.agents/skills/scrutare-priorities/agents/openai.yaml
+!.agents/skills/scrutare-priorities/assets/example.yaml
+!.agents/skills/scrutare-priorities/scripts/preview.py
 .venv
 **/.venv
 **/__pycache__

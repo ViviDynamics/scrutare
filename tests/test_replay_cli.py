@@ -74,6 +74,12 @@ def test_replay_dispatches_offline_and_matches_python_result_without_writes(
     assert snapshot(tmp_path) == before
     assert main(["replay", str(run)]) == 0
     assert capsys.readouterr().out == output.out
+    assert main(["replay", str(run), "--preview", "blocking"]) == 0
+    previewed = json.loads(capsys.readouterr().out)
+    preview = previewed.pop("preview")
+    assert previewed == document
+    assert bool(preview["comments"]) == (category == "security")
+    assert snapshot(tmp_path) == before
 
 
 def test_artifact_only_saved_identity_accepts_future_producer_and_extra_files(
@@ -99,6 +105,11 @@ def test_artifact_only_saved_identity_accepts_future_producer_and_extra_files(
         "byte_identical": None, "sha256": None, "status": "absent",
     }
     assert document["exhaustion_basis"] == "unverified_recorded_assertion"
+    assert snapshot(tmp_path) == before
+    # A minimal replay has no captured PR metadata or diff for a proposed review.
+    assert main(["replay", str(tmp_path), "--preview", "blocking"]) == 2
+    output = capsys.readouterr()
+    assert output.out == "" and "Captured metadata" in output.err
     assert snapshot(tmp_path) == before
 
 

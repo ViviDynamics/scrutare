@@ -10,7 +10,7 @@ from typing import Any, cast
 from scrutare.config import CATEGORIES, Category, ConfigError, Strategy, VerdictSettings
 from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
 from scrutare.findings.models import Anchor, FindingError, Side, parse_finding
-from scrutare.findings.verdict import CHECK_PERSONA, Degradation, Exhaustion, MissingPersona
+from scrutare.findings.verdict import CHECK_PERSONAS, Degradation, Exhaustion, MissingPersona
 from scrutare.replay.models import AuditIssue, CapturedPolicy, ReplayError, SavedVerdict
 
 _GROUP_FIELDS = ("file", "line", "side", "problem", "categories", "personas", "reasons", "sources")
@@ -180,7 +180,12 @@ def _settings(data: object, path: str) -> VerdictSettings:
                         categories=True)
     try:
         return VerdictSettings(cast(tuple[Category, ...], tuple(blocking)),
-                               cast(tuple[Category, ...], tuple(advisory)))
+                               cast(tuple[Category, ...], tuple(advisory)),
+                               cast(bool, document.get("require_anchor_evidence", False)),
+                               cast(bool, document.get("require_failure_path", False)),
+                               cast(bool, document.get("require_statement_quotes", False)),
+                               cast(bool, document.get("escalate_dropped_blockers", False)),
+                               cast(bool, document.get("require_verified_examples", False)))
     except ConfigError:
         raise ReplayError(
             f"{path}: expected a complete category partition without duplicates"
@@ -252,6 +257,8 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
             raise ReplayError("verdict.grouping: expected a concurring rule when recorded")
     if "incomplete_coverage" in document:
         fields += ("incomplete_coverage",)
+    if "dropped_blockers" in document:
+        fields += ("dropped_blockers",)
     _mapping(document, "verdict", fields)
     if type(document["schema_version"]) is not int or document["schema_version"] not in (1, 2):
         raise ReplayError("verdict.schema_version: expected supported integer version 1")
@@ -261,12 +268,22 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         raise ReplayError("verdict.verdict: expected a known verdict")
     if not isinstance(document["rule"], str) or document["rule"] not in (
         "any_blocking_finding", "no_blocking_findings", "rounds_exhausted_without_convergence",
-        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage"
+        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage",
+        "insufficient_evidence"
     ):
         raise ReplayError("verdict.rule: expected a known rule")
-    config = _mapping(document["config"], "verdict.config",
-                      ("blocking_categories", "advisory_categories"))
-    _settings(config, "verdict.config")
+    config = _mapping(document["config"], "verdict.config")
+    settings = _settings(config, "verdict.config")
+    _mapping(config, "verdict.config", tuple(settings.record()))
+    if "dropped_blockers" in document:
+        _positive(document["dropped_blockers"], "verdict.dropped_blockers")
+        if (not settings.escalate_dropped_blockers or evidence_version != 2
+                or document["verdict"] == "approve"):
+            raise ReplayError("verdict.dropped_blockers: invalid policy or approval")
+    insufficient = document["rule"] == "insufficient_evidence"
+    if insufficient and (not settings.require_anchor_evidence or evidence_version != 2
+                         or document["verdict"] != "escalated"):
+        raise ReplayError("verdict.rule: insufficient_evidence requires v2 evidence policy")
     groups: list[dict[str, object]] = []
     checks: list[dict[str, object]] = []
     for index, item in enumerate(_array(document["findings"], "verdict.findings")):
@@ -276,7 +293,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
             raise ReplayError(f"{path}.blocking: expected a boolean")
         _strings(group["blocking_categories"], f"{path}.blocking_categories", categories=True)
         # The artifact check's findings lead the list and carry no evidence contract.
-        is_check = group["personas"] == [CHECK_PERSONA]
+        is_check = any(group["personas"] == [name] for name in CHECK_PERSONAS)
         if is_check and groups:
             raise ReplayError(f"{path}: check findings precede model findings")
         (checks if is_check else groups).append({key: group[key] for key in _GROUP_FIELDS})
@@ -317,7 +334,7 @@ def parse_saved_verdict(data: bytes, *, evidence_version: int = 1) -> SavedVerdi
         raise ReplayError("verdict.incomplete_coverage: the rule requires its coverage record")
     if exhaustion is None and (
         (document["verdict"] == "escalated" and uncertainty is None and degradation is None
-         and not missing)
+         and not missing and not insufficient)
         or document["rule"] == "rounds_exhausted_without_convergence"
     ):
         raise ReplayError("verdict.exhaustion: explicit recorded exhaustion is required")

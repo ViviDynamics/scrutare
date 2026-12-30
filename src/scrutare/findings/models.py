@@ -135,8 +135,40 @@ class EvidenceV2:
             raise FindingError("citations: expected nonempty tuple of Citation")
 
 
+@dataclass(frozen=True)
+class FailureStep:
+    """One assertion about a statement. Only the capture validator assigns matched_line."""
+
+    citation: int
+    statement: str
+    effect: str
+    matched_line: int | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.citation) is not int:
+            raise FindingError("failure_path.citation: expected an integer")
+        _text(self.statement, "statement")
+        _text(self.effect, "effect")
+        if self.matched_line is not None:
+            _line(self.matched_line)
+
+
+@dataclass(frozen=True)
+class TracedEvidence(EvidenceV2):
+    """Opt-in extension. Historical v2 artifacts omit this field altogether."""
+
+    failure_path: tuple[FailureStep, ...] = ()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.failure_path, tuple) or not all(
+            isinstance(step, FailureStep) for step in self.failure_path
+        ):
+            raise FindingError("failure_path: expected a tuple of steps")
+
+
 def parse_evidence(value: object, *, artifact: bool = False) -> EvidenceV2:
-    if not isinstance(value, Mapping) or set(value) != {
+    required = {
         "version",
         "trigger",
         "preconditions",
@@ -144,7 +176,8 @@ def parse_evidence(value: object, *, artifact: bool = False) -> EvidenceV2:
         "observed",
         "impact",
         "citations",
-    }:
+    }
+    if not isinstance(value, Mapping) or set(value) not in (required, required | {"failure_path"}):
         raise FindingError("evidence: expected closed version 2 record")
     if not isinstance(value["preconditions"], (list, tuple)) or not isinstance(
         value["citations"], (list, tuple)
@@ -159,6 +192,20 @@ def parse_evidence(value: object, *, artifact: bool = False) -> EvidenceV2:
         if not isinstance(item, dict) or set(item) != expected_fields:
             raise FindingError("citation: unknown or missing field")
         citations.append(Citation(**item))
+    if "failure_path" in value:
+        path = value["failure_path"]
+        if not isinstance(path, (list, tuple)):
+            raise FindingError("failure_path: expected an array")
+        keys = {"citation", "statement", "effect"} | ({"matched_line"} if artifact else set())
+        steps = []
+        for step in path:
+            if not isinstance(step, dict) or set(step) != keys:
+                raise FindingError("failure_path: unknown or missing field")
+            steps.append(FailureStep(**step))
+        return TracedEvidence(
+            value["trigger"], tuple(value["preconditions"]), value["expected"],
+            value["observed"], value["impact"], tuple(citations), value["version"], tuple(steps)
+        )
     return EvidenceV2(
         value["trigger"],
         tuple(value["preconditions"]),

@@ -9,6 +9,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from scrutare import __version__
 from scrutare.config import ReviewConfig
@@ -38,11 +39,13 @@ from scrutare.poster import (
     PostingError,
     ReviewClient,
     ReviewerRequestReceipt,
+    ReviewPayload,
     post_escalation,
     post_replies,
     post_review,
 )
 from scrutare.poster.errors import PostingInterruptedError, PostingSuperseded
+from scrutare.poster.posting import prepare_preview
 from scrutare.provenance import ProvenanceError, write_artifact_manifest
 
 NOOP_FILE = "noop.json"
@@ -70,7 +73,7 @@ class ReviewInterruptedError(ReviewRunError):
 
 @dataclass(frozen=True)
 class ReviewRunResult:
-    """Completed delivery whose exact JSON and provenance have both been installed."""
+    """Completed delivery or preview with its exact JSON and provenance installed."""
 
     run_dir: Path
     head_sha: str
@@ -95,6 +98,8 @@ class ReviewRunResult:
     noop: dict[str, Any] | None = None
     # Present only when a persona did not finish: the review covers the others.
     incomplete_coverage: dict[str, Any] | None = None
+    # A local preview has no GitHub receipt and no resumable delivery journal.
+    preview: ReviewPayload | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -111,6 +116,9 @@ class ReviewRunResult:
             data["timing"] = self.timing
         if self.review is not None:
             data["review"] = asdict(self.review)
+        if self.preview is not None:
+            data["status"] = "preview"
+            data["preview"] = self.preview.to_dict()
         if self.replies is not None:
             data["replies"] = [
                 {"thread": reply.thread, "comment_id": reply.comment_id,
@@ -232,14 +240,22 @@ async def review_pr(
     review_client: ReviewClient | None = None,
     analysis_capture: Path | None = None, replies_only: bool = False,
     whole_review_retry: bool = False, expected_head: str | None = None,
+    no_post: bool = False,
 ) -> ReviewRunResult:
     """Run once, never reusing captured evidence or inventing a missing verdict.
 
     With `replies_only`, a run that finds no new head and no trusted contest posts no
     review. Pending threaded responses are still delivered.
+    With `no_post`, capture and model execution still run, but no GitHub writes occur.
     """
+    if no_post and replies_only:
+        raise ReviewRunError("--no-post cannot be combined with --replies-only.")
     preflight_replies_only(config, replies_only)
     preflight_review(config, runtime)
+    if no_post and config.strategy == "iterative":
+        # Iterative reserves a round in its run's parent before starting a session.
+        # Each preview starts fresh and cannot consume or contest live history.
+        runs_root = runs_root / f"preview-{uuid4().hex}"
     started = time.monotonic()
     run_dir: Path | None = None
     confirmed = False
@@ -257,6 +273,12 @@ async def review_pr(
                             ref, runs_root, config_bytes=config_bytes,
                             config_data=config.to_dict(), review_config=config,
                             analysis_capture=analysis_capture).absolute()
+        # The requested revision also applies to previews and to a no-op COMMENT.
+        # Check it before either can produce a result for a different head.
+        if expected_head is not None or whole_review_retry:
+            captured = json.loads((run_dir / "metadata.json").read_bytes())["head_sha"]
+            if expected_head is not None and captured != expected_head:
+                raise ReviewSupersededError("PR head moved; job superseded.", run_dir=run_dir)
         noop = _noop(run_dir)
         if noop is not None:
             # Nothing to review: no session, no tokens, and a COMMENT that says so. A
@@ -266,18 +288,19 @@ async def review_pr(
                 checks=record_artifact_check(run_dir, config))
             # A replies-only run posts no second comment for a head already reviewed, but
             # a blocking artifact verdict no earlier run delivered for this head is posted.
-            posted = None if replies_only and (
-                verdict.verdict != "changes_requested"
-                or _delivered(run_dir, verdict)) else post_review(
-                    run_dir, verdict, client=review_client)
+            preview = prepare_preview(run_dir, verdict) if no_post else None
+            posted = None
+            if not no_post and (not replies_only or (
+                    verdict.verdict == "changes_requested" and not _delivered(run_dir, verdict))):
+                posted = post_review(run_dir, verdict, client=review_client)
             confirmed = posted is not None
             delivered = (post_replies(run_dir, config, client=review_client)
-                         if config.replies.enabled else None)
+                         if not no_post and config.replies.enabled else None)
             await asyncio.sleep(0)
             result = ReviewRunResult(
                 run_dir, posted.commit_id if posted is not None else noop["head_sha"],
                 verdict.verdict, verdict.rule, "complete", TokenUsage(), True, posted, None,
-                delivered, noop={key: noop[key] for key in (
+                delivered, preview=preview, noop={key: noop[key] for key in (
                     "reason", "excluded_files", "excluded_changed_lines")})
             write_owned_bytes(run_dir / "result.json", result.to_bytes(),
                               prepared_root=run_dir / "review-inputs")
@@ -287,9 +310,6 @@ async def review_pr(
             await asyncio.sleep(0)
             return result
         if whole_review_retry:
-            captured = json.loads((run_dir / "metadata.json").read_bytes())['head_sha']
-            if expected_head is not None and captured != expected_head:
-                raise ReviewSupersededError("PR head moved; job superseded.", run_dir=run_dir)
             frozen = capture_bytes(run_dir)
             attempts = []
             with whole_review_history():
@@ -344,7 +364,11 @@ async def review_pr(
         request = None
         receipt: PostedReview | None = None
         head = _unchanged_head(run_dir) if replies_only else None
-        if head is not None:
+        preview = None
+        if no_post:
+            preview = prepare_preview(run_dir, verdict)
+            head = preview.head_sha
+        elif head is not None:
             pass  # Same head, no trusted contest: the posted review still stands.
         elif verdict.verdict == "escalated":
             delivery = post_escalation(run_dir, verdict, client=review_client)
@@ -353,7 +377,7 @@ async def review_pr(
             receipt = post_review(run_dir, verdict, client=review_client)
         confirmed = receipt is not None
         replies = (post_replies(run_dir, config, client=review_client)
-                   if config.replies.enabled else None)
+                   if not no_post and config.replies.enabled else None)
         # Deliver pending native SIGINT cancellation while this run and receipt are owned.
         await asyncio.sleep(0)
         result = ReviewRunResult(run_dir, receipt.commit_id if receipt is not None else str(head),
@@ -362,7 +386,7 @@ async def review_pr(
                                  receipt, request, replies,
                                  verdict.degradation.to_dict()
                                  if verdict.degradation is not None else None, recovery,
-                                 panel.cost, timing,
+                                 panel.cost, timing, preview=preview,
                                  incomplete_coverage=verdict.to_dict().get("incomplete_coverage"))
         write_owned_bytes(run_dir / "result.json", result.to_bytes(),
                           prepared_root=run_dir / "review-inputs")

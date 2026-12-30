@@ -1,0 +1,5 @@
+{
+  "description": "Look up a key in the aliases.json string map at the repository root. The value is the mapped string, falling back to the input key if absent.",
+  "inputs": {"key": "string"},
+  "observations": ["value"]
+}

@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from test_installed_request_retries import FINAL, READ, http_review
+from test_installed_request_retries import DROPPED, FINAL, READ, http_review
 from test_nare_cli_integration import configure, load, offline_runtime, single, text, tool
 from test_nare_cli_integration import installed as installed
 from test_review_inputs import capture as capture
@@ -142,6 +142,30 @@ def test_a_streamed_cost_on_a_session_that_then_fails_is_unknown(capture, tmp_pa
     assert (outcome.status, outcome.reason) == ("failed", "provider")
     assert outcome.usage.total == 15 and not outcome.accounting_complete
     assert outcome.cost == SessionCost() == result.cost
+
+
+def test_interrupted_stream_preserves_provider_failure_and_prior_usage(
+        capture, tmp_path, installed):
+    turns = [{"frames": costed(READ, 0.125), "headers": LITELLM}, DROPPED]
+    result, outcome, _ = http_review(capture, tmp_path, installed, turns)
+    assert (outcome.status, outcome.reason) == ("failed", "provider")
+    assert outcome.usage.total == 15 and not outcome.accounting_complete
+    assert outcome.cost == SessionCost() == result.cost
+    assert terminal_usage(outcome)["known_cost"] == 0.125
+
+
+def test_successful_retry_after_interruption_keeps_the_total_unknown_on_replay(
+        capture, tmp_path, installed):
+    turns = [{"frames": costed(READ, 0.125), "headers": LITELLM}, DROPPED,
+             {"frames": costed(FINAL, 0.25), "headers": LITELLM}]
+    result, outcome, _ = http_review(capture, tmp_path, installed, turns, request_retries=1)
+    assert result.status == "complete" and result.verdict.verdict == "changes_requested"
+    assert outcome.usage.total == 44
+    assert terminal_usage(outcome)["known_cost"] == 0.375
+    assert outcome.cost == SessionCost() == result.cost
+    assert load(capture / "panel.json")["ledger"]["cost"] == UNKNOWN
+    replayed = replay_run(capture)
+    assert replayed.saved_identical and replayed.issues == () and replayed.exit_code == 0
 
 
 def test_a_calculated_estimate_stays_unknown_through_the_real_transport(

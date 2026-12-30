@@ -30,7 +30,7 @@ NORMALIZED_CONFIG = {
         "advisory_categories": ["style", "consistency", "docs"],
     },
     "github": {
-        "post_mode": "review",
+        "post_mode": "comment",
         "human_reviewers": [],
         # Deliberate: the default exclude list grew (#113), and docs review with code (#169).
         "paths": {"include": [], "exclude": list(PathSettings().exclude),
@@ -125,7 +125,7 @@ def test_review_snapshots_config_and_reports_persisted_delivery(
     assert result["head_sha"] == SHA
     assert result["scrutare_version"] == "2026.10.2"
     assert result["verdict"] == "approve"
-    assert result["review"]["state"] == "APPROVED"
+    assert result["review"]["state"] == "COMMENTED"
     assert result["panel_status"] == "complete"
     assert result["accounting_complete"]
     assert (Path(result["run_dir"]) / "result.json").read_bytes() == captured.out.encode()
@@ -159,6 +159,89 @@ def test_review_snapshots_config_and_reports_persisted_delivery(
         b"diff --git a/a.py b/a.py\n"
         b"--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
     )
+
+
+def test_no_post_returns_the_rendered_review_without_a_delivery(tmp_path, monkeypatch, capsys, gh):
+    from test_panel import finding
+
+    from scrutare.replay import replay_run
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    install(monkeypatch, {"security": (finding(file="a.py"),)})
+    assert cli_main(["review", "--pr", "12", "--no-post"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    result = json.loads(output.out)
+    run = Path(result["run_dir"])
+    assert (run / "result.json").read_bytes() == output.out.encode()
+    assert result["status"] == "preview" and "review" not in result
+    assert result["head_sha"] == result["preview"]["commit_id"] == SHA
+    assert result["verdict"] == "changes_requested"
+    assert result["preview"]["event"] == "COMMENT"
+    comment, = result["preview"]["comments"]
+    assert (comment["path"], comment["line"]) == ("a.py", 1)
+    assert "Problem" in comment["body"]
+    assert not (run / "posting.json").exists() and not (run / "review-payload.json").exists()
+    assert (run / "artifacts.json").is_file()
+    replay = replay_run(run)
+    assert replay.exit_code == 0 and replay.posting.status == "absent"
+
+
+@pytest.mark.parametrize("delivery", [[], ["--no-post"]])
+def test_expected_head_without_retry_rejects_a_new_revision(
+        tmp_path, monkeypatch, capsys, gh, delivery):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    _, calls, _, _ = install(monkeypatch, {})
+    stale = "0" * 40
+    assert stale != SHA
+    assert cli_main(["review", "--pr", "12", "--expected-head", stale, *delivery]) == 3
+    output = capsys.readouterr()
+    assert not output.out and "superseded" in output.err
+    assert not calls
+    assert not list(Path(".scrutare/runs").rglob("posting.json"))
+
+
+def test_no_post_rejects_reply_delivery_before_capture(gh, capsys):
+    assert cli_main(["review", "--pr", "12", "--replies-only", "--no-post"]) == 2
+    assert not gh and "--no-post" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("posted", [True, False])
+def test_replay_can_compare_comment_modes_offline(tmp_path, monkeypatch, capsys, gh, posted):
+    from test_panel import finding
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scrutare.yaml").write_bytes(VALID_CONFIG)
+    install(monkeypatch, {"security": (
+        finding(file="a.py", problem="Incorrect return"),
+        finding(file="a.py", problem="Improve naming", category="style"))})
+    assert cli_main(["review", "--pr", "12"] + ([] if posted else ["--no-post"])) == 0
+    result = json.loads(capsys.readouterr().out)
+    run = Path(result["run_dir"])
+    gh.clear()
+    (tmp_path / "scrutare.yaml").unlink()
+
+    def snapshot():
+        return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in run.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    assert cli_main(["replay", str(run)]) == 0
+    audit = json.loads(capsys.readouterr().out)
+    for mode in ("all", "blocking", "blocking"):
+        assert cli_main(["replay", str(run), "--preview", mode]) == 0
+        data = json.loads(capsys.readouterr().out)
+        preview = data.pop("preview")
+        assert data == audit
+        assert preview["commit_id"] == SHA and preview["event"] == "COMMENT"
+        assert len(preview["comments"]) == (2 if mode == "all" else 1)
+        assert ("Improve naming" in preview["body"]) == (mode == "blocking")
+    assert snapshot() == before and gh == []
+
+    (run / "verdict.json").write_bytes(b"{}")
+    assert cli_main(["replay", str(run), "--preview", "blocking"]) != 0
+    assert '"preview"' not in capsys.readouterr().out
 
 
 def test_number_uses_repository_context(

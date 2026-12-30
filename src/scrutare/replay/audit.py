@@ -88,6 +88,15 @@ def _yaml_issues(run_dir: Path, policy: CapturedPolicy) -> tuple[AuditIssue, ...
                 if type(bound) is not int or bound <= 0:
                     raise ValueError
                 compare("rounds.max", bound, policy.round_limit)
+        raw_verdict = data.get("verdict", {})
+        if isinstance(raw_verdict, dict):
+            for key in ("require_anchor_evidence", "require_failure_path",
+                        "require_statement_quotes", "escalate_dropped_blockers",
+                        "require_verified_examples"):
+                required = raw_verdict.get(key, False)
+                if type(required) is not bool:
+                    raise ValueError
+                compare(f"verdict.{key}", required, getattr(policy.settings, key))
         if "verdict" in data:
             verdict = data["verdict"]
             if not isinstance(verdict, dict):
@@ -533,7 +542,7 @@ _OPTION_RECORDS = ("request_retries", "cache_breakpoints", "effort")
 def _retry_events(attempt: Path) -> int | None:
     """Resent requests in an attempt's retained streams, or None without its first stream."""
     total = 0
-    for name in ("stdout.jsonl", "correction.stdout.jsonl"):
+    for name in ("stdout.jsonl", "correction.stdout.jsonl", "deadline.stdout.jsonl"):
         if not os.path.lexists(attempt / name):
             if name == "stdout.jsonl":
                 return None
@@ -660,7 +669,7 @@ def _rail_option_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue,
                     valid = (retried or 0) == (seen or 0) and (not retried or retries > 0)
         if valid and want.effort is not None:
             # nare records the effort each invocation sent; an older file has no field.
-            for name in ("session.json", "correction-session.json"):
+            for name in ("session.json", "correction-session.json", "deadline-session.json"):
                 if not os.path.lexists(attempt / name):
                     continue
                 try:
@@ -770,7 +779,7 @@ def _capacity_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ..
                 valid = False
             else:
                 streams = []
-                for name in ("stdout.jsonl", "correction.stdout.jsonl"):
+                for name in ("stdout.jsonl", "correction.stdout.jsonl", "deadline.stdout.jsonl"):
                     if os.path.lexists(attempt / name):
                         try:
                             streams.append(read_artifact(attempt / name))
@@ -853,7 +862,8 @@ def _citation_check_issues(run_dir: Path, config_data: object) -> tuple[AuditIss
                 or os.path.lexists(attempt / CITED_READ_MAP))
 
     try:
-        findings = parse_config(json.dumps(config_data)).findings
+        config = parse_config(json.dumps(config_data))
+        findings = config.findings
     except (ConfigError, TypeError, ValueError):
         if any(carries(attempt, invocation) for attempt, invocation in invocations):
             return (AuditIssue("citation_check_config_invalid", "config.json.findings",
@@ -865,7 +875,8 @@ def _citation_check_issues(run_dir: Path, config_data: object) -> tuple[AuditIss
                                 f"{attempt.relative_to(run_dir).as_posix()}/invocation.json",
                                 "invalid")
                      for attempt, invocation in invocations if carries(attempt, invocation))
-    discovery_schema = findings_schema(evidence_version=2)
+    discovery_schema = findings_schema(evidence_version=2,
+                                       failure_path=config.verdict.require_failure_path)
     root = run_dir / "review-inputs"
     issues = []
     for attempt, invocation in invocations:
@@ -1004,15 +1015,16 @@ def _timing_issues(run_dir: Path) -> tuple[AuditIssue, ...]:
                                       artifact="result.json")
             if not isinstance(outcome, dict) or not isinstance(outcome.get("usage"), dict):
                 raise ValueError
-            corrected = os.path.lexists(attempt / "correction.stdout.jsonl")
-            streams = read_artifact(attempt / "stdout.jsonl") + b"\n" + (
-                read_artifact(attempt / "correction.stdout.jsonl") if corrected else b"")
+            extra = [attempt / name for name in ("correction.stdout.jsonl", "deadline.stdout.jsonl")
+                     if os.path.lexists(attempt / name)]
+            streams = read_artifact(attempt / "stdout.jsonl") + b"\n" + b"".join(
+                read_artifact(path) for path in extra)
             capacity = outcome.get("capacity") or {}
             if not isinstance(capacity, dict):
                 raise ValueError
             if ((timing.provider, timing.model)
                     != (document["rail"].get("provider"), document["rail"].get("model"))
-                    or timing.invocations != 1 + corrected
+                    or len(extra) > 1 or timing.invocations != 1 + len(extra)
                     or timing.tokens != outcome["usage"].get("total")
                     or timing.output_tokens != outcome["usage"].get("output")
                     or (timing.retries, timing.retry_wait_seconds) != retry_events(streams)
@@ -1036,6 +1048,66 @@ def _timing_issues(run_dir: Path) -> tuple[AuditIssue, ...]:
     return tuple(issues)
 
 
+def _batch_timeout_issues(run_dir: Path, config_data: object,
+                          configured: float) -> tuple[AuditIssue, ...]:
+    """Check each session's share against the time still available at that point.
+
+    The start clock is process-local. The saved durations bound elapsed time from
+    below and the overall review clock, when present, bounds setup overhead.
+    """
+    from scrutare.engine.batches import batch_contents
+    from scrutare.engine.timing import TIMING_FILE, SessionTiming
+    from scrutare.findings import parse_diff_sections
+
+    where = "config.json"
+    try:
+        config = parse_config(json.dumps(config_data))
+        target = config.inspection.batch_lines
+        if target is None:
+            raise ValueError
+        entry = config.personas[0]
+        owner = entry if isinstance(entry, str) else entry.name
+        where = "review-inputs/diff.patch"
+        parts = batch_contents(parse_diff_sections(read_artifact(run_dir / where)), target)
+        count = sum(name.endswith(".patch") for name in parts) or 1
+        # Attempt 2 is the final anchor correction, even when more tasks ran first.
+        shares = {"attempt-0001": count, "attempt-0002": 1}
+        shares.update({f"attempt-{i+2:04d}": count - i for i in range(1, count)})
+        sessions = _invocations(_session_records(run_dir))
+        sessions.sort(key=lambda pair: pair[0].name == "attempt-0002")
+        durations = {}
+        for attempt, _ in sessions:
+            where = (attempt / TIMING_FILE).relative_to(run_dir).as_posix()
+            timing = decode_artifact(read_artifact(run_dir / where), artifact=TIMING_FILE)
+            durations[attempt] = SessionTiming.from_dict(timing).wall_seconds
+        slack = configured
+        if os.path.lexists(run_dir / TIMING_FILE):
+            where = TIMING_FILE
+            total = decode_artifact(read_artifact(run_dir / where), artifact=TIMING_FILE)
+            if not isinstance(total, dict):
+                raise ValueError
+            slack = total["wall_seconds"] - sum(durations.values())
+        elapsed = 0.0
+        # Timing records round to milliseconds. The grants keep full precision.
+        tolerance = (len(sessions) + 1) * 0.001
+        for attempt, document in sessions:
+            where = (attempt / "invocation.json").relative_to(run_dir).as_posix()
+            seconds = document.get("timeout_seconds") if isinstance(document, dict) else None
+            if (attempt.parent != run_dir / "sessions" / owner or attempt.name not in shares
+                    or seconds is None or type(seconds) not in (int, float)
+                    or not 0 < seconds <= configured
+                    or (attempt.name == "attempt-0001" and count == 1 and seconds != configured)):
+                raise ValueError
+            remaining = seconds * shares[attempt.name]
+            available = configured - elapsed
+            if not available - slack - tolerance <= remaining <= available + tolerance:
+                raise ValueError
+            elapsed += durations[attempt]
+    except (ReplayError, OSError, ValueError, TypeError, KeyError, OverflowError):
+        return (AuditIssue("session_timeout_unrecorded", where, "invalid"),)
+    return ()
+
+
 def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ...]:
     """Bind a configured session timeout to the bound each session recorded it ran under.
 
@@ -1048,6 +1120,9 @@ def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIs
         return ()
     if type(configured) not in (int, float):
         return (AuditIssue("session_timeout_unrecorded", "config.json", "invalid"),)
+    inspection = config_data.get("inspection") if isinstance(config_data, dict) else None
+    if isinstance(inspection, dict) and inspection.get("batch_lines") is not None:
+        return _batch_timeout_issues(run_dir, config_data, configured)
     issues = []
     for attempt, document in _invocations(_session_records(run_dir)):
         recorded = document.get("timeout_seconds") if isinstance(document, dict) else None
@@ -1055,6 +1130,132 @@ def _session_timeout_issues(run_dir: Path, config_data: object) -> tuple[AuditIs
             issues.append(AuditIssue(
                 "session_timeout_unrecorded",
                 attempt.relative_to(run_dir).as_posix() + "/invocation.json", "invalid"))
+    return tuple(issues)
+
+
+def _deadline_issues(run_dir: Path, config_data: object) -> tuple[AuditIssue, ...]:
+    """Reconcile the control decision, checkpoint and the single final answer."""
+    from scrutare.engine.deadline import (
+        FINAL_PROMPT,
+        SOFT_DEADLINE,
+        checkpoint,
+        final_answer,
+        final_argv,
+    )
+    from scrutare.engine.session_output import constrained_turns, findings_schema
+    from scrutare.findings.models import finding_wire
+
+    models = config_data.get("models") if isinstance(config_data, dict) else None
+    limits = ("session_wrapup_seconds", "session_wrapup_turns", "enforce_wrapup_seconds")
+    configured = isinstance(models, dict) and any(models.get(k) is not None for k in limits)
+    config = None
+    if configured:
+        try:
+            config = parse_config(json.dumps(config_data))
+        except (ConfigError, ValueError, TypeError):
+            return (AuditIssue("deadline_config_invalid", "config.json", "invalid"),)
+    issues = []
+    for attempt, invocation in _invocations(_session_records(run_dir)):
+        where = attempt.relative_to(run_dir).as_posix()
+        has_files = any(os.path.lexists(attempt / name) for name in (
+            "deadline.json", "deadline.stdout.jsonl", "deadline-session.json",
+            "deadline.prompt.txt", "deadline.stderr.txt"))
+        if (not configured and not has_files and
+                not (isinstance(invocation, dict) and any(k in invocation for k in limits))):
+            continue
+        try:
+            if not isinstance(invocation, dict):
+                raise ValueError
+            expected = None
+            turn_limit = None
+            if config is not None and "purpose" not in invocation:
+                expected = config.models.wrapup_after(invocation["timeout_seconds"])
+                turn_limit = config.models.read_turn_limit
+            turns = invocation.get("session_wrapup_turns")
+            enforced = (expected is not None and config is not None
+                        and config.models.enforce_wrapup_seconds)
+            if (invocation.get("session_wrapup_seconds") != expected or turns != turn_limit
+                    or invocation.get("enforce_wrapup_seconds", False) is not enforced
+                    or (turns is not None and type(turns) is not int)):
+                raise ValueError
+            enabled = expected is not None or turn_limit is not None
+            if not enabled and not has_files:
+                continue
+            result = decode_artifact(read_artifact(attempt / "result.json"), artifact="result.json")
+            if not isinstance(result, dict):
+                raise ValueError
+            timed = result.get("reason") == SOFT_DEADLINE
+            if not has_files and "deadline" not in result and not timed:
+                continue
+            if (config is None or not enabled or not has_files
+                    or os.path.lexists(attempt / "correction.stdout.jsonl")):
+                raise ValueError
+            record = result["deadline"]
+            request = decode_artifact(read_artifact(attempt / "deadline.json"),
+                                      artifact="deadline.json")
+            argv = invocation["argv"]
+            namespace = result["artifact_directory"]
+            elapsed = record["elapsed_seconds"]
+            if (not isinstance(request, dict) or not isinstance(argv, list)
+                    or not isinstance(namespace, str) or not isinstance(record, dict)
+                    or type(elapsed) not in (int, float)
+                    or not 0 <= elapsed < invocation["timeout_seconds"]
+                    or request.get("elapsed_seconds") != elapsed
+                    or request.get("prompt_sha256") != sha256(FINAL_PROMPT.encode()).hexdigest()
+                    or request.get("argv") != final_argv(argv, Path(namespace))
+                    or _flag(argv, "--tools") != "read"
+                    or _flag(argv, "--session") != str(Path(namespace) / "session.json")
+                    or _flag(argv, "--schema") != str(Path(namespace) / "findings.schema.json")
+                    or "--resume" in _names(argv)
+                    or ("--prompt-file" in argv and read_artifact(
+                        attempt / "deadline.prompt.txt") != FINAL_PROMPT.encode())):
+                raise ValueError
+            # Time-only captures from earlier versions recorded no trigger.
+            trigger = record.get("trigger", "seconds" if turn_limit is None else None)
+            if (request.get("trigger") != record.get("trigger")
+                    or trigger != ("seconds" if expected is not None and elapsed >= expected
+                                   else "turns")
+                    or (trigger == "turns" and turn_limit is None)):
+                raise ValueError
+            schema = findings_schema(evidence_version=2 if config.findings.evidence == "v2" else 1,
+                                     failure_path=config.verdict.require_failure_path)
+            if decode_artifact(read_artifact(attempt / "findings.schema.json"),
+                               artifact="findings.schema.json") != schema:
+                raise ValueError
+            original = read_artifact(attempt / "stdout.jsonl")
+            recorded_root = Path(str(_flag(argv, "--root")))
+            limit = invocation["invocation_limit"]
+            first = checkpoint(original, read_artifact(attempt / "session.json"),
+                               root=recorded_root, limit=limit, version=invocation["nare_version"],
+                               contract=invocation["contract"],
+                               turn_limit=turn_limit if trigger == "turns" else None)
+            if not timed:
+                # A hard timeout or failed final answer cannot contribute findings.
+                if result["status"] != "failed" or result["findings"]:
+                    raise ValueError
+                continue
+            stdout = read_artifact(attempt / "deadline.stdout.jsonl")
+            constrained_turns(stdout, invocation["rail"].get("structured_output"))
+            decoded = final_answer(
+                stdout, read_artifact(attempt / "deadline-session.json"),
+                first=first, original=original, config=config, persona=invocation["persona"],
+                namespace=namespace, root=run_dir / "review-inputs", recorded_root=recorded_root,
+                exit_code=record["exit_code"])
+            required = {
+                "status": "partial", "output_available": True, "accounting_complete": False,
+                "nare_status": decoded.status, "stop_reason": decoded.stop_reason,
+                "session_id": decoded.session_id, "exit_code": decoded.exit_code,
+                "persona": invocation["persona"], "invocation_limit": limit,
+                "overshoot_tokens": max(0, decoded.usage.total - limit),
+                "usage": decoded.usage.to_dict(),
+                "findings": [finding_wire(f) for f in decoded.findings],
+            }
+            if json.dumps({k: result[k] for k in required}, sort_keys=True) != json.dumps(
+                    required, sort_keys=True):
+                raise ValueError
+        except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError,
+                RecursionError, OverflowError):
+            issues.append(AuditIssue("deadline_disagrees", f"{where}/deadline.json", "invalid"))
     return tuple(issues)
 
 
@@ -1161,7 +1362,7 @@ def _protocol_correction_issues(run_dir: Path, config_data: object) -> tuple[Aud
 
 
 def _answer_correction_issues(run_dir: Path, config_data: object, *,
-                             protocol: bool = False) -> tuple[AuditIssue, ...]:
+                             protocol: bool = False, trace: bool = False) -> tuple[AuditIssue, ...]:
     """Recompute each discovery session's citation correction from its retained evidence.
 
     Whether a correction was owed, which defects it named, its prompt, schema and argv, and
@@ -1170,7 +1371,13 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
     the runtime reconciles them. Runs that never opted in and carry no record are not
     audited, so earlier bundles replay as before.
     """
-    from scrutare.engine.session_output import _decode_evidence, _findings, findings_schema
+    from scrutare.engine.deadline import TRACE_TIMEOUT
+    from scrutare.engine.session_output import (
+        _decode_evidence,
+        _findings,
+        findings_schema,
+        interrupted_trace,
+    )
     from scrutare.findings.citation_correction import (
         apply_citation_correction,
         citation_correction_prompt,
@@ -1185,9 +1392,15 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
         protocol_defects,
         same_json,
     )
+    from scrutare.findings.trace_correction import (
+        match_trace_lines,
+        trace_defects,
+        trace_repair_request,
+    )
 
-    key = "protocol_correction" if protocol else "citation_correction"
-    stem = "protocol-correction" if protocol else "citation-correction"
+    key = ("trace_correction" if trace else
+           "protocol_correction" if protocol else "citation_correction")
+    stem = key.replace("_", "-")
     attempts = _session_records(run_dir)
     names = (stem + ".json", "correction.stdout.jsonl")
 
@@ -1205,16 +1418,18 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
 
     def has_record(attempt: Path) -> bool:
         result = document(attempt / "result.json")
-        if not protocol and isinstance(result, dict) and "protocol_correction" in result:
-            return "citation_correction" in result
-        if protocol and isinstance(result, dict) and "citation_correction" in result:
-            return "protocol_correction" in result
+        if isinstance(result, dict) and any(name in result for name in (
+                "citation_correction", "protocol_correction", "trace_correction")):
+            return key in result or os.path.lexists(attempt / (stem + ".json"))
+        if trace:
+            return os.path.lexists(attempt / (stem + ".json"))
         return (any(os.path.lexists(attempt / name) for name in names)
                 or (isinstance(result, dict) and key in result))
 
     try:
         config = parse_config(json.dumps(config_data))
-        opted_in: bool | None = (config.findings.protocol_correction if protocol
+        opted_in: bool | None = (config.findings.trace_correction if trace
+                                 else config.findings.protocol_correction if protocol
                                  else config.findings.citation_correction
                                  and not config.findings.protocol_correction)
     except (ConfigError, TypeError, ValueError):
@@ -1239,7 +1454,8 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                                  tuple(f["filename"] for f in files))
         except (OSError, ValueError, TypeError, KeyError):
             return (AuditIssue(key + "_disagrees", "review-inputs", "invalid"),)
-    discovery_schema = findings_schema(evidence_version=2)
+    discovery_schema = findings_schema(evidence_version=2,
+                                       failure_path=config.verdict.require_failure_path)
     capped = any(rail.max_output_tokens is not None for rail in
                  (config.models.default, *(r for _, r in config.models.overrides)))
     fields = ("input", "output", "cache_read", "cache_write")
@@ -1269,7 +1485,8 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
         if (not isinstance(record, dict) or set(record) != set(_UNOFFERED)
                 or type(record["offered"]) is not bool or type(record["defects"]) is not int
                 or (record["outcome"] is None) == record["offered"]
-                or (record["offered"] and record["outcome"] not in _OUTCOMES)
+                or (record["offered"] and record["outcome"] not in _OUTCOMES
+                    and not (trace and record["outcome"] in ("retained", "timed_out")))
                 or (not record["offered"] and record != _UNOFFERED)
                 or not (record["exit_code"] is None or type(record["exit_code"]) is int)
                 or not isinstance(persona, str) or not isinstance(namespace, str)
@@ -1284,7 +1501,8 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                 if not isinstance(original_schema, dict):
                     raise ValueError
                 # Refused when the recorded task digest disagrees, whichever way it was given.
-                context = protocol_context(original_schema, _task_prompt(attempt, invocation))
+                context = protocol_context(original_schema, _task_prompt(attempt, invocation),
+                                           failure_path=config.verdict.require_failure_path)
                 if context.kind != "discovery":
                     from scrutare.findings.models import artifact_data
                     number = int(attempt.name.rsplit("-", 1)[1])
@@ -1297,10 +1515,10 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                             raise ValueError("protocol correction: assessment pool disagrees")
                     else:
                         initial = document(run_dir / "assessment.json")
-                        trace = document(run_dir / "debate.json")
-                        if not isinstance(initial, dict) or not isinstance(trace, dict):
+                        debate = document(run_dir / "debate.json")
+                        if not isinstance(initial, dict) or not isinstance(debate, dict):
                             raise ValueError("protocol correction: discussion pool missing")
-                        round_record = trace["rounds"][number - 3]
+                        round_record = debate["rounds"][number - 3]
                         identifiers = round_record["candidate_ids"]
                         candidates = initial["candidates"]
                         expected_pool = [f for f in candidates if f["candidate_id"] in identifiers]
@@ -1332,16 +1550,35 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
         refusal: dict[str, object] | None = None
         if (first is not None and first.status == "done" and first.usage.total < limit
                 and not (capped and first.cut_off)
-                and (not protocol or (first.nare_version == invocation.get("nare_version")
+                and (not (protocol or trace)
+                     or (first.nare_version == invocation.get("nare_version")
                      and first.contract == invocation.get("contract")
                      and not (first.stop_reason == "budget" and not first.partial)))):
             try:
-                parse(first.output)
+                parsed = parse(first.output)
+                if (trace and first.stop_reason == "end_turn"
+                        and isinstance(outcome.get("citation_check"), dict)
+                        and outcome["citation_check"].get("outcome") in ("passed", "corrected")
+                        and same_json(first.output, first.saved_output)):
+                    if config.findings.match_trace_lines:
+                        parsed = match_trace_lines(
+                            parsed, config.verdict, root,
+                            match_deleted_lines=config.findings.match_deleted_lines,
+                            match_deleted_blocks=config.findings.match_deleted_blocks,
+                            match_off_patch_lines=config.findings.match_off_patch_lines)
+                        if (not record["offered"] and outcome.get("status") != "failed"
+                                and not same_json(outcome.get("findings"),
+                                                  [finding_wire(f) for f in parsed])):
+                            issues.append(AuditIssue(key + "_disagrees",
+                                                     f"{where}/result.json", "invalid"))
+                    defects = trace_defects(parsed, config.verdict) or None
+                    if defects:
+                        refusal = {"reason": "insufficient_evidence", "citation_reason": None}
             except CitationValidationError as error:
                 refusal = {"reason": "citation_validation", "citation_reason": error.reason}
             except (ValueError, TypeError, KeyError):
                 refusal = {"reason": "protocol", "citation_reason": None}
-            if refusal is not None:
+            if refusal is not None and not trace:
                 if context is not None:
                     if json.dumps(first.output, sort_keys=True) == json.dumps(
                             first.saved_output, sort_keys=True):
@@ -1364,11 +1601,25 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                                      f"{where}/{missing}", "incomplete"))
             continue
         request = document(attempt / (stem + ".json"))
-        prompt = (protocol_correction_prompt(defects, context) if context is not None
-                  else citation_correction_prompt(defects))
+        if trace:
+            repair = trace_repair_request(
+                defects, parsed, root, strict=config.verdict.require_statement_quotes,
+                recorded_prompt=request.get("prompt") if isinstance(request, dict) else None)
+            prompt, schema = repair.prompt, repair.schema
+        elif context is not None:
+            prompt, schema = protocol_correction_prompt(defects, context), context.schema
+        else:
+            prompt = citation_correction_prompt(defects)
+            schema = citation_correction_schema(defects)
+        # An evidence repair can only edit references to already checked sources.
+        # The read/check flags apply to the original discovery schema, never the repair.
+        shared = [n for n in _SHARED_FLAGS if not trace or n != "--max-corrections"]
+        flags = [n for n in _names(first_argv) if not trace or n not in _CHECK_FLAGS]
         argv = request.get("argv") if isinstance(request, dict) else None
+        cap = config.findings.trace_correction_timeout_seconds if trace else None
         valid = (isinstance(request, dict) and isinstance(argv, list)
-                 and request.get("defects") == [defect.to_dict() for defect in defects]
+                 and same_json(request.get("timeout_seconds"), cap)
+                 and same_json(request.get("defects"), [defect.to_dict() for defect in defects])
                  and request.get("refusal") == refusal and request.get("prompt") == prompt
                  and request.get("prompt_sha256") == sha256(prompt.encode()).hexdigest()
                  and request.get("max_turns") == 1 and request.get("invocation_limit") == limit
@@ -1379,7 +1630,8 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                       and _own_file(argv, "--prompt-file", stem + ".prompt.txt")
                       and raw(attempt / (stem + ".prompt.txt")) == prompt.encode("utf-8"))
                  and _flag(argv, "--tools") == "none" and _flag(argv, "--max-turns") == "1"
-                 and all(_flag(argv, name) == _flag(first_argv, name) for name in _SHARED_FLAGS)
+                 and all(_flag(argv, name) == _flag(first_argv, name) for name in shared)
+                 and (not trace or _flag(argv, "--max-corrections") == "1")
                  and _prefixed(argv, "--model=") == _prefixed(first_argv, "--model=")
                  and len(_prefixed(argv, "--model=")) == 1
                  # The same system prompt as the session: its text, or its retained file.
@@ -1391,7 +1643,7 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                       and _flag(argv, "--system-file") == _flag(first_argv, "--system-file"))
                  and ("--stream" in argv) == ("--stream" in first_argv)
                  # Exactly the session's own flags, plus the resume: nothing added or dropped.
-                 and sorted(_names(argv)) == sorted([*_names(first_argv), "--resume"])
+                 and sorted(_names(argv)) == sorted([*flags, "--resume"])
                  # The correction is one tool-free answer turn and takes no final turn.
                  and _flag(argv, "--budget-wrapup") == (
                      "off" if "--budget-wrapup" in _names(first_argv) else None)
@@ -1399,9 +1651,7 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                  and _flag(argv, "--session") == str(Path(namespace) / "correction-session.json")
                  and _flag(argv, "--schema")
                  == str(Path(namespace) / (stem + ".schema.json"))
-                 and (same_json(document(attempt / (stem + ".schema.json")), context.schema)
-                      if context is not None else document(attempt / (stem + ".schema.json"))
-                      == citation_correction_schema(defects)))
+                 and same_json(document(attempt / (stem + ".schema.json")), schema))
         if not valid:
             issues.append(AuditIssue(key + "_disagrees",
                                      f"{where}/{stem}.json", "invalid"))
@@ -1420,11 +1670,31 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                     and same_json(outcome.get("usage"), first.usage.to_dict())):
                 issues.append(AuditIssue(key + "_disagrees", f"{where}/result.json", "invalid"))
             continue
+        if trace and record["outcome"] == "timed_out":
+            try:
+                retained = interrupted_trace(first, parsed, correction)
+                valid = (cap is not None and record["exit_code"] is None
+                         and outcome.get("status") == "partial"
+                         and outcome.get("reason") == TRACE_TIMEOUT
+                         and outcome.get("accounting_complete") is False
+                         and outcome.get("output_available") is True
+                         and outcome.get("session_id") == first.session_id
+                         and outcome.get("nare_status") == first.status
+                         and outcome.get("stop_reason") == first.stop_reason
+                         and same_json(outcome.get("usage"), retained.usage.to_dict())
+                         and outcome.get("overshoot_tokens") == max(0, retained.usage.total - limit)
+                         and same_json(outcome.get("findings"), [finding_wire(f) for f in parsed]))
+            except (ValueError, TypeError, KeyError, OverflowError):
+                valid = False
+            if not valid:
+                issues.append(AuditIssue(key + "_disagrees", f"{where}/result.json", "invalid"))
+            continue
         expected, findings, rejected, usage = "failed", None, None, None
+        repair_incomplete = False
         second = None
         if record["exit_code"] is not None:
             try:
-                if protocol:
+                if protocol or trace:
                     from scrutare.engine.session_output import constrained_turns
                     mode = _flag(first_argv, "--structured-output")
                     if mode is not None and not isinstance(mode, str):
@@ -1441,10 +1711,22 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
             invalid_terminal = (protocol and second.status in ("done", "blocked")
                                 and second.stop_reason == "budget" and not second.partial)
             expected = "failed" if invalid_terminal else "no_answer"
+            if trace and (second.status == "done" and capped and second.cut_off
+                          or second.status == "error"
+                          and second.stop_reason in ("max_turns", "schema_violation", "budget")):
+                repair_incomplete = True
+                expected, findings = "retained", [finding_wire(f) for f in parsed]
             if (not invalid_terminal and second.status == "done"
                     and not (capped and second.cut_off)):
                 try:
-                    if context is not None:
+                    if trace:
+                        corrected = repair.resolve(
+                            parsed, defects, second.output, second.saved_output, root,
+                            strict=config.verdict.require_statement_quotes,
+                            match_blank_lines=config.findings.match_blank_lines,
+                            match_off_patch_lines=config.findings.match_off_patch_lines,
+                            reads=first.reads if config.findings.match_corrected_lines else ())
+                    elif context is not None:
                         corrected = parse(second.output)
                         parse(second.saved_output)
                     else:
@@ -1457,22 +1739,29 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                     expected, rejected = "refused", "citation_validation"
                 except (ValueError, TypeError, KeyError):
                     expected, rejected = "refused", "protocol"
+                if trace and expected == "refused":
+                    expected, findings = "retained", [finding_wire(f) for f in parsed]
         status, reason = outcome.get("status"), outcome.get("reason")
         recorded_usage = outcome.get("usage")
         same_usage = (usage is not None and isinstance(recorded_usage, dict)
                       and all(recorded_usage.get(f) == getattr(usage, f) for f in fields))
-        if protocol and usage is not None:
+        if (protocol or trace) and usage is not None:
             same_usage = same_json(recorded_usage, usage.to_dict())
-        if record["outcome"] == "corrected":
-            valid = (expected == "corrected" and status in ("complete", "partial")
+        if record["outcome"] in ("corrected", "retained"):
+            valid = (expected == record["outcome"] and status in ("complete", "partial")
                      and outcome.get("findings") == findings and same_usage)
-            if protocol:
+            if protocol or trace:
                 valid = (valid and second is not None and usage is not None
-                         and status == ("partial" if second.partial else "complete")
-                         and reason == ("budget" if second.partial else "done")
+                         and status == ("partial" if repair_incomplete or second.partial
+                                        else "complete")
+                         and reason == ("stopped_early" if repair_incomplete else
+                                        "budget" if second.partial else "done")
                          and type(outcome.get("overshoot_tokens")) is int
                          and outcome.get("overshoot_tokens") == max(0, usage.total - limit)
-                         and outcome.get("accounting_complete") is True
+                         and outcome.get("accounting_complete") is (
+                             second.status != "error" or second.stop_reason == "budget"
+                             or trace and second.stop_reason == "max_turns"
+                             and first.turns is not None and second.turns == first.turns + 2)
                          and outcome.get("output_available") is True
                          and outcome.get("nare_status") == second.status
                          and outcome.get("stop_reason") == second.stop_reason
@@ -1483,7 +1772,7 @@ def _answer_correction_issues(run_dir: Path, config_data: object, *,
                      and outcome.get("findings") == [] and same_usage)
         elif record["outcome"] == "no_answer":
             valid = (expected == "no_answer" and status == "failed"
-                     and reason == (refusal or {}).get("reason")
+                     and reason == ("protocol" if trace else (refusal or {}).get("reason"))
                      and outcome.get("findings") == []
                      and same_usage)
         else:
@@ -1684,7 +1973,9 @@ def _artifact_checks(run_dir: Path, config_data: object
         verify_artifact_check,
     )
     record = run_dir / ARTIFACT_CHECK_FILE
-    if not record.exists() and not record.is_symlink():
+    inspection = config_data.get("inspection") if isinstance(config_data, dict) else None
+    if (not record.exists() and not record.is_symlink()
+            and not (isinstance(inspection, dict) and inspection.get("targeted"))):
         return (), ()
     try:
         config = parse_config(json.dumps(config_data))
@@ -1696,6 +1987,96 @@ def _artifact_checks(run_dir: Path, config_data: object
     except ArtifactCheckError:
         return (), (AuditIssue("artifact_check_disagrees", "artifact-check.json",
                                "incomplete"),)
+
+
+def _dropped_blockers(run_dir: Path, policy: CapturedPolicy,
+                      findings: tuple[MergedFinding, ...], grouping: Grouping, *,
+                      match_reanchored_lines: bool) -> int:
+    """Rebuild the anchor decision from the original wave and the correction attempts."""
+    from scrutare.engine.deadline import RETAINED_DEADLINES
+    from scrutare.engine.reanchor import make_reanchor_requests, parse_reanchor_output
+    from scrutare.engine.session_output import _decode_evidence
+    from scrutare.findings.anchors import parse_diff
+    from scrutare.findings.dedupe import dedupe_findings
+    from scrutare.findings.models import artifact_data, finding_wire, parse_finding
+    from scrutare.findings.verification import ReanchorCorrection, check_anchors, finish_reanchor
+
+    def record(path: Path) -> dict[str, Any]:
+        value = decode_artifact(read_artifact(path), artifact=path.name)
+        if not isinstance(value, dict):
+            raise ValueError
+        return value
+
+    if not (policy.settings.escalate_dropped_blockers or match_reanchored_lines):
+        return 0
+    if (not findings and os.path.lexists(run_dir / "noop.json")
+            and not os.path.lexists(run_dir / "panel.json") and not _session_records(run_dir)):
+        return 0
+    try:
+        panel = record(run_dir / "panel.json")
+        wave = record(run_dir / "fanout.json")["result"]
+        if panel["strategy"] != "panel" or wave != panel["initial"]["result"]:
+            raise ValueError
+        originals = []
+        for outcome in wave["outcomes"]:
+            timed = outcome["status"] == "partial" and outcome["reason"] in RETAINED_DEADLINES
+            if (outcome["status"] not in ("complete", "partial") or not outcome["output_available"]
+                    or not (outcome["accounting_complete"] or timed)):
+                continue
+            for item in outcome["findings"]:
+                if item["persona"] != outcome["persona"]:
+                    raise ValueError
+                originals.append(parse_finding(
+                    {k: v for k, v in item.items() if k != "persona"},
+                    persona=outcome["persona"], evidence_version=2, artifact=True))
+        diff = read_artifact(run_dir / "review-inputs" / "diff.patch")
+        check = check_anchors(originals, parse_diff(diff))
+        attempts = {p.parent.name: p for p in _session_records(run_dir)
+                    if p.name == "attempt-0002"}
+        if set(attempts) != {f.persona for f in check.reanchor_requests}:
+            raise ValueError
+        corrections: list[ReanchorCorrection] = []
+        for entry in panel["corrections"]:
+            result = entry["result"]
+            persona = result["persona"]
+            path = attempts.pop(persona)
+            attempt = record(path / "result.json")
+            requests = make_reanchor_requests(tuple(
+                f for f in check.reanchor_requests if f.persona == persona))
+            if (attempt["purpose"] != "reanchor" or attempt["requests"] != entry["requests"]
+                    or attempt["requests"] != artifact_data(requests)
+                    or any(attempt[k] != v for k, v in result.items())):
+                raise ValueError
+            if not attempt["output_available"]:
+                if attempt["corrections"]:
+                    raise ValueError
+                continue
+            # Summary rows omit v2 evidence. Bind the actual request IDs to the
+            # complete original claims, including visually identical comments.
+            invocation = record(path / "invocation.json")
+            root = _flag(invocation["argv"], "--root")
+            if not isinstance(root, str):
+                raise ValueError
+            evidence = _decode_evidence(
+                read_artifact(path / "stdout.jsonl"), read_artifact(path / "session.json"),
+                exit_code=attempt["exit_code"], expected_limit=invocation["invocation_limit"],
+                expected_root=Path(root))
+            parsed = parse_reanchor_output(evidence.output, requests)
+            for item, correction in zip(attempt["corrections"], parsed, strict=True):
+                original = finding_wire(correction.original)
+                del original["candidate_id"], original["evidence"]
+                if item != {"original": original, "anchor": artifact_data(correction.anchor)}:
+                    raise ValueError
+            corrections.extend(parsed)
+        verified = finish_reanchor(
+            check, corrections, trace_policy=policy.settings if match_reanchored_lines else None,
+            root=run_dir / "review-inputs")
+        if (attempts or artifact_data(verified) != panel["verification"]
+                or dedupe_findings(verified.accepted, grouping=grouping) != findings):
+            raise ValueError
+        return verified.dropped_blockers(policy.settings)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise ReplayError("panel: captured anchor decisions disagree") from None
 
 
 def replay_run(run_dir: Path) -> ReplayResult:
@@ -1739,6 +2120,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
               + _proxy_num_retries_issues(run_dir, config_data)
               + _rail_option_issues(run_dir, config_data)
               + _session_timeout_issues(run_dir, config_data)
+              + _deadline_issues(run_dir, config_data)
               + _capacity_issues(run_dir, config_data)
               + _timing_issues(run_dir)
               + _native_recovery_issues(run_dir)
@@ -1746,7 +2128,8 @@ def replay_run(run_dir: Path) -> ReplayResult:
               + _citation_check_issues(run_dir, config_data)
               + _prompt_input_issues(run_dir)
               + _citation_correction_issues(run_dir, config_data)
-              + _protocol_correction_issues(run_dir, config_data))
+              + _protocol_correction_issues(run_dir, config_data)
+              + _answer_correction_issues(run_dir, config_data, trace=True))
     posting = inspect_posting(run_dir)
     posted_sha256 = posting.verdict_sha256
     raw = None
@@ -1768,9 +2151,15 @@ def replay_run(run_dir: Path) -> ReplayResult:
         ), policy.default_strategy)
     unresolved: tuple[str, ...] = ()
     degradation = None
+    checks, check_issues = _artifact_checks(run_dir, config_data)
+    issues += check_issues
     if isinstance(config_data, dict) and "findings" in config_data:
         config = parse_config(json.dumps(config_data))
-        if config.findings.assessment.enabled:
+        # When discovery produced no model answer, only the independently
+        # reproduced file checks can stand. No assessor was invoked.
+        checks_only = (saved.none_finished and not findings and checks
+                       and not os.path.lexists(run_dir / "assessment.json"))
+        if config.findings.assessment.enabled and not checks_only:
             from scrutare.engine.assessment import AssessmentResult, parse_assessments
             from scrutare.findings.models import finding_from_artifact
             try:
@@ -1825,12 +2214,13 @@ def replay_run(run_dir: Path) -> ReplayResult:
                 pass
             except (OSError, ValueError, TypeError, KeyError):
                 raise ReplayError("assessment: captured policy or evidence disagrees") from None
-    checks, check_issues = _artifact_checks(run_dir, config_data)
-    issues += check_issues
+    dropped = 0 if saved.none_finished else _dropped_blockers(
+        run_dir, policy, findings, grouping,
+        match_reanchored_lines=evidence_version == 2 and config.findings.match_reanchored_lines)
     verdict = derive_verdict(findings, policy.settings, exhaustion=exhaustion,
                              evidence_version=evidence_version, unresolved_candidates=unresolved,
                              degradation=degradation, missing=saved.missing,
-                             none_finished=saved.none_finished,
+                             none_finished=saved.none_finished, dropped_blockers=dropped,
                              grouping=grouping, checks=checks)
     candidate_bytes = verdict.to_bytes()
     identical = saved.raw == candidate_bytes

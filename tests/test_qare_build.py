@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
+from nare_pin import RELEASE
 
 ROOT = Path(__file__).parents[1]
 
@@ -16,13 +17,27 @@ ROOT = Path(__file__).parents[1]
 def test_qa_build_uses_the_pinned_runtime_without_cloning():
     dockerfile = (ROOT / "qa.Dockerfile").read_text()
     assert "git clone" not in dockerfile
+    assert not re.search(r"(?:FROM |--from=)ghcr\.io/vividynamics/nare[:@]", dockerfile)
     assert re.search(
-        r"^COPY --from=ghcr\.io/vividynamics/scrutare:[\d.]+"
-        r"@sha256:[0-9a-f]{64} /opt/nare /opt/nare$",
+        r"^FROM ghcr\.io/vividynamics/qare-core:[0-9.]+@sha256:[0-9a-f]{64} AS nare-source$",
         dockerfile, re.MULTILINE,
     )
+    assert f"nare-{RELEASE}-py3-none-any.whl" in dockerfile
+    assert "--require-hashes -r /tmp/nare-requirements.txt" in dockerfile
+    assert "uv venv --python /usr/local/bin/python /opt/nare" in dockerfile
+    assert "uv pip check --python /opt/nare/bin/python" in dockerfile
     assert 'test "$(/opt/nare/bin/nare --version)" = "$NARE_RELEASE"' in dockerfile
     assert "SCRUTARE_TEST_NARE_EXECUTABLE=/opt/nare/bin/nare" in dockerfile
+
+
+def test_qa_build_includes_only_the_tracked_priority_skill_inputs():
+    rules = (ROOT / "qa.Dockerfile.dockerignore").read_text().splitlines()
+    prefix = ".agents/skills/scrutare-priorities/"
+    assert ".agents" in rules
+    assert {line for line in rules if line.startswith("!" + prefix)} == {
+        "!" + prefix + item for item in (
+            "SKILL.md", "agents/openai.yaml", "assets/example.yaml", "scripts/preview.py")
+    }
 
 
 def _assert_trigger_guard(caller):
@@ -60,10 +75,23 @@ def test_pr_planner_groups_three_criteria_and_judges_each_separately():
     assert inputs.get("verify-batch-size", "1") == "1"
 
 
+def test_planner_omits_the_generated_nare_lock_but_the_qa_build_uses_it():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    lock = ".qa/nare-requirements.txt"
+    assert inputs.get("planner-diff-exclude") == lock
+    assert f"COPY {lock} /tmp/nare-requirements.txt" in (ROOT / "qa.Dockerfile").read_text()
+
+
 def test_grouped_planning_leaves_room_for_the_answer_after_reasoning():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     inputs = workflow["jobs"]["qare"]["with"]
-    assert inputs.get("max-output-tokens") == "32768"
+    assert inputs.get("max-output-tokens") == (
+        "${{ github.event_name == 'pull_request' && "
+        "(github.event.pull_request.additions >= 10000 || "
+        "github.event.pull_request.deletions >= 10000) "
+        "&& '24576' || '32768' }}"
+    )
     assert inputs.get("nare-context-window") == "262144"
 
 

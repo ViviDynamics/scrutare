@@ -1,22 +1,100 @@
 """Pure verdict derivation and canonical serialization of surviving evidence."""
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from scrutare.config import Category, Strategy, VerdictSettings
 from scrutare.findings.dedupe import GROUPINGS, Grouping, MergedFinding
-from scrutare.findings.models import FindingError
+from scrutare.findings.evidence import MAX_ANCHOR_LINES as MAX_ANCHOR_LINES
+from scrutare.findings.models import Anchor, Finding, FindingError, TracedEvidence
 
 # The attribution of a finding a deterministic check raised before the panel, not a model.
 # The colon keeps it apart from every persona name, which is a lowercase slug.
 CHECK_PERSONA = "check:artifacts"
+CODE_CHECK_PERSONA = "check:code"
+CHECK_PERSONAS = (CHECK_PERSONA, CODE_CHECK_PERSONA)
+_PLACEHOLDERS = {"", "-", "unknown", "tbd", "n/a", "not applicable", "unspecified", "none"}
+_EXAMPLE = re.compile(
+    r"""\b\w+\([^()\n]*\)|["'][^"'\n]*["']|\[[^\[\]\n]*\]|\{[^{}\n]*\}|"""
+    r"""\b(?:\d+|null|true|false|None|True|False)\b"""
+)
+
+
+def trace_claim(evidence: TracedEvidence) -> bool:
+    """A reference-only correction may never create a missing input, step or effect."""
+    effects = {" ".join(step.effect.casefold().split()).strip(" .!?")
+               for step in evidence.failure_path}
+    return (bool(_EXAMPLE.search(evidence.trigger))
+            and len(effects) == len(evidence.failure_path) >= 2
+            and not effects.intersection(_PLACEHOLDERS))
+
+
+_STRUCTURAL = re.compile(
+    r"(?:}\s*)?(?:try|finally|else|except|catch(?:\s*\([^()]*\))?)"
+    r"\s*[:{]?\s*(?:(?:#|//).*|/\*.*\*/)?"
+)
+
+
+def statement_quote(statement: str) -> bool:
+    """Exclude standalone scaffolding. A line match still cannot prove its claimed effect."""
+    line = statement.strip()
+    return (bool(re.search(r"\w", line))
+            and not line.startswith(("# ", "#\t", "##", "//", "-- "))
+            and not (line.startswith("/*") and line.endswith("*/"))
+            and not _STRUCTURAL.fullmatch(line))
+
+
+def _traced(evidence: TracedEvidence, anchor: Anchor, require_statement_quotes: bool) -> bool:
+    """Check the form and exact locations of the account. Effects remain assertions."""
+    if not trace_claim(evidence):
+        return False
+    locations = set()
+    for step in evidence.failure_path:
+        if not 1 <= step.citation <= len(evidence.citations) or step.matched_line is None:
+            return False
+        citation = evidence.citations[step.citation - 1]
+        location = citation.side, citation.path, step.matched_line
+        if (citation.validation != "valid"
+                or citation.end_line - citation.start_line >= MAX_ANCHOR_LINES
+                or not citation.start_line <= step.matched_line <= citation.end_line
+                or (require_statement_quotes and not statement_quote(step.statement))
+                or not re.search(r"\w", step.statement) or location in locations):
+            return False
+        locations.add(location)
+    return ("head" if anchor.side == "RIGHT" else "base", anchor.file, anchor.line) in locations
+
+
+def specific_claim(source: Finding) -> bool:
+    evidence = source.evidence
+    if evidence is None:
+        return False
+    fields = [" ".join(value.casefold().split()).strip(" .!?") for value in (
+        evidence.trigger, evidence.expected, evidence.observed, evidence.impact)]
+    return fields[1] != fields[2] and not any(value in _PLACEHOLDERS for value in fields)
+
+
+def supported(source: Finding, *, failure_path: bool = False,
+              require_statement_quotes: bool = False) -> bool:
+    """Require a specific failure account and a narrow reference to this source's anchor."""
+    evidence = source.evidence
+    if evidence is None or not specific_claim(source):
+        return False
+    anchor = source.anchor
+    if failure_path or require_statement_quotes:
+        return isinstance(evidence, TracedEvidence) and _traced(
+            evidence, anchor, require_statement_quotes)
+    return any(c.validation == "valid" and c.path == anchor.file
+               and c.side == ("head" if anchor.side == "RIGHT" else "base")
+               and c.start_line <= anchor.line <= c.end_line
+               and c.end_line - c.start_line < MAX_ANCHOR_LINES for c in evidence.citations)
 
 
 def is_check(group: MergedFinding) -> bool:
-    """Whether a finding group came from the deterministic artifact check."""
-    return all(source.persona == CHECK_PERSONA and source.evidence is None
+    """Whether a finding group came from a deterministic check."""
+    return all(source.persona in CHECK_PERSONAS and source.evidence is None
                for source in group.sources)
 
 
@@ -134,6 +212,7 @@ class Verdict:
     # from the model findings, so they carry no evidence contract and never reach the
     # findings.json the panel produced; the verdict records them first in its findings.
     checks: tuple[MergedFinding, ...] = ()
+    dropped_blockers: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.checks, tuple) or any(
@@ -141,7 +220,7 @@ class Verdict:
                 for group in self.checks):
             raise FindingError("checks: expected evidence-free deterministic check findings")
         if isinstance(self.findings, tuple) and any(
-                source.persona == CHECK_PERSONA for group in self.findings
+                source.persona in CHECK_PERSONAS for group in self.findings
                 if isinstance(group, MergedFinding) for source in group.sources):
             raise FindingError("findings: a check finding belongs in checks")
         if not isinstance(self.grouping, str) or self.grouping not in GROUPINGS:
@@ -187,18 +266,42 @@ class Verdict:
             raise FindingError("assessment: expected distinct v2 unresolved identifiers")
         if not isinstance(self.config, VerdictSettings):
             raise FindingError("config: expected VerdictSettings")
+        if (type(self.dropped_blockers) is not int or self.dropped_blockers < 0
+                or self.dropped_blockers and (version != 2 or self.none_finished
+                                             or not self.config.escalate_dropped_blockers)):
+            raise FindingError("dropped_blockers: invalid count or policy")
         if self.exhaustion is not None and not isinstance(self.exhaustion, Exhaustion):
             raise FindingError("exhaustion: expected Exhaustion or None")
         if self.degradation is not None and (
                 not isinstance(self.degradation, Degradation) or version != 2):
             raise FindingError("degraded: expected a v2 Degradation or None")
 
-    def _blocking_categories(self, finding: MergedFinding) -> tuple[Category, ...]:
+    def blocking_categories(self, finding: MergedFinding) -> tuple[Category, ...]:
+        """Categories that make this group blocking under the recorded verdict policy."""
+        require = self.config.require_anchor_evidence and not is_check(finding)
+        # A discovery session cannot certify its own example. The offline comparison
+        # issues a separate decision and never rewrites this review.
+        if require and self.config.require_verified_examples:
+            return ()
         return tuple(
             category
             for category in finding.categories
             if category in self.config.blocking_categories
+            and (not require or any(
+                s.category == category
+                and supported(s, failure_path=self.config.require_failure_path,
+                              require_statement_quotes=self.config.require_statement_quotes)
+                for s in finding.sources))
         )
+
+    @property
+    def insufficient_evidence(self) -> bool:
+        """A potential blocker with no qualifying evidence should go to a person."""
+        if self.dropped_blockers:
+            return True
+        return self.config.require_anchor_evidence and any(
+            set(group.categories).intersection(self.config.blocking_categories)
+            and not self.blocking_categories(group) for group in self.findings)
 
     @property
     def verdict(self) -> Literal["approve", "changes_requested", "escalated"]:
@@ -209,16 +312,17 @@ class Verdict:
         """
         if self.exhaustion is not None or self.unresolved_candidates:
             return "escalated"
-        if any(self._blocking_categories(finding) for finding in self.checks + self.findings):
+        if any(self.blocking_categories(finding) for finding in self.checks + self.findings):
             return "changes_requested"
-        if self.degradation is not None or self.missing:
+        if self.degradation is not None or self.missing or self.insufficient_evidence:
             return "escalated"
         return "approve"
 
     @property
     def rule(self) -> Literal[
         "any_blocking_finding", "no_blocking_findings", "rounds_exhausted_without_convergence",
-        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage"
+        "unresolved_semantic_assessment", "phase_overrun_fallback", "incomplete_coverage",
+        "insufficient_evidence"
     ]:
         """Name the evidence rule that produced this verdict."""
         if self.exhaustion is not None:
@@ -231,6 +335,8 @@ class Verdict:
             return "phase_overrun_fallback"
         if self.missing:
             return "incomplete_coverage"
+        if self.insufficient_evidence:
+            return "insufficient_evidence"
         return "no_blocking_findings"
 
     def to_dict(self) -> dict[str, Any]:
@@ -239,7 +345,7 @@ class Verdict:
         # Check findings come first, as the check ran first. A verdict without any keeps
         # its bytes.
         for finding in self.checks + self.findings:
-            blocking = self._blocking_categories(finding)
+            blocking = self.blocking_categories(finding)
             findings.append(
                 finding.to_dict() | {
                     "blocking": bool(blocking),
@@ -250,10 +356,7 @@ class Verdict:
             "schema_version": self.evidence_version,
             "verdict": self.verdict,
             "rule": self.rule,
-            "config": {
-                "blocking_categories": list(self.config.blocking_categories),
-                "advisory_categories": list(self.config.advisory_categories),
-            },
+            "config": self.config.record(),
             "findings": findings,
         }
         if self.exhaustion is not None:
@@ -273,6 +376,8 @@ class Verdict:
         if self.grouping != "exact":
             # Absent for exact grouping, so every earlier verdict keeps its bytes.
             data["grouping"] = self.grouping
+        if self.dropped_blockers:
+            data["dropped_blockers"] = self.dropped_blockers
         if self.missing:
             # Absent for full coverage, so every earlier verdict keeps its bytes.
             data["incomplete_coverage"] = {
@@ -295,9 +400,10 @@ def derive_verdict(
     missing: tuple[MissingPersona, ...] = (),
     none_finished: bool = False,
     checks: tuple[MergedFinding, ...] = (),
+    dropped_blockers: int = 0,
 ) -> Verdict:
     """Snapshot already verified, deduplicated findings and apply the category policy."""
     if not isinstance(findings, Iterable) or isinstance(findings, (str, bytes, Mapping)):
         raise FindingError("findings: expected an iterable of MergedFinding values")
     return Verdict(tuple(findings), config, exhaustion, evidence_version, unresolved_candidates,
-                   degradation, grouping, missing, none_finished, checks)
+                   degradation, grouping, missing, none_finished, checks, dropped_blockers)

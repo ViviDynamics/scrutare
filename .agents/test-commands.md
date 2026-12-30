@@ -24,11 +24,19 @@ Commands default to Python 3.10 when `SCRUTARE_PYTHON` is unset.
 | Release installer | always | `tag=$(uv run --locked scrutare --version) && scripts/build-installer.sh "${tag#scrutare }" && scripts/smoke-installer.sh "${tag#scrutare }"` |
 
 Set `SCRUTARE_TEST_NARE_EXECUTABLE` to the absolute separately installed nare
-2026.12.1 console path before the complete table. See
+2026.12.23 console path before the complete table. See
 [docs/session-fanout.md](../docs/session-fanout.md) for the exact release commit
 and locked installation. The full acceptance run requires these installed
 runtime cases to execute, with no skips. Keep lanes sequential because `uv sync`
 replaces the shared project environment.
+
+For benchmark checks, use the existing `--basetemp` convention under
+`scrutare-bench/results/YYYYMMDDTHHMMSSZ/checks/tmp*`. Each pytest session
+gets a private system temporary directory. A helper removes it when pytest
+closes its pipe, even if the test process is killed. Keep logs, reports and
+replay inputs outside that directory. Existing results are left untouched.
+For interactive debugging with retained fixtures, use a separate
+`--basetemp` path outside that convention.
 
 The installed smoke check uses the selected project Python, installs the built
 wheel in a temporary environment outside the checkout, checks the console and

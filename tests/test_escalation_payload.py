@@ -72,6 +72,19 @@ def test_both_modes_render_escalation_as_comment_with_summary_and_mentions(post_
     assert payload.comments[0].body.count("Persona:\n\n> junior\\-dev") == 2
 
 
+def test_large_escalation_bounds_the_summary_too_and_preserves_delivery_identity():
+    from scrutare.replay.posting import _original_targets
+
+    sources = [finding(problem=f"Claim {i}", reason="Details " + "q" * 40000)
+               for i in range(2)]
+    payload = build(sources, human_reviewers=("Alice",), footer="Review wall time: 20 s")
+    assert len(payload.body) <= 65536 and "verdict.json" in payload.body
+    assert _original_targets(payload) == ("Alice",)
+    assert "Findings: 2" in payload.body and "Review wall time: 20 s" in payload.body
+    assert payload.body.endswith(f"<!-- scrutare-run:{RUN_ID} -->")
+    assert len(payload.comments) == 2 and all("q" * 40000 in c.body for c in payload.comments)
+
+
 def test_empty_targets_and_findings_say_so():
     payload = build()
     assert payload.event == "COMMENT"

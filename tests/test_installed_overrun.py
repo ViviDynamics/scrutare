@@ -56,6 +56,7 @@ def review(tmp_path, installed, wheel_cli, *, yaml, scenarios, category="correct
     working.mkdir()
     (working / "scrutare.yaml").write_text(
         "personas: [senior-dev]\n"
+        "github: {post_mode: review}\n"
         "models: {default: {provider: openai, model: offline-model, "
         'base_url: "https://offline.invalid/v1"}}\n'
         # The default final answer turn stays on: at these grants nare would take it on the
