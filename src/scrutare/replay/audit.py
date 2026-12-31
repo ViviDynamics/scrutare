@@ -33,6 +33,7 @@ from scrutare.replay.models import (
     ReplayDifference,
     ReplayError,
     ReplayResult,
+    SavedVerdict,
 )
 from scrutare.replay.posting import inspect_posting
 
@@ -945,11 +946,16 @@ def _citation_check_issues(run_dir: Path, config_data: object) -> tuple[AuditIss
                                      "incomplete"))
             continue
         expected: object = {"outcome": None, "corrections": None, "refusal": None}
-        if outcome.get("nare_status") is not None:
+        # Discovery reached a validated checkpoint before a tool-free final
+        # turn. Its citation record survives even if that turn never answered.
+        if outcome.get("nare_status") is not None or "deadline" in outcome:
             try:
                 expected = citation_check_record(read_artifact(attempt / "stdout.jsonl"))
             except (ReplayError, ValueError, TypeError, KeyError, RecursionError):
-                pass
+                if "deadline" in outcome:
+                    issues.append(AuditIssue("citation_check_evidence_missing",
+                                             f"{where}/stdout.jsonl", "invalid"))
+                    continue
         seen = outcome.get("citation_check")
         valid = seen == expected
         if valid and isinstance(seen, dict) and seen["outcome"] == "refused":
@@ -1046,6 +1052,34 @@ def _timing_issues(run_dir: Path) -> tuple[AuditIssue, ...]:
         except (ReplayError, TimingError, ValueError, TypeError, KeyError):
             issues.append(AuditIssue("timing_disagrees", TIMING_FILE, "invalid"))
     return tuple(issues)
+
+
+def _verify_batch_coverage(run_dir: Path, config_data: object, saved: SavedVerdict) -> None:
+    """Verify file assignments against the panel and the filtered patch it used."""
+    from scrutare.engine.batches import batch_files
+
+    inspection = config_data.get("inspection") if isinstance(config_data, dict) else None
+    target = inspection.get("batch_lines") if isinstance(inspection, dict) else None
+    with_paths = any(item.files for item in saved.missing)
+    if not with_paths and (target is None or not os.path.lexists(run_dir / "panel.json")):
+        return
+    try:
+        panel = decode_artifact(read_artifact(run_dir / "panel.json"), artifact="panel.json")
+        if (not isinstance(panel, dict) or target is None
+                or panel.get("incomplete_coverage") != saved.document.get("incomplete_coverage")):
+            raise ValueError
+        if not with_paths:  # Captures predating file-level coverage.
+            return
+        config = parse_config(json.dumps(config_data))
+        owner = config.personas[0]
+        diff = read_artifact(run_dir / "review-inputs/diff.patch")
+        if sha256(diff).hexdigest() != panel["inputs_sha256"]["diff.patch"]:
+            raise ValueError
+        expected = batch_files(diff, target, owner if isinstance(owner, str) else owner.name)
+        if any(item.files != expected[item.persona] for item in saved.missing):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        raise ReplayError("verdict.incomplete_coverage: batch assignment disagrees") from None
 
 
 def _batch_timeout_issues(run_dir: Path, config_data: object,
@@ -2136,6 +2170,7 @@ def replay_run(run_dir: Path) -> ReplayResult:
     try:
         raw = read_artifact(run_dir / "verdict.json")
         saved = parse_saved_verdict(raw, evidence_version=evidence_version)
+        _verify_batch_coverage(run_dir, config_data, saved)
     except ReplayError:
         return ReplayResult(None, None, None, sha256(raw).hexdigest() if raw is not None else None,
                             posted_sha256, posting, (), issues + (

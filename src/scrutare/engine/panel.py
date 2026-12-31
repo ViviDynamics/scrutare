@@ -11,6 +11,7 @@ from typing import Literal
 from scrutare import __version__
 from scrutare.config import ReviewConfig
 from scrutare.engine.artifact_check import verify_artifact_check
+from scrutare.engine.batches import batch_files
 from scrutare.engine.deadline import RETAINED_DEADLINES
 from scrutare.engine.fanout import (
     _await_wave,
@@ -225,8 +226,8 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     answer, a provider failure, an unadmitted session) no longer voids the review: the
     verdict covers the personas that finished, names the others, and never approves. A
     persona that stopped early but still answered keeps its findings and is named as
-    stopped early. When no persona answered and at least one ran out of budget (the rest
-    failing on the budget or the provider), the verdict says no persona finished.
+    stopped early. When no persona answered within the budget or a batch timed out,
+    the verdict says no persona finished.
     Independent artifact warnings can also stand alone on model failure. The default
     keeps the all-or-nothing rule for callers that manage their own coverage.
     """
@@ -265,13 +266,16 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
     # correction is then denied, which drops its originals instead of voiding the review.
     sealed = False
     unfinished = tuple(outcome for outcome in initial.outcomes if not _usable(outcome))
-    # Every persona stopped without an answer, at least one for its budget (a session
-    # budget stop, or no admission within the review budget): the review still posts,
-    # saying no persona finished, with no findings. An outage that failed every persona on
-    # the provider alone still fails the review.
-    none_finished = bool(unfinished) and len(unfinished) == len(initial.outcomes) and all(
-        outcome.reason in ("budget", "review_budget", "provider") for outcome in unfinished
-    ) and any(outcome.reason in ("budget", "review_budget") for outcome in unfinished)
+    # A timeout can seal the ledger before later batches start. Do not turn an
+    # outage alone, malformed output or damaged evidence into a completed review.
+    stops = {o.reason for o in unfinished}
+    budget_stops = {"budget", "review_budget"}
+    batch_timeout = config.inspection.batch_lines is not None and "timeout" in stops
+    allowed = budget_stops | {"provider"}
+    if batch_timeout:
+        allowed.update(("timeout", "accounting_incomplete"))
+    none_finished = (len(unfinished) == len(initial.outcomes) and stops <= allowed
+                     and (batch_timeout or bool(stops & budget_stops)))
     if partial_coverage and not config.findings.assessment.enabled:
         if not eligible and unfinished and (len(unfinished) < len(initial.outcomes)
                                             or none_finished):
@@ -348,6 +352,12 @@ async def run_panel(run_dir: Path, config: ReviewConfig, *, runtime: NareRuntime
                                              batched=bool(context.batches))
             if verdict is not None:
                 status, missing = "partial", verdict.missing
+        if missing and verdict is not None and config.inspection.batch_lines is not None:
+            files = batch_files((context.inputs.root / "diff.patch").read_bytes(),
+                                config.inspection.batch_lines, initial.outcomes[0].persona)
+            missing = tuple(replace(item, files=files[item.persona]) for item in missing)
+            verdict = replace(verdict, missing=missing)
+            _validate_binding(context, hashes)
     except ReviewInputError:
         status, reason, verdict = "failed", "inputs", None
     except SessionArtifactError:

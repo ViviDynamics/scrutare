@@ -1,8 +1,13 @@
 # Configuration reference
 
-The approved configuration is one YAML mapping in `scrutare.yaml`. The
+The standalone configuration is one YAML mapping in `scrutare.yaml`. The
 configuration loader validates it without calling a model or GitHub. Model
 identifiers are always explicit: there is no default billable model.
+
+For multiple projects, [organization configuration](organization-config.md)
+lets an operator supply shared defaults and limits. The same fields below can
+appear in each layer. Scrutare resolves the selected layers before applying
+profiles and built-in defaults.
 
 A minimal valid file is:
 
@@ -1421,9 +1426,15 @@ Each task gets a fresh session with its own patch and list of paths. All tasks
 share the captured source context so the reviewer can check callers and tests.
 This is a focus aid, not an access boundary. Findings outside the assigned
 files invalidate the task. The original file filters and global anchor checks
-still apply. The panel combines surviving findings into one verdict, naming any
-missing batches in `incomplete_coverage`. A failed task can leave the PR with
-no verdict when no usable answer remains.
+still apply. The panel keeps verified findings from completed tasks. Each
+unfinished task records its selected paths in `incomplete_coverage.personas[].files`.
+The preview lists files needing manual review. Very long lists are shortened
+in the comment, with the complete list available in `verdict.json`.
+
+If the first task times out and token usage is uncertain, later tasks stay
+unstarted. With no usable answer, Scrutare escalates for human review and
+keeps any independent checks. A partial panel never approves a change.
+An outage alone can still fail the review without producing a verdict.
 
 The reviewer runs tasks in sequence. Each gets an equal share of remaining
 reviewer tokens and session time, then returns any unused share to the later

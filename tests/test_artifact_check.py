@@ -279,10 +279,12 @@ def test_split_failure_keeps_one_warning_and_names_every_missing_batch(tmp_path,
     assert result.incomplete_coverage == {
         "none_finished": True,
         "personas": [
-            {"persona": "security-batch-1", "status": "failed", "reason": "timeout"},
+            {"persona": "security-batch-1", "status": "failed", "reason": "timeout",
+             "files": ["events.db", "example.py"]},
             {"persona": "security-batch-2", "status": "not_started",
-             "reason": "accounting_incomplete"}]}
-    assert result.preview.body.count("events\\.db") == 1
+             "reason": "accounting_incomplete", "files": ["second.py"]}]}
+    assert result.preview.body.count("events\\.db") == 2  # Coverage and deterministic warning.
+    assert "Findings: 1" in result.preview.body and "second\\.py" in result.preview.body
     assert replay_run(result.run_dir).exit_code == 0
 
 

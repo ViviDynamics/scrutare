@@ -34,6 +34,11 @@ model. It writes no reviews, replies or reviewer requests. Read `preview.body`,
 run directory private. See [previewing a review](docs/cli.md#preview-a-review)
 and the [pilot guide](docs/self-hosted.md#try-one-repository).
 
+For several repositories, use a private [organization catalog](docs/organization-config.md)
+to share defaults, tune individual projects and restrict model routes and budgets.
+Inspect the [example](examples/organizations.yaml) offline with
+`uv run --locked scrutare config show --org-config examples/organizations.yaml --repository example-org/library`.
+
 For one reviewer and a shorter deadline, use the
 [focused example](examples/self-hosted-focused.yaml) with the same preview command.
 It assigns large changes in file batches and requires a citation at the reported

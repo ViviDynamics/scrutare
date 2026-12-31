@@ -355,10 +355,38 @@ def _named(entries: tuple[MissingPersona, ...]) -> str:
                      for entry in entries)
 
 
+def _batch_coverage(verdict: Verdict) -> str:
+    """Bound the public list. The verdict retains the whole per-batch mapping."""
+    files = [path for item in verdict.missing for path in item.files]
+    timed_out = any(item.reason == "timeout" for item in verdict.missing)
+    lines = ["Incomplete model review. " + (
+        "The reviewer timed out." if timed_out else "The reviewer stopped early.")]
+    if verdict.none_finished:
+        lines.append("No reviewer returned a usable answer.")
+    else:
+        lines.append("Any verified findings from usable answers are included.")
+    if any(item.reason == "accounting_incomplete" for item in verdict.missing):
+        lines.append("Later batches could not start because token usage was uncertain.")
+    lines.extend((_named(verdict.missing), "Review these files manually before merging.",
+                  "", f"Files without full coverage ({len(files)}):"))
+    size = listed = 0
+    for path in files:
+        line = "- " + _escape(path, neutralize_mentions=True)
+        if listed == EXCLUDED_LISTED or size + len(line) > EXCLUDED_CHARACTERS:
+            lines.append(f"and {len(files) - listed} more. See the full list in verdict.json.")
+            break
+        lines.append(line)
+        size += len(line)
+        listed += 1
+    return "\n".join(lines) + "\n\n"
+
+
 def _incomplete(verdict: Verdict) -> str:
     """Code-derived lines naming the personas that did not finish; empty when all did."""
     if not verdict.missing:
         return ""
+    if any(item.files for item in verdict.missing):
+        return _batch_coverage(verdict)
     if verdict.none_finished:
         if verdict.checks:
             return (f"Incomplete model review. No reviewer returned a usable answer. "
@@ -539,6 +567,8 @@ def build_review_payload(
                 "Unresolved findings:\n\n"
                 + ("Verify the flagged files below and review the remaining changes manually."
                    if verdict.none_finished and verdict.checks else
+                   "No verified findings. The listed files still need human review."
+                   if verdict.none_finished and any(item.files for item in verdict.missing) else
                    NONE_FINISHED if verdict.none_finished else STOPPED_EARLY
                    + ("\n\n".join(unresolved) or "No persona returned a finding.")
                    if any(entry.kept_findings for entry in verdict.missing) else

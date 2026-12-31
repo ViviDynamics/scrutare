@@ -34,6 +34,7 @@ no credentials are accepted through review request bodies.
 | `SCRUTARE_APP_WEBHOOK_SECRET` | Secret configured on the GitHub webhook |
 | `SCRUTARE_APP_API_TOKEN` | Separate shared secret for trusted performers |
 | `SCRUTARE_APP_INSTALLATIONS` | JSON object, e.g. `{"owner/repo":12345}` |
+| `SCRUTARE_APP_ORG_CONFIG` | Optional path to a read-only [organization catalog](organization-config.md) |
 | `SCRUTARE_APP_MODEL_ORIGINS` | JSON array of permitted HTTPS model origins |
 | `SCRUTARE_APP_DATA_DIR` | Persistent private directory, default `/data` |
 | `SCRUTARE_APP_MAX_PENDING` | Running + queued admission cap, default 100 |
@@ -62,9 +63,19 @@ gateway origin receives the credential of whichever provider the configuration
 names for it.
 
 The worker reads `scrutare.yaml` from the base repository's **default branch**,
-ignoring changes to that file on an unmerged PR, and passes those exact bytes to
-the CLI. A repository without that file, or with an invalid one, fails the job
-before any model call and names the missing file or invalid field. Three current settings behave specifically here:
+ignoring changes to that file on an unmerged PR. By default it passes those
+exact bytes to the CLI. A missing file or invalid configuration fails the job
+before any model call.
+
+With `SCRUTARE_APP_ORG_CONFIG`, the worker merges the default-branch file
+over the catalog entry for the authorized repository. Use `{}` for a project
+that inherits everything. The worker checks policy and uses a single snapshot
+for preflight and the CLI. Both the installation and model origin allowlists
+still apply. A missing catalog, unlisted repository or preview-only policy
+prevents execution. Catalog edits affect subsequent jobs and can change the
+configuration used to validate iterative history.
+
+Three settings behave specifically here.
 
 - `context.enabled` reads commit, tree and blob objects through the same
   installation token. A pull request from a private fork the App cannot read

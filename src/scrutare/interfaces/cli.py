@@ -16,6 +16,7 @@ from scrutare.config import (
     apply_operator_defaults,
     explain_config,
     parse_config,
+    read_config_file,
 )
 from scrutare.engine.github import GitHubClient, GitHubError, PullRequestRef, resolve_pr
 from scrutare.engine.preflight import PreflightError, not_started, run_preflight
@@ -29,6 +30,7 @@ from scrutare.engine.review import (
 )
 from scrutare.engine.session_models import NareRuntime
 from scrutare.interfaces.setup import setup_review
+from scrutare.organization import resolve_organization
 from scrutare.poster import PostingError
 from scrutare.poster.posting import render_preview
 from scrutare.replay import ReplayError, replay_run
@@ -51,12 +53,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Capture and review a PR. Posts to GitHub unless --no-post is set.",
     )
     review.add_argument("--pr", required=True, help="GitHub PR URL or number in the current repo")
-    review.add_argument(
-        "--config",
-        type=Path,
-        default=Path("scrutare.yaml"),
-        help="validate YAML settings (default: scrutare.yaml); models.default.model is required",
-    )
     review.add_argument(
         "--nare-executable", type=Path, default=Path("nare"), metavar="PATH",
         help="separately installed nare executable (default: nare on PATH)",
@@ -128,8 +124,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "for each option a profile covers, its value and whether it came from "
                     "the profile or the file.",
     )
-    show.add_argument("--config", type=Path, default=Path("scrutare.yaml"),
-                      help="YAML settings to resolve (default: scrutare.yaml)")
+    for command in (review, show):
+        command.add_argument("--config", type=Path, help="YAML settings (default: scrutare.yaml "
+                             "without --org-config, no project file with --org-config)")
+        command.add_argument("--org-config", type=Path, help="trusted organization YAML catalog")
+    show.add_argument("--repository", metavar="OWNER/REPO",
+                      help="repository to inspect with --org-config")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -155,27 +155,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report))
         return replay_result.exit_code
 
-    config_bytes = _read_config(args.config)
-    if config_bytes is None:
-        return 1
+    ref: PullRequestRef | None = None
     try:
-        # A repository's file may not claim an operator default; only the caller adds one.
-        config_bytes = apply_operator_defaults(
-            config_bytes, getattr(args, "operator_default_strategy", None))
-    except ConfigError as exc:
-        print(f"scrutare: {exc}", file=sys.stderr)
-        return 1
-    if args.command == "config":
-        try:
-            explained = explain_config(config_bytes)
-        except ConfigError as exc:
-            print(f"scrutare: {exc}", file=sys.stderr)
-            return 1
-        print(json.dumps(explained, indent=2, allow_nan=False))
-        return 0
-    try:
-        review_config = parse_config(config_bytes)
-    except ConfigError as exc:
+        strategy = getattr(args, "operator_default_strategy", None)
+        if args.org_config is not None:
+            if args.command == "config":
+                if not args.repository:
+                    raise ConfigError("--org-config requires --repository OWNER/REPO")
+                repository = args.repository
+            else:
+                ref = resolve_pr(args.pr)
+                repository = f"{ref.owner}/{ref.repo}"
+            inherited = resolve_organization(
+                args.org_config, repository, read_config_file(args.config) if args.config else None,
+                strategy=strategy, posting=args.command == "review" and not args.no_post)
+            if args.command == "config":
+                print(json.dumps(inherited.explain(), indent=2, allow_nan=False))
+                return 0
+            config_bytes, review_config = inherited.data, inherited.config
+        else:
+            if args.command == "config" and args.repository is not None:
+                raise ConfigError("--repository requires --org-config")
+            config_bytes = apply_operator_defaults(
+                read_config_file(args.config or Path("scrutare.yaml")), strategy)
+            if args.command == "config":
+                print(json.dumps(explain_config(config_bytes), indent=2, allow_nan=False))
+                return 0
+            review_config = parse_config(config_bytes)
+    except (ConfigError, GitHubError) as exc:
         print(f"scrutare: {exc}", file=sys.stderr)
         return 1
 
@@ -185,11 +192,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                               timeout_seconds=review_config.models.session_seconds)
         preflight_replies_only(review_config, args.replies_only)
         preflight_review(review_config, runtime)
-        ref: PullRequestRef | None = None
         if not review_config.github.review_drafts and not args.replies_only:
             # Opt-in (#111). Before the route preflight and any capture: a draft spends
             # nothing, claims no run directory and posts nothing.
-            ref = resolve_pr(args.pr)
+            if ref is None:
+                ref = resolve_pr(args.pr)
             held = _held_draft(ref)
             if held is not None:
                 print("scrutare: pull request is a draft and github.review_drafts is "
@@ -198,7 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                             allow_nan=False) + "\n")
                 return 5
         if not args.skip_preflight:
-            # Opt-in. Before any GitHub access or capture, so a route that cannot answer
+            # Opt-in. Before capture, so a route that cannot answer
             # claims no run directory, charges no budget and posts nothing.
             asyncio.run(run_preflight(review_config, runtime))
         if ref is None:
@@ -286,17 +293,3 @@ def _held_draft(ref: PullRequestRef) -> dict[str, object] | None:
         return None
     return {"schema_version": 1, "scrutare_version": __version__, "status": "held",
             "reason": "draft", "head_sha": metadata["head"]["sha"]}
-
-
-def _read_config(config: Path) -> bytes | None:
-    """The configuration file's exact bytes, or None after a concise diagnostic."""
-    try:
-        if not config.is_file():
-            raise OSError("not a regular file")
-        return config.read_bytes()
-    except OSError:
-        print(
-            "scrutare: cannot read config file; provide an accessible regular file.",
-            file=sys.stderr,
-        )
-        return None

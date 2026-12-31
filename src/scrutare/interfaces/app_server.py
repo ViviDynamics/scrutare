@@ -54,9 +54,13 @@ def load_settings() -> AppSettings:
             int(os.environ.get("SCRUTARE_APP_PREFLIGHT_ATTEMPTS", "4")),
             int(os.environ.get("SCRUTARE_APP_PREFLIGHT_BACKOFF_SECONDS", "60")),
             cast(Strategy | None, os.environ.get("SCRUTARE_APP_DEFAULT_STRATEGY") or None),
+            org_config=(Path(os.environ["SCRUTARE_APP_ORG_CONFIG"])
+                        if "SCRUTARE_APP_ORG_CONFIG" in os.environ else None),
         )
         if not settings.private_key.is_file():
             raise AppError("App private key file is unavailable")
+        if settings.org_config is not None and not settings.org_config.is_file():
+            raise AppError("App org config file is unavailable")
         return settings
     except (KeyError, ValueError, TypeError, AttributeError):
         raise AppError("invalid App environment; see docs/app.md") from None

@@ -227,10 +227,22 @@ fields are not audited.
 
 A configured [session timeout](config.md#session-timeout)
 (`models.session_timeout_seconds` in `config.json`) is audited against every
-launched session: each `invocation.json` must record that value as
-`timeout_seconds` (`session_timeout_unrecorded`, invalid). A run whose
+launched session. Each `invocation.json` must record the configured value as
+`timeout_seconds`, or its share of the remaining time for a focused file batch
+(`session_timeout_unrecorded`, invalid). A run whose
 configuration sets none is not audited, so earlier bundles and evaluator runs
 that used `--timeout-seconds` replay as before.
+
+For [focused file batches](config.md#focused-file-batches), replay checks the
+coverage record against `panel.json`. When the record names files, replay
+verifies the filtered patch digest and reconstructs each unfinished batch from
+the patch and captured line target. A substituted file or missing batch list
+invalidates the saved verdict. Older captures without file lists retain their
+original rendering.
+
+When discovery hands off to a final answer, replay also checks the original
+citation record against the discovery stream. A timeout during the final
+answer leaves the discovery checkpoint intact and contributes no finding.
 
 [Capacity queueing](config.md#capacity-queueing-opt-in) is audited when
 `config.json` sets `models.capacity`, any session's argv carries a capacity

@@ -256,7 +256,11 @@ def validate_success(
     entries_valid = isinstance(coverage_record, dict) and isinstance(named, list) and bool(
         named) and all(
         isinstance(entry, dict)
-        and set(entry) - {"kept_findings"} == {"persona", "status", "reason"}
+        and set(entry) - {"kept_findings", "files"} == {"persona", "status", "reason"}
+        and ("files" not in entry or (
+            isinstance(entry["files"], list) and entry["files"]
+            and all(isinstance(path, str) and path for path in entry["files"])
+            and len(set(entry["files"])) == len(entry["files"])))
         and entry.get("kept_findings", True) is True
         and all(isinstance(entry[key], str) and entry[key].strip()
                 for key in ("persona", "status", "reason"))

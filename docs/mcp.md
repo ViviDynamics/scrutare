@@ -22,6 +22,12 @@ and numeric PR references resolve from that directory, exactly as in the CLI.
 Authenticate `gh` and configure the model provider for the same environment you
 would use for `scrutare review`.
 
+To apply [organization settings](organization-config.md), set
+`SCRUTARE_MCP_ORG_CONFIG` to a private catalog path in the server environment.
+The PR selects the entry. The tool's usual config file supplies the final layer
+and may contain just `{}`. Callers cannot select a different catalog. The
+server refuses preview-only projects because the review tool posts to GitHub.
+
 The server mirrors qare's stdio surface: one UTF-8 JSON-RPC object per line,
 protocol version `2024-11-05`, `initialize`, `ping`, `tools/list`, and `tools/call`.
 It advertises one tool, `review`, with the CLI's inputs:

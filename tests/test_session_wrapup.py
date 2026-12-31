@@ -123,6 +123,30 @@ def test_turn_handoff_without_evidence_cannot_approve(tmp_path, installed):
     assert replay_run(result.run_dir).exit_code == 0
 
 
+def test_timed_out_final_answer_replays_the_discovery_citation_check(
+        tmp_path, installed, monkeypatch):
+    from scrutare.engine import nare_session
+
+    async def timeout(argv, stem, *args, **kwargs):
+        assert stem == "deadline" and "--resume" in argv
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(nare_session, "_resume", timeout)
+    raw = profile(0.01).replace(b"inspection: {", b"inspection: {batch_lines: 50, ")
+    result, attempt, record = run_review(
+        tmp_path, installed, raw, [tool(), text(EMPTY)], EMPTY)
+    assert record["reason"] == "timeout" and record["nare_status"] is None
+    assert record["citation_check"] == {"outcome": None, "corrections": [], "refusal": None}
+    assert result.verdict == "escalated" and result.incomplete_coverage["none_finished"]
+    assert result.incomplete_coverage["personas"][0]["files"] == ["src/page.js"]
+    replay = replay_run(result.run_dir)
+    assert replay.exit_code == 0 and replay.saved_identical
+    record["citation_check"]["corrections"] = None
+    (attempt / "result.json").write_text(json.dumps(record))
+    assert "citation_check_result_disagrees" in [
+        issue.code for issue in replay_run(result.run_dir).issues]
+
+
 def test_one_timed_answer_preserves_usage_and_cannot_approve(tmp_path, installed):
     result, attempt, record = run_review(
         tmp_path, installed, profile(0.01), [tool(), text(EMPTY)], EMPTY)

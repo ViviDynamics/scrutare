@@ -285,6 +285,18 @@ def test_missing_personas_never_combine_with_exhaustion():
                        exhaustion=Exhaustion("panel", 1, 1))
 
 
+def test_unfinished_batch_paths_are_bounded_and_escaped():
+    paths = ("@owner\n<!-- forged -->",) + tuple(f"{i}/" + "a" * 900 for i in range(200))
+    missing = (MissingPersona("dev-batch-1", "failed", "timeout", files=paths),)
+    verdict = derive_verdict((), VerdictSettings(), missing=missing, none_finished=True)
+    payload = build_review_payload(verdict, DIFF, head_sha=SHA, strategy="panel",
+                                   post_mode="review", run_id=RUN_ID)
+    assert "Files without full coverage (201)" in payload.body
+    assert "@owner" not in payload.body and "<!-- forged" not in payload.body
+    assert "more. See the full list in verdict.json" in payload.body and len(payload.body) < 23000
+    assert verdict.to_dict()["incomplete_coverage"]["personas"][0]["files"] == list(paths)
+
+
 def test_a_clean_partial_review_is_an_escalation_not_an_approval():
     verdict = derive_verdict((), VerdictSettings(), missing=MISSING)
     assert verdict.verdict == "escalated" and verdict.rule == "incomplete_coverage"
@@ -347,12 +359,16 @@ def test_action_accepts_a_partial_review_only_with_its_coverage_record():
             validate_success(base | bad, verdict, SHA, "owner/repo", 1)
     # The optional markers are accepted only as true.
     kept = {"personas": [coverage["personas"][0] | {"kept_findings": True}]}
-    for good in (kept, coverage | {"none_finished": True}):
+    batched = {"personas": [coverage["personas"][0] | {"files": ["lib/a.py"]}]}
+    for good in (kept, coverage | {"none_finished": True}, batched):
         with pytest.raises(ActionError) as error:
             validate_success(base | {"incomplete_coverage": good}, "escalated", SHA,
                              "owner/repo", 1)
         assert "coverage" not in str(error.value)
-    for bad_record in ({"personas": [coverage["personas"][0] | {"kept_findings": False}]},
+    bad_paths = [{"personas": [coverage["personas"][0] | {"files": paths}]}
+                 for paths in (None, "a", [], [False], [[]], [""], ["a", "a"])]
+    for bad_record in (*bad_paths, {"personas": [coverage["personas"][0] |
+                                                 {"kept_findings": False}]},
                        coverage | {"none_finished": False}, coverage | {"other": True}):
         with pytest.raises(ActionError, match="incomplete coverage"):
             validate_success(base | {"incomplete_coverage": bad_record}, "escalated", SHA,

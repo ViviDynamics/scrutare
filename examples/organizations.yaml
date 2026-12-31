@@ -1,0 +1,54 @@
+# Copy to an operator-controlled location. Replace the example names and routes.
+# Credentials belong in the worker environment. This example only allows previews.
+version: 1
+defaults:
+  profile: self-hosted@1
+  personas: [senior-dev, security]
+  models:
+    default:
+      provider: openai
+  github:
+    post_mode: comment
+    review_drafts: false
+    paths:
+      exclude_generated: true
+  budgets:
+    per_persona_tokens: 300000
+    review_max_tokens: 600000
+
+policy:
+  preview_only: true
+  max_per_persona_tokens: 300000
+  max_review_tokens: 600000
+  locked: [github.post_mode, github.paths.exclude_generated]
+
+organizations:
+  example-org:
+    defaults:
+      models:
+        default:
+          base_url: https://first.example.invalid/v1
+          model: first-reviewer
+      context:
+        enabled: true
+      findings:
+        evidence: v2
+    repositories:
+      service: {}
+      library:
+        personas: [senior-dev]
+        budgets:
+          review_max_tokens: 300000
+
+  second-org:
+    defaults:
+      models:
+        default:
+          base_url: https://second.example.invalid/v1
+          model: second-reviewer
+      budgets:
+        review_max_tokens: 400000
+    policy:
+      max_review_tokens: 400000
+    repositories:
+      service: {}

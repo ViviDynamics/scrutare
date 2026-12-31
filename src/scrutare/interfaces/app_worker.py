@@ -47,6 +47,7 @@ from scrutare.interfaces.app import (
     JobStore,
     WorkerStopping,
 )
+from scrutare.organization import resolve_organization
 
 RequestFn = Callable[[str, str, str, dict[str, Any] | None], dict[str, Any]]
 PreflightFn = Callable[[ReviewConfig, "AppSettings", Path], "PreflightReport | None"]
@@ -597,10 +598,16 @@ def recover_jobs(settings: AppSettings, store: JobStore) -> int:
 
 def _configuration(api: Any, settings: AppSettings, repository: str,
                    token: str) -> tuple[bytes, bytes]:
-    """The repository's scrutare.yaml as it reads, and with the operator's default strategy
-    (#110) filled in when it names none. The CLI is handed the first with the default and
-    fills it the same way (#171), so the repository's file never carries the record."""
+    """Use one snapshot for preflight and the CLI, even if the catalog changes mid-job.
+
+    The CLI receives the snapshot before the operator's strategy is applied and fills
+    it the same way (#171), so a repository can never supply that record.
+    """
     original = api.configuration(repository, token)
+    if settings.org_config is not None:
+        inherited = resolve_organization(settings.org_config, repository, original,
+                                         posting=True, strategy=settings.default_strategy)
+        return inherited.snapshot, inherited.data
     return original, apply_operator_defaults(original, settings.default_strategy)
 
 
