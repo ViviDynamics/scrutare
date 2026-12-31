@@ -373,6 +373,23 @@ def test_later_batches_run_after_an_uncertain_stop_is_charged_in_full(
     assert preview(capture, replay.verdict) == preview(capture, result.verdict)
 
 
+@pytest.mark.parametrize(("enabled", "started", "second"), [
+    (False, 1, ("not_started", "accounting_incomplete")),
+    (True, 2, ("complete", "done")),
+])
+def test_timed_out_first_batch_leaves_second_unstarted_unless_continue_batches_is_on(
+        capture, monkeypatch, enabled, started, second):
+    strategy, calls = stopping(monkeypatch, ["timeout", None])
+    config = continuing(capture) if enabled else configure(capture)
+    assert config.inspection.continue_batches is enabled
+    result = run(strategy, capture, config)
+    first, last = result.initial.outcomes
+    assert (first.status, first.reason) == ("failed", "timeout")
+    assert len(calls) == started
+    assert (last.status, last.reason) == second
+    assert result.verdict.verdict == "escalated"
+
+
 @pytest.mark.parametrize("reason", ["protocol", "artifacts", "inputs", "citation_validation"])
 def test_damaged_evidence_still_stops_later_batches(capture, monkeypatch, reason):
     strategy, calls = stopping(monkeypatch, [reason, None])
