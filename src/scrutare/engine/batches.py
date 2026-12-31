@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 
 from scrutare.engine.paths import count_changed_lines
-from scrutare.findings import DiffSection
+from scrutare.findings import DiffSection, parse_diff_sections
 
 MAX_BATCHES = 4
 
 
-def batch_contents(sections: tuple[DiffSection, ...], target: int) -> dict[str, bytes]:
+def _partition(sections: tuple[DiffSection, ...], target: int) -> list[list[DiffSection]]:
     """Keep exact sections together and raise the target only to bound the task count."""
     sizes = [count_changed_lines(s.data) for s in sections]
 
@@ -33,7 +33,21 @@ def batch_contents(sections: tuple[DiffSection, ...], target: int) -> dict[str, 
                 low = middle + 1
             else:
                 high = middle
-    batches = groups(low)
+    return groups(low)
+
+
+def batch_files(diff: bytes, target: int, persona: str) -> dict[str, tuple[str, ...]]:
+    """Bind coverage to the same filtered, ordered sections used for discovery."""
+    batches = _partition(parse_diff_sections(diff), target)
+    return {
+        (f"{persona}-batch-{number}" if len(batches) > 1 else persona):
+            tuple(section.file for section in batch)
+        for number, batch in enumerate(batches, start=1)
+    }
+
+
+def batch_contents(sections: tuple[DiffSection, ...], target: int) -> dict[str, bytes]:
+    batches = _partition(sections, target)
     if len(batches) == 1:
         return {}
     output = {}

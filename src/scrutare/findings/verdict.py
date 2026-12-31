@@ -173,6 +173,7 @@ class MissingPersona:
     status: str
     reason: str
     kept_findings: bool = False
+    files: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("persona", "status", "reason"):
@@ -181,6 +182,10 @@ class MissingPersona:
                 raise FindingError(f"incomplete_coverage.{name}: expected a nonempty string")
         if type(self.kept_findings) is not bool:
             raise FindingError("incomplete_coverage.kept_findings: expected a boolean")
+        if (not isinstance(self.files, tuple)
+                or any(not isinstance(path, str) or not path for path in self.files)
+                or len(set(self.files)) != len(self.files)):
+            raise FindingError("incomplete_coverage.files: expected distinct file paths")
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {"persona": self.persona, "status": self.status,
@@ -188,6 +193,8 @@ class MissingPersona:
         if self.kept_findings:
             # Absent for a persona that returned nothing, so earlier records keep their bytes.
             data["kept_findings"] = True
+        if self.files:
+            data["files"] = list(self.files)
         return data
 
 

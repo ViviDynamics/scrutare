@@ -360,6 +360,12 @@ def _missing(value: object) -> tuple[tuple[MissingPersona, ...], bool]:
             if item["kept_findings"] is not True:
                 raise ReplayError(
                     f"verdict.incomplete_coverage[{index}].kept_findings: expected true")
+        if isinstance(item, dict) and "files" in item:
+            fields += ("files",)
+            files = _array(item["files"], f"verdict.incomplete_coverage[{index}].files")
+            if not files:
+                raise ReplayError("verdict.incomplete_coverage.files: expected nonempty paths")
+            item = {**item, "files": tuple(files)}
         entry = _mapping(item, f"verdict.incomplete_coverage[{index}]", fields)
         try:
             entries.append(MissingPersona(**cast(dict[str, Any], entry)))

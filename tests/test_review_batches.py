@@ -11,6 +11,7 @@ from scrutare.config import ConfigError, parse_config
 from scrutare.engine.review_inputs import ReviewInputError, prepare_review_inputs
 from scrutare.engine.session_models import NareCapability, SessionOutcome, TokenUsage
 from scrutare.findings import Anchor, Finding
+from scrutare.poster.payload import build_review_payload
 from scrutare.replay import replay_run
 
 
@@ -169,6 +170,12 @@ def test_one_reviewer_shares_time_and_tokens_across_independent_tasks(capture, m
     assert replay_run(capture).exit_code == 0
 
 
+def preview(capture, verdict):
+    return build_review_payload(verdict, (capture / "review-inputs/diff.patch").read_bytes(),
+                                head_sha="a" * 40, strategy="panel", post_mode="review",
+                                run_id="b" * 32)
+
+
 def test_failed_batch_keeps_earlier_work_without_approval(capture, monkeypatch):
     strategy, calls = install(monkeypatch, fail_last=True)
     result = run(strategy, capture, configure(capture))
@@ -176,7 +183,14 @@ def test_failed_batch_keeps_earlier_work_without_approval(capture, monkeypatch):
     assert result.status == "partial" and result.verdict.verdict == "escalated"
     assert [f.anchor.file for f in result.verdict.findings] == ["src/app.py"]
     assert result.verdict.missing[0].persona == "senior-dev-batch-2"
-    assert replay_run(capture).exit_code == 0
+    assert result.verdict.missing[0].files == ("vendor/secret.md", "image.bin", "runner")
+    payload = preview(capture, result.verdict)
+    assert payload.event == "COMMENT"
+    paths = payload.body.split("Files without full coverage", 1)[1].split("\n\n", 1)[0]
+    assert "vendor/secret\\.md" in paths and "src/app" not in paths
+    replay = replay_run(capture)
+    assert replay.exit_code == 0 and replay.saved_identical
+    assert preview(capture, replay.verdict) == payload
 
 
 def test_uncertain_accounting_seals_remaining_batches(capture, monkeypatch):
@@ -184,7 +198,76 @@ def test_uncertain_accounting_seals_remaining_batches(capture, monkeypatch):
     result = run(strategy, capture, configure(capture))
     assert len(calls) == 1 and not result.accounting_complete
     assert result.initial.outcomes[-1].status == "not_started"
-    assert result.verdict is None or result.verdict.verdict == "escalated"
+    assert result.status == "partial" and result.verdict.verdict == "escalated"
+    assert result.verdict.none_finished and not result.verdict.findings
+    assert [(item.reason, item.files) for item in result.verdict.missing] == [
+        ("timeout", ("src/app.py",)),
+        ("accounting_incomplete", ("vendor/secret.md", "image.bin", "runner"))]
+    payload = preview(capture, result.verdict)
+    assert payload.event == "COMMENT" and "timed out" in payload.body
+    assert "Review these files manually" in payload.body and "runner" in payload.body
+    replay = replay_run(capture)
+    assert replay.exit_code == 0 and replay.saved_identical
+    assert preview(capture, replay.verdict) == payload
+
+
+def test_timeout_without_a_split_only_names_selected_files(capture, monkeypatch):
+    strategy, _ = install(monkeypatch, stop_first=True)
+    config = configure(capture, inspection={"batch_lines": 100},
+                       github={"paths": {"include": ["src/**"]}})
+    result = run(strategy, capture, config)
+    assert result.verdict.none_finished
+    assert result.verdict.missing[0].files == ("src/app.py",)
+    assert replay_run(capture).saved_identical
+
+
+def test_hard_timeout_replays_without_an_answer_or_deterministic_finding(capture, tmp_path):
+    from test_nare_session import executable
+
+    from scrutare.engine.session_models import NareRuntime
+    from scrutare.engine.strategy import run_review
+
+    config = configure(capture, models={"default": {"model": "test"},
+                                        "session_timeout_seconds": 2},
+                       findings={"artifacts": {"enabled": False}})
+    runtime = NareRuntime(executable(tmp_path, body="import time; time.sleep(20)"),
+                          timeout_seconds=2)
+    result = asyncio.run(run_review(capture, config, runtime=runtime))
+    assert result.status == "partial" and result.verdict.none_finished
+    assert not result.verdict.findings and not result.verdict.checks
+    assert [o.reason for o in result.initial.outcomes] == ["timeout", "accounting_incomplete"]
+    assert "token usage was uncertain" in preview(capture, result.verdict).body
+    replay = replay_run(capture)
+    assert replay.exit_code == 0 and replay.saved_identical
+    assert replay.verdict.verdict == "escalated"
+
+
+def test_unanswered_outage_is_not_mistaken_for_a_batch_timeout(capture, monkeypatch):
+    from test_panel_partial_coverage import install as failures
+
+    strategy, _ = failures(monkeypatch, {"senior-dev": ("failed", "provider", False, False, ())})
+    config = configure(capture, findings={"artifacts": {"enabled": False}})
+    result = run(strategy, capture, config)
+    assert [o.reason for o in result.initial.outcomes] == ["provider", "accounting_incomplete"]
+    assert result.status == "failed" and result.verdict is None
+
+
+@pytest.mark.parametrize("paths", [[], [True], ["src/app.py"] * 2, ["src/app.py"], None])
+def test_replay_refuses_malformed_or_reassigned_batch_paths(capture, monkeypatch, paths):
+    strategy, _ = install(monkeypatch, fail_last=True)
+    run(strategy, capture, configure(capture))
+    for name in ("verdict.json", "panel.json"):
+        path = capture / name
+        data = json.loads(path.read_bytes())
+        entry = data["incomplete_coverage"]["personas"][0]
+        if paths is None:
+            if name == "panel.json":
+                continue
+            del entry["files"]
+        else:
+            entry["files"] = paths
+        save_json(path, data)
+    assert replay_run(capture).exit_code == 2
 
 
 def test_scope_violation_in_real_session_cannot_count_as_complete(capture, tmp_path):
