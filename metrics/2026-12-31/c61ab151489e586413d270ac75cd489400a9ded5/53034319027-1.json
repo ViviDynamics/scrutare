@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T21:00:38.554Z",
+  "runId": "pr-241",
+  "startedAt": "2026-12-31T20:50:07.997Z",
+  "finishedAt": "2026-12-31T20:51:22.062Z",
+  "wallMs": 74065,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-6f85993a8e611ba9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-b2497a920dc47aec",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6c93c918dfa5d495",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1357572104594373",
+        "outcome": "unverified",
+        "reason": "the planner could not plan it: planning failed (PlanStepError: the planning run did not complete (stop reason repetition), so there is no plan)"
+      }
+    ],
+    "counts": {
+      "proven": 3,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.80",
+  "model": {
+    "plan": {
+      "inputTokens": 11098,
+      "outputTokens": 6740
+    },
+    "judge": {
+      "inputTokens": 44128,
+      "outputTokens": 13176
+    }
+  },
+  "context": {
+    "pr": 241
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T20:35:17Z",
+      "completedAt": "2026-12-31T20:35:35Z",
+      "wallMs": 18000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T20:35:37Z",
+      "completedAt": "2026-12-31T20:49:01Z",
+      "wallMs": 804000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T20:49:03Z",
+      "completedAt": "2026-12-31T20:51:33Z",
+      "wallMs": 150000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T20:51:35Z",
+      "completedAt": "2026-12-31T21:00:42Z",
+      "wallMs": 547000
+    }
+  ]
+}
