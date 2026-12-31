@@ -4,7 +4,14 @@
 # pinned nare comes from the public QARE Core image. The runner imports
 # images anonymously and the guest cannot fetch a wheel from GitHub.
 # qa.Dockerfile.dockerignore, not .dockerignore, decides what the build context holds.
-FROM ghcr.io/vividynamics/qare-core:2026.12.78@sha256:ae4a0547e1234bc1e7baf8ef6dfa38dc87b9656b3106501a8bb14d2104616f4c AS nare-source
+# Exercise the caller's release independently of future nare wheel updates.
+FROM ghcr.io/vividynamics/qare-core:2026.12.80@sha256:2370fdb841a92ed74c7c3119e393aa5c823aed175896034970de4bd421623ce2 AS qare-settings
+COPY tests/fixtures/qare-organization.yaml /tmp/organization.yaml
+RUN mkdir /tmp/export && qare --version > /tmp/export/version \
+    && qare config export --org-config /tmp/organization.yaml \
+        --repository ViviDynamics/scrutare > /tmp/export/policy.json
+
+FROM ghcr.io/vividynamics/qare-core:2026.12.80@sha256:2370fdb841a92ed74c7c3119e393aa5c823aed175896034970de4bd421623ce2 AS nare-source
 ENV NARE_WHEEL=nare-2026.12.23-py3-none-any.whl
 ENV NARE_WHEEL_SHA256=a1e393a4c28726cb759cb2932c59b0a7b232e0ef2dd0d2d89257dfa712c56416
 COPY nare.pin /tmp/nare.pin
@@ -41,6 +48,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src/scrutare/__init__.py src/scrutare/__init__.py
 RUN uv sync --python /usr/local/bin/python --locked --extra dev --no-install-project
+COPY --from=qare-settings /tmp/export /opt/qare-export
+ENV SCRUTARE_QARE_EXPORT=/opt/qare-export
 COPY . ./
 RUN uv sync --python /usr/local/bin/python --locked --extra dev
 RUN useradd --system --create-home --uid 10001 scrutare \
