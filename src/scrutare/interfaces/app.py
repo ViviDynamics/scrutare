@@ -65,6 +65,7 @@ class AppSettings:
     # The strategy for a repository whose scrutare.yaml names none (#110). None keeps the
     # configuration's own default, so every repository reads exactly as before.
     default_strategy: Strategy | None = None
+    org_config: Path | None = None
 
     def __post_init__(self) -> None:
         if (type(self.app_id) is not int or self.app_id <= 0

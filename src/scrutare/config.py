@@ -1770,6 +1770,16 @@ def _replies(value: object) -> ReplySettings:
         _choice(fields.get("trust", "write"), "replies.trust", ("write", "anyone"))))
 
 
+def read_config_file(config: Path) -> bytes:
+    """The configuration file's exact bytes or a safe diagnostic."""
+    try:
+        if not config.is_file():
+            raise OSError("not a regular file")
+        return config.read_bytes()
+    except (OSError, ValueError):
+        raise ConfigError("cannot read config file; provide an accessible regular file.") from None
+
+
 def load_config(path: Path) -> ReviewConfig:
     """Read and validate one config file, exposing only safe diagnostics."""
     try:

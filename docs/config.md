@@ -1,8 +1,13 @@
 # Configuration reference
 
-The approved configuration is one YAML mapping in `scrutare.yaml`. The
+The standalone configuration is one YAML mapping in `scrutare.yaml`. The
 configuration loader validates it without calling a model or GitHub. Model
 identifiers are always explicit: there is no default billable model.
+
+For multiple projects, [organization configuration](organization-config.md)
+lets an operator supply shared defaults and limits. The same fields below can
+appear in each layer. Scrutare resolves the selected layers before applying
+profiles and built-in defaults.
 
 A minimal valid file is:
 

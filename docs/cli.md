@@ -64,9 +64,14 @@ scrutare review --pr 12
 
 A numeric PR uses `gh repo view` in the current checkout. Full GitHub URLs do not
 need repository inference. `gh` needs read access for a preview and review-write
-access for posting. `--config` defaults to `scrutare.yaml`, must be an accessible regular
-file, and requires `models.default.model`. Configuration is read once and its
-exact bytes are retained. See the [configuration reference](config.md).
+access for posting. In standalone mode `--config` defaults to `scrutare.yaml`,
+must be an accessible regular file, and requires `models.default.model`.
+The run retains its exact bytes. See the [configuration reference](config.md).
+
+With [`--org-config PATH`](organization-config.md), the PR selects a private
+catalog entry. Pass `--config PATH` to add a project file as the final layer.
+Omitting it uses only the catalog. A numeric PR then needs repository lookup
+before configuration and runtime checks. Use a full URL to avoid that lookup.
 
 `--nare-executable` is an operational option, not a YAML setting. It defaults to
 `nare` on PATH and can select a separate environment with its own interpreter.
@@ -74,14 +79,14 @@ The tested runtime is nare 2026.12.23; the engine requires at least 2026.10.0 an
 contract 1 (releases before 2026.10.7), contract 2 (before 2026.11.33),
 contract 3 (before 2026.11.135) or contract 4. The `panel`, [iterative](iterative-review.md), and
 [debate](debate.md) strategies execute reviews. A missing runtime is rejected
-before repository lookup, capture or model calls. Runtime version
+before capture or model calls. Runtime version
 and protocol inspection remain engine checks. Built-in personas and custom
 systems receive the filtered read-only root described in
 [session fan-out](session-fanout.md).
 
 `--replies-only` is for callers triggered by a reply on a review thread rather
-than a push. It requires `replies.enabled` and is refused otherwise before any
-GitHub access. See
+than a push. It requires `replies.enabled` and is refused otherwise before
+capture. See
 [replies on Scrutare threads](iterative-review.md#replies-on-scrutare-threads-opt-in).
 
 ## Preview a review
@@ -236,6 +241,12 @@ is empty.
 
 The command is read-only and offline: it starts no nare process, makes no
 GitHub or model request and writes nothing. `--config` defaults to
-`scrutare.yaml`. An unreadable or invalid file exits 1 with the configuration
+`scrutare.yaml` in standalone mode. An unreadable or invalid file exits 1 with the configuration
 error on stderr and nothing on stdout. See [self-hosted](self-hosted.md) for the
 `self-hosted@1` profile.
+
+To inspect inheritance offline, run
+`scrutare config show --org-config "$catalog" --repository owner/repo`.
+Include the same optional `--config` file as the live review. The additional
+[`inheritance` record](organization-config.md#inspect-and-run) identifies each
+field's source and the selected inputs' digest.

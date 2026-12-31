@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, TextIO
 
 from scrutare import __version__
-from scrutare.config import ConfigError, parse_repository_config
+from scrutare.config import ConfigError, parse_repository_config, read_config_file
 from scrutare.engine.github import GitHubError, resolve_pr
 from scrutare.engine.review import ReviewRunError, preflight_review, review_pr
 from scrutare.engine.session_models import NareRuntime
+from scrutare.organization import resolve_organization
 
 PROTOCOL_VERSION = "2024-11-05"
 TOOLS = [{
@@ -58,17 +60,20 @@ async def _review(arguments: dict[str, Any]) -> str:
     pr = _string(arguments, "pr")
     path = Path(_string(arguments, "config", "scrutare.yaml"))
     executable = Path(_string(arguments, "nare_executable", "nare"))
-    try:
-        if not path.is_file():
-            raise OSError("not a regular file")
-        raw = path.read_bytes()
-    except OSError:
-        raise ReviewRunError(
-            "cannot read config file; provide an accessible regular file.") from None
-    config = parse_repository_config(raw)
+    raw = read_config_file(path)
+    catalog = os.environ.get("SCRUTARE_MCP_ORG_CONFIG")
+    ref = None
+    if catalog is not None:
+        ref = resolve_pr(pr)
+        resolved = resolve_organization(Path(catalog), f"{ref.owner}/{ref.repo}", raw,
+                                        posting=True)
+        raw, config = resolved.data, resolved.config
+    else:
+        config = parse_repository_config(raw)
     runtime = NareRuntime(executable, timeout_seconds=config.models.session_seconds)
     preflight_review(config, runtime)
-    ref = resolve_pr(pr)
+    if ref is None:
+        ref = resolve_pr(pr)
     result = await review_pr(ref, config, config_bytes=raw,
                              runs_root=Path(".scrutare/runs"), runtime=runtime)
     return result.to_bytes().decode("utf-8")
