@@ -110,6 +110,10 @@ class ReviewBudgetLedger:
         self._active: dict[str, BudgetLease] = {}
         self._usage = TokenUsage()
         self._accounting_complete = True
+        # Sessions whose real usage may exceed what they reported, until charged in full.
+        self._uncertain: set[str] = set()
+        # The unreported remainder charged for such a session: (persona, tokens).
+        self._charged: dict[str, tuple[str, int]] = {}
 
     @property
     def allocations(self) -> Mapping[str, int]:
@@ -142,9 +146,14 @@ class ReviewBudgetLedger:
     def accounting_complete(self) -> bool:
         return self._accounting_complete
 
+    def admits(self, *, continuing: bool = False) -> bool:
+        """Whether what is known about past usage allows any new session."""
+        return self._accounting_complete or (continuing and not self._uncertain)
+
     def _room(self) -> int:
         """Ceiling capacity left for a new grant, net of live leases."""
-        held = sum(self._remaining(lease) for lease in self._active.values())
+        held = (sum(self._remaining(lease) for lease in self._active.values())
+                + sum(tokens for _, tokens in self._charged.values()))
         if not self._protected:
             return self._settings.review_max_tokens - self.usage.total - held
         entitled = sum(min(self._persona_usage[name].total, self._allocations[name])
@@ -158,8 +167,13 @@ class ReviewBudgetLedger:
 
     def admit(
         self, persona: str, session_key: str, baseline: TokenUsage = TokenUsage(), *,
-        remaining_tasks: int = 1,
+        remaining_tasks: int = 1, continuing: bool = False,
     ) -> BudgetLease | None:
+        """Grant one session its share, or None when nothing more may start.
+
+        Uncertain usage normally ends admission. ``continuing`` accepts it when each
+        uncertain session was charged its whole allowance, so the ceiling still holds.
+        """
         _integer(remaining_tasks, "remaining_tasks", positive=True)
         _persona(persona)
         if persona not in self._allocations:
@@ -175,10 +189,11 @@ class ReviewBudgetLedger:
             raise ValueError("baseline: expected this persona's exact session high-water vector")
         if session_key in self._session_phase:
             raise ValueError("session_key: a phase session is admitted only from its phase")
-        if (not self.accounting_complete or (self.exhausted and not self._protected)
+        if (not self.admits(continuing=continuing) or (self.exhausted and not self._protected)
                 or persona in self._active):
             return None
-        available = self._allocations[persona] - self._persona_usage[persona].total
+        available = (self._allocations[persona] - self._persona_usage[persona].total
+                     - sum(tokens for name, tokens in self._charged.values() if name == persona))
         grant = min(available, max(0, self._room()))
         if grant <= 0:
             return None
@@ -246,6 +261,7 @@ class ReviewBudgetLedger:
         """Seal new admission immediately, without invalidating admitted accounting."""
         self._validate_lease(lease)
         self._accounting_complete = False
+        self._uncertain.add(lease.session_key)
 
     def observe(self, lease: BudgetLease, cumulative_usage: TokenUsage) -> None:
         self._validate_lease(lease)
@@ -272,9 +288,28 @@ class ReviewBudgetLedger:
         self._costs[lease.session_key] = SessionCost() if cost is None else cost
         del self._active[lease.persona]
         self._accounting_complete = self._accounting_complete and accounting_complete
+        if not accounting_complete:
+            self._uncertain.add(lease.session_key)
+
+    def charge_in_full(self, lease: BudgetLease) -> None:
+        """Count a settled, uncertain session as having used its whole allowance.
+
+        Reported usage and ``accounting_complete`` stay as they were. Only the capacity
+        left for later grants shrinks, so a session that spent more than it reported
+        cannot push the review past its ceiling.
+        """
+        if lease.session_key not in self._uncertain or lease in self._active.values():
+            raise ValueError("lease: expected a settled lease with uncertain usage")
+        self._uncertain.remove(lease.session_key)
+        self._charged[lease.session_key] = (lease.persona, self._remaining(lease))
 
     def snapshot(self) -> dict[str, object]:
         document = self._snapshot()
+        if self._charged:
+            document["charged_in_full"] = [
+                {"session_key": key, "persona": persona, "unreported_tokens": tokens}
+                for key, (persona, tokens) in sorted(self._charged.items())
+            ]
         if self._phases:
             # Only a configured phase allowance changes the established snapshot shape.
             configured = document["configured"]

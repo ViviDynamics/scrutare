@@ -11,6 +11,7 @@ from typing import Any, TypeVar
 from scrutare import __version__
 from scrutare.config import ReviewConfig
 from scrutare.engine.budgets import BudgetLease, ReviewBudgetLedger
+from scrutare.engine.deadline import RETAINED_DEADLINES
 from scrutare.engine.nare_session import (
     inspect_nare_runtime,
     require_findings_options,
@@ -178,12 +179,17 @@ def _skipped(context: _ExecutionContext, name: str, attempt: Path, reason: str) 
     return outcome
 
 
+# Stops that say nothing about the evidence. Damaged or refused evidence ends the review.
+_CONTINUE_AFTER = frozenset({"timeout", "provider", *RETAINED_DEADLINES})
+
+
 async def _run_batches(context: _ExecutionContext) -> tuple[SessionOutcome, ...]:
     """Fresh transcripts, one reviewer. Return unused time and tokens to later tasks."""
     assert context.deadline is not None
     descriptor, = context.descriptors
     name = descriptor.persona.name
     results = []
+    continuing = context.config.inspection.continue_batches
     for index in range(context.batches):
         left = context.batches - index
         if index == 0:
@@ -193,20 +199,24 @@ async def _run_batches(context: _ExecutionContext) -> tuple[SessionOutcome, ...]
             # attempt-0002 belongs to the panel's single anchor correction.
             attempt = create_attempt_directory(context.run_dir, name, index + 2,
                                                prepared_root=context.inputs.root)
-            lease = context.ledger.admit(name, f"{name}/{attempt.name}", remaining_tasks=left)
+            lease = context.ledger.admit(name, f"{name}/{attempt.name}", remaining_tasks=left,
+                                         continuing=continuing)
         seconds = context.deadline - asyncio.get_running_loop().time()
         if lease is None or seconds <= 0:
             if lease is not None:
                 context.ledger.settle(lease, TokenUsage(), True)
             why = ("timeout" if seconds <= 0 else "review_budget"
-                   if context.ledger.accounting_complete else "accounting_incomplete")
+                   if context.ledger.admits(continuing=continuing) else "accounting_incomplete")
             results.append(_skipped(context, name, attempt, why))
             continue
-        results.append(await run_persona_session(
+        outcome = await run_persona_session(
             replace(descriptor, batch=index + 1), context.config.models.for_persona(name),
             lease, ledger=context.ledger, artifact_directory=attempt,
             runtime=replace(context.runtime, timeout_seconds=seconds / left),
-            capability=context.capability))
+            capability=context.capability)
+        results.append(outcome)
+        if continuing and not outcome.accounting_complete and outcome.reason in _CONTINUE_AFTER:
+            context.ledger.charge_in_full(lease)
     return tuple(results)
 
 

@@ -466,3 +466,31 @@ def test_live_uncertainty_rejects_forged_foreign_and_stale_leases_without_sealin
         value.mark_uncertain(active)
     assert value.accounting_complete and value.usage == models().TokenUsage(5)
     assert value.admit("senior-dev", "valid-after-rejections") is not None
+
+
+def test_an_uncertain_session_can_be_charged_its_whole_allowance():
+    value = ledger(("senior-dev",), persona=100, review=100)
+    first = value.admit("senior-dev", "one", remaining_tasks=2)
+    with pytest.raises(ValueError):
+        value.charge_in_full(first)  # still running
+    value.settle(first, models().TokenUsage(5), False)
+    assert value.admit("senior-dev", "two", continuing=True) is None  # not charged yet
+    value.charge_in_full(first)
+    assert value.admit("senior-dev", "two") is None  # every other caller stays sealed
+    second = value.admit("senior-dev", "two", continuing=True)
+    assert second.allocated_tokens == 50 and value.usage.total == 5
+    assert not value.accounting_complete
+    assert value.snapshot()["charged_in_full"] == [
+        {"session_key": "one", "persona": "senior-dev", "unreported_tokens": 45}]
+    value.settle(second, models().TokenUsage(50), True)
+    assert value.admit("senior-dev", "three", continuing=True) is None
+    with pytest.raises(ValueError):
+        value.charge_in_full(second)  # its usage is known
+
+
+def test_an_overshoot_is_measured_and_never_refunded_by_a_charge():
+    value = ledger(("senior-dev",), persona=100, review=100)
+    first = value.admit("senior-dev", "one", remaining_tasks=2)
+    value.settle(first, models().TokenUsage(70), False)
+    value.charge_in_full(first)
+    assert value.admit("senior-dev", "two", continuing=True).allocated_tokens == 30
