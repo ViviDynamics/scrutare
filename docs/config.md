@@ -60,6 +60,7 @@ Errors identify a field path or YAML location without echoing field values.
 | `inspection.short_paths` | Combine the [index and patch](#compact-source-index) and give captured files short names. Requires `inspection.compact_context` | `false` |
 | `inspection.targeted` | Use [targeted review](#targeted-review) with a panel, repository context and comment delivery | `false` |
 | `inspection.compare_behavior` | Trace one input through a caller on both revisions. Requires `inspection.targeted` | `false` |
+| `inspection.continue_batches` | Run the remaining [file batches](#focused-file-batches) after one times out or loses its provider. Requires `inspection.batch_lines` | `false` |
 | `inspection.generated_shell_checks` | Check for lost failure status in Python code that generates Bash. Requires `inspection.targeted` | `false` |
 | `context.tests_and_contracts` | Find [supporting tests and API contracts](repository-context.md#tests-and-api-contracts) at the head revision. Requires `context.enabled`. | `false` |
 | `verdict.blocking_categories` | List drawn from the fixed vocabulary | `correctness`, `security`, `regression` |
@@ -669,7 +670,9 @@ A timed answer always gives partial coverage. Supported findings can still
 block, and an empty answer cannot approve. Check for `soft_deadline` in the
 coverage note. A request may already have started when Nare receives the
 signal, so token usage is a lower bound. Scrutare stops admitting more work
-on that review budget, including later batches and anchor corrections.
+on that review budget, including later batches and anchor corrections. Set
+[`inspection.continue_batches`](#continue-after-an-unfinished-batch) to let
+later batches run.
 
 The attempt's `deadline.json` records the elapsed time and resume command.
 Replay checks the original checkpoint, final stream and saved answer,
@@ -1443,6 +1446,32 @@ uses time left in that same window. Capture, process overhead and configured
 capacity wait credits can add wall time. Turn-level token overshoot still applies.
 The saved input hashes include every batch file. The first task uses attempt
 1, any anchor correction uses attempt 2, and additional tasks start at attempt 3.
+
+### Continue after an unfinished batch
+
+Set `inspection.continue_batches: true` to review the remaining batches after
+one stops with uncertain token usage. This applies to a hard timeout, a soft
+deadline, a citation repair that ran out of time and a failed provider request.
+Damaged or refused evidence still ends the review.
+
+Scrutare charges the stopped batch its whole token allowance, whatever it
+reported, before it admits the next one. The review ceiling holds under the
+same turn-level overshoot as before. The `ledger` in `panel.json` lists each
+charge in `charged_in_full`. Reported usage remains a lower bound and
+`accounting_complete` stays false. Anchor corrections stay unavailable.
+
+The verdict still names every unfinished batch with its files and never
+approves. If the provider fails every batch there is no verdict, as before.
+
+### Allow enough time for each batch
+
+`models.session_timeout_seconds` covers all of the batches together. With four
+batches a 1200 second window gives the first one 300 seconds. A model that
+always reasons before it answers can spend that on two or three turns. Multiply
+the time one batch needs by the number of batches, up to four. Reserve enough
+time after `session_wrapup_seconds` for one full reply at the output cap. A
+model that writes 30 tokens per second takes about 275 seconds to reach 8,192
+tokens. Allow more when other work shares the server.
 
 ## Compact source index
 

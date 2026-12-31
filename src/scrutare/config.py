@@ -577,6 +577,9 @@ class InspectionSettings:
     short_paths: bool = False
     compare_behavior: bool = False
     generated_shell_checks: bool = False
+    # Opt-in: a batch that stops with uncertain usage is charged its whole allowance, and
+    # the remaining batches still run. Unset, it ends the review's admissions.
+    continue_batches: bool = False
 
     def __post_init__(self) -> None:
         if self.batch_lines is not None:
@@ -597,6 +600,10 @@ class InspectionSettings:
             raise ConfigError("inspection.generated_shell_checks: expected a boolean")
         if self.generated_shell_checks and not self.targeted:
             raise ConfigError("inspection.generated_shell_checks: requires inspection.targeted")
+        if type(self.continue_batches) is not bool:
+            raise ConfigError("inspection.continue_batches: expected a boolean")
+        if self.continue_batches and self.batch_lines is None:
+            raise ConfigError("inspection.continue_batches: requires inspection.batch_lines")
 
 
 OverrunPolicy = Literal["void", "fallback"]
@@ -1744,7 +1751,8 @@ def _parse(raw: dict[str, Any], profile: str | None = None) -> ReviewConfig:
         )), inspection.get("batch_lines"), inspection.get("compact_context", False),
             inspection.get("targeted", False), inspection.get("short_paths", False),
             inspection.get("compare_behavior", False),
-            inspection.get("generated_shell_checks", False)),
+            inspection.get("generated_shell_checks", False),
+            inspection.get("continue_batches", False)),
         context,
         _finding_settings(raw.get("findings", {})),
         _analysis_settings(raw.get("analysis", {}), context),

@@ -12,6 +12,8 @@ inspection:
   # compare_behavior: true
   # Compare Python-generated Bash checks for lost failures across revisions.
   # generated_shell_checks: true
+  # Review the remaining batches after one runs out of time.
+  # continue_batches: true
 models:
   default:
     provider: openai

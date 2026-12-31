@@ -307,3 +307,129 @@ def test_replay_checks_a_shared_deadline_instead_of_requiring_full_time_per_task
         save_json(path, json.loads(original) | {"timeout_seconds": seconds})
         assert "session_timeout_unrecorded" in [issue.code for issue in replay_run(capture).issues]
         path.write_bytes(original)
+
+
+def continuing(root, **kwargs):
+    return configure(root, inspection={"batch_lines": 2, "continue_batches": True}, **kwargs)
+
+
+def stopping(monkeypatch, reasons, *, spent=10):
+    """Run each batch to its listed stop. ``None`` finishes it."""
+    strategy, _, wave = modules()
+    calls = []
+
+    async def inspect(runtime):
+        return NareCapability("2026.10.0", 1)
+
+    async def review(descriptor, rail, lease, *, ledger, artifact_directory, runtime, **kwargs):
+        reason = reasons[len(calls)]
+        calls.append((descriptor.prompt, lease.allocated_tokens, runtime.timeout_seconds))
+        soft = reason in ("soft_deadline", "trace_correction_timeout")
+        usage = TokenUsage(spent)
+        if reason is not None:
+            ledger.mark_uncertain(lease)
+        ledger.settle(lease, usage, reason is None)
+        file = "src/app.py" if len(calls) == 1 else "vendor/secret.md"
+        kept = reason is None or soft
+        return SessionOutcome(
+            lease.persona, "partial" if soft else "complete" if kept else "failed",
+            reason or "done",
+            (Finding(Anchor(file, 1), "docs", "incorrect label", "see code", lease.persona),)
+            if kept else (), kept, usage, reason is None, lease.allocated_tokens, 0, None,
+            artifact_directory, lease.limit_tokens)
+
+    monkeypatch.setattr(wave, "inspect_nare_runtime", inspect)
+    monkeypatch.setattr(wave, "run_persona_session", review)
+    return strategy, calls
+
+
+def test_continuing_batches_is_an_explicit_boolean_for_split_reviews():
+    config = parse_config(json.dumps(settings()))
+    assert "continue_batches" not in config.to_dict()["inspection"]
+    enabled = parse_config(json.dumps(settings() | {
+        "inspection": {"batch_lines": 2, "continue_batches": True}}))
+    assert enabled.to_dict()["inspection"]["continue_batches"] is True
+    assert parse_config(json.dumps(enabled.to_dict())) == enabled
+    for bad in ({"batch_lines": 2, "continue_batches": 1}, {"continue_batches": True}):
+        with pytest.raises(ConfigError, match="continue_batches"):
+            parse_config(json.dumps(settings() | {"inspection": bad}))
+
+
+@pytest.mark.parametrize("reason", ["timeout", "provider", "soft_deadline",
+                                    "trace_correction_timeout"])
+def test_later_batches_run_after_an_uncertain_stop_is_charged_in_full(
+        capture, monkeypatch, reason):
+    strategy, calls = stopping(monkeypatch, [reason, None])
+    result = run(strategy, capture, continuing(capture))
+    # The first batch reported 10 tokens but could have used its whole 50-token share.
+    assert [call[1] for call in calls] == [50, 50]
+    assert not result.accounting_complete and result.usage.total == 20
+    assert result.status == "partial" and result.verdict.verdict == "escalated"
+    assert "vendor/secret.md" in [f.anchor.file for f in result.verdict.findings]
+    assert [(m.persona, m.files) for m in result.verdict.missing] == [
+        ("senior-dev-batch-1", ("src/app.py",))]
+    replay = replay_run(capture)
+    assert replay.exit_code == 0 and replay.saved_identical
+    assert preview(capture, replay.verdict) == preview(capture, result.verdict)
+
+
+@pytest.mark.parametrize(("enabled", "started", "second"), [
+    (False, 1, ("not_started", "accounting_incomplete")),
+    (True, 2, ("complete", "done")),
+])
+def test_timed_out_first_batch_leaves_second_unstarted_unless_continue_batches_is_on(
+        capture, monkeypatch, enabled, started, second):
+    strategy, calls = stopping(monkeypatch, ["timeout", None])
+    config = continuing(capture) if enabled else configure(capture)
+    assert config.inspection.continue_batches is enabled
+    result = run(strategy, capture, config)
+    first, last = result.initial.outcomes
+    assert (first.status, first.reason) == ("failed", "timeout")
+    assert len(calls) == started
+    assert (last.status, last.reason) == second
+    assert result.verdict.verdict == "escalated"
+
+
+@pytest.mark.parametrize("reason", ["protocol", "artifacts", "inputs", "citation_validation"])
+def test_damaged_evidence_still_stops_later_batches(capture, monkeypatch, reason):
+    strategy, calls = stopping(monkeypatch, [reason, None])
+    result = run(strategy, capture, continuing(capture))
+    assert len(calls) == 1
+    assert result.initial.outcomes[-1].reason == "accounting_incomplete"
+
+
+def test_every_batch_timing_out_never_exceeds_the_review_allowance(capture, monkeypatch):
+    strategy, calls = stopping(monkeypatch, ["timeout", "timeout"])
+    result = run(strategy, capture, continuing(capture))
+    assert sum(call[1] for call in calls) == 100
+    assert result.verdict.none_finished and result.verdict.verdict == "escalated"
+    assert [m.reason for m in result.verdict.missing] == ["timeout", "timeout"]
+    assert replay_run(capture).saved_identical
+
+
+def test_real_sessions_that_time_out_each_get_their_turn(capture, tmp_path):
+    from test_nare_session import executable
+
+    from scrutare.engine.session_models import NareRuntime
+    from scrutare.engine.strategy import run_review
+
+    config = continuing(capture, models={"default": {"model": "test"},
+                                         "session_timeout_seconds": 4},
+                        findings={"artifacts": {"enabled": False}})
+    runtime = NareRuntime(executable(tmp_path, body="import time; time.sleep(20)"),
+                          timeout_seconds=4)
+    result = asyncio.run(run_review(capture, config, runtime=runtime))
+    assert [o.reason for o in result.initial.outcomes] == ["timeout", "timeout"]
+    assert result.status == "partial" and result.verdict.none_finished
+    ledger = json.loads((capture / "panel.json").read_bytes())["ledger"]
+    assert [c["session_key"] for c in ledger["charged_in_full"]] == [
+        "senior-dev/attempt-0001", "senior-dev/attempt-0003"]
+    replay = replay_run(capture)
+    assert replay.exit_code == 0 and replay.saved_identical
+
+
+def test_an_outage_in_every_batch_still_gives_no_verdict(capture, monkeypatch):
+    strategy, calls = stopping(monkeypatch, ["provider", "provider"], spent=0)
+    result = run(strategy, capture, continuing(
+        capture, findings={"artifacts": {"enabled": False}}))
+    assert len(calls) == 2 and result.status == "failed" and result.verdict is None
