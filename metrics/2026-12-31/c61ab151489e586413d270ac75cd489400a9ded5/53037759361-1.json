@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T21:31:17.386Z",
+  "runId": "pr-241",
+  "startedAt": "2026-12-31T21:13:39.926Z",
+  "finishedAt": "2026-12-31T21:15:21.548Z",
+  "wallMs": 101622,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-6f85993a8e611ba9",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-b2497a920dc47aec",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-6c93c918dfa5d495",
+        "outcome": "proven"
+      },
+      {
+        "id": "c-1357572104594373",
+        "outcome": "unverified",
+        "reason": "verifier: The evidence does not show the criterion's scenario. Both runs pass, but no evidence file shows a run where the first batch times out with inspection.continue_batches unset and the second batch is asserted unstarted. In the module run every timeout-specific test enables the flag via the continuing() helper (test_later_batches_run_after_an_uncertain_stop_is_charged_in_full[timeout], test_every_batch_timing_out_never_exceeds_the_review_allowance, test_real_sessions_that_time_out_each_get_their_turn), and test_timeout_without_a_split_only_names_selected_files has no second batch to leave unstarted. The only selected test on the default path, the pre-existing test_uncertain_accounting_seals_remaining_batches, contributes no visible assertions, and its name states generic uncertain accounting rather than a timed-out first batch; test_hard_timeout_replays_without_an_answer_or_deterministic_finding is named for replay behavior, not for the second batch staying unstarted. The filtered ledger test (tests/test_session_budgets.py::test_an_uncertain_session_can_be_charged_its_whole_allowance) shows only that a default admit() returns None after an uncertain settle - a building block, not the review flow with a timeout. The required observation, a flag-unset timeout in batch 1 with batch 2 shown unstarted, is missing from the evidence, so the criterion downgrades to unverified."
+      }
+    ],
+    "counts": {
+      "proven": 3,
+      "unverified": 1
+    }
+  },
+  "qareVersion": "2026.12.80",
+  "model": {
+    "plan": {
+      "inputTokens": 22088,
+      "outputTokens": 20468
+    },
+    "judge": {
+      "inputTokens": 61656,
+      "outputTokens": 30612
+    }
+  },
+  "context": {
+    "pr": 241
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T21:02:09Z",
+      "completedAt": "2026-12-31T21:02:29Z",
+      "wallMs": 20000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T21:02:31Z",
+      "completedAt": "2026-12-31T21:12:42Z",
+      "wallMs": 611000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T21:12:44Z",
+      "completedAt": "2026-12-31T21:15:29Z",
+      "wallMs": 165000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T21:15:32Z",
+      "completedAt": "2026-12-31T21:31:21Z",
+      "wallMs": 949000
+    }
+  ]
+}
