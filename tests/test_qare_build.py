@@ -1,5 +1,6 @@
 """The hosted QA build runs without access to GitHub."""
 
+import hashlib
 import json
 import re
 import subprocess
@@ -83,15 +84,18 @@ def test_planner_omits_the_generated_nare_lock_but_the_qa_build_uses_it():
     assert f"COPY {lock} /tmp/nare-requirements.txt" in (ROOT / "qa.Dockerfile").read_text()
 
 
+OUTPUT_BUDGET = (
+    "${{ github.event_name == 'pull_request' && "
+    "(github.event.pull_request.additions >= 10000 || "
+    "github.event.pull_request.deletions >= 10000) "
+    "&& '24576' || '32768' }}"
+)
+
+
 def test_grouped_planning_leaves_room_for_the_answer_after_reasoning():
     workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
     inputs = workflow["jobs"]["qare"]["with"]
-    assert inputs.get("max-output-tokens") == (
-        "${{ github.event_name == 'pull_request' && "
-        "(github.event.pull_request.additions >= 10000 || "
-        "github.event.pull_request.deletions >= 10000) "
-        "&& '24576' || '32768' }}"
-    )
+    assert inputs.get("max-output-tokens") == OUTPUT_BUDGET
     assert inputs.get("nare-context-window") == "262144"
 
 
@@ -202,12 +206,41 @@ def test_rehearse_webhook_suite_from_active_ledger_before_live_findings_and_pass
     _report_original_rehearsal(suite, record_testsuite_property)
 
 
+def test_qare_pins_the_repository_capacity_policy_and_keeps_the_model_and_limits():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())
+    inputs = workflow["jobs"]["qare"]["with"]
+    defaults = {
+        "plan-batch-size": 1,
+        "plan-concurrency": 1,
+        "verify-batch-size": 1,
+        "max-output-tokens": 16384,
+    }
+    policy = {
+        "product": "qare",
+        "version": 1,
+        "shared": {"defaults": {}, "policy": {"ceilings": {}}},
+        "organization": {"defaults": defaults, "policy": {"ceilings": {}}},
+        "repository": {"plan-batch-size": 3, "max-output-tokens": 32768},
+    }
+    content = json.dumps(policy, separators=(",", ":")).encode() + b"\n"
+    blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False)
+    digest = hashlib.sha256(b"qare-v1\0vividynamics/scrutare\0" + content)
+    lock = ROOT / ".github/qare-policy.lock"
+    assert lock.is_file() and not lock.is_symlink() and not lock.stat().st_mode & 0o100
+    assert lock.read_bytes() == f"qare-v1 {blob.hexdigest()} {digest.hexdigest()}\n".encode()
+
+    assert inputs["nare-model"] == "qare-glm-5.3-flash"
+    assert inputs.keys() & defaults.keys() == {"plan-batch-size", "max-output-tokens"}
+    assert inputs["plan-batch-size"] == "3"
+    assert inputs["max-output-tokens"] == OUTPUT_BUDGET
+
+
 def test_nightly_suites_use_the_verified_release_and_report_named_cases():
     caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
     ref = caller["with"]["qare-ref"]
     assert caller["uses"] == f"ViviDynamics/qare/.github/workflows/pipeline.yml@{ref}"
     assert re.fullmatch(r"20[0-9]{2}\.[0-9]+\.[0-9]+", ref)
-    assert tuple(map(int, ref.split("."))) >= (2026, 12, 79)
+    assert ref == "2026.12.80"
 
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
     suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
