@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -221,8 +222,9 @@ def test_live_target_preview_only_and_replay_without_catalog(
         return await review_pr(ref, config, **kwargs, capture_client=CaptureClient())
     monkeypatch.setattr(cli, "resolve_pr", target)
     monkeypatch.setattr(cli, "review_pr", capture)
-    monkeypatch.setattr(cli, "preflight_review", lambda *args: None)
-    assert cli.main(["review", "--pr", "12", *args, "--no-post"]) == 0
+    # The panel is stubbed. Keep executable resolution real and independent of PATH.
+    assert cli.main(["review", "--pr", "12", *args, "--no-post",
+                     "--nare-executable", sys.executable]) == 0
     assert resolved == ["12"]
     result = json.loads(capsys.readouterr().out)
     run = Path(result["run_dir"])
