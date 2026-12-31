@@ -1,0 +1,14 @@
+# Only Scrutare's public settings, used to reproduce its reviewed policy lock.
+product: qare
+version: 1
+organizations:
+  vividynamics:
+    defaults:
+      plan-batch-size: 1
+      plan-concurrency: 1
+      verify-batch-size: 1
+      max-output-tokens: 16384
+    repositories:
+      scrutare:
+        plan-batch-size: 3
+        max-output-tokens: 32768

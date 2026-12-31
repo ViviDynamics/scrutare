@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -235,12 +236,41 @@ def test_qare_pins_the_repository_capacity_policy_and_keeps_the_model_and_limits
     assert inputs["max-output-tokens"] == OUTPUT_BUDGET
 
 
-def test_nightly_suites_use_the_verified_release_and_report_named_cases():
+def _check_organization_export(ref, record_testsuite_property):
+    # The QA build runs the pinned release offline. Native pytest can check the
+    # release pins without downloading an image or contacting GitHub.
+    dockerfile = (ROOT / "qa.Dockerfile").read_text()
+    assert re.search(
+        rf"^FROM ghcr\.io/vividynamics/qare-core:{re.escape(ref)}"
+        r"@sha256:[0-9a-f]{64} AS qare-settings$",
+        dockerfile, re.MULTILINE,
+    )
+    assert "qare config export --org-config" in dockerfile
+    assert "ENV SCRUTARE_QARE_EXPORT=/opt/qare-export" in dockerfile.splitlines()
+    if "SCRUTARE_QARE_EXPORT" in os.environ:
+        output = Path(os.environ["SCRUTARE_QARE_EXPORT"])
+        version = (output / "version").read_text().strip()
+        exported = json.loads((output / "policy.json").read_text())
+        assert version == ref
+        assert exported["lock"] + "\n" == (ROOT / ".github/qare-policy.lock").read_text()
+        projection = json.loads(exported["projection"])
+        settings = projection["organization"]["defaults"]
+        assert settings["plan-concurrency"] == 1
+        assert projection["repository"]["plan-batch-size"] == 3
+        record_testsuite_property("qare_version", version)
+        record_testsuite_property("organization_defaults", json.dumps(settings, sort_keys=True))
+        record_testsuite_property("exported_policy_lock", exported["lock"])
+
+
+def test_nightly_suites_use_the_verified_release_and_report_named_cases(record_testsuite_property):
     caller = yaml.safe_load((ROOT / ".github/workflows/qare.yml").read_text())["jobs"]["qare"]
     ref = caller["with"]["qare-ref"]
     assert caller["uses"] == f"ViviDynamics/qare/.github/workflows/pipeline.yml@{ref}"
     assert re.fullmatch(r"20[0-9]{2}\.[0-9]+\.[0-9]+", ref)
     assert ref == "2026.12.80"
+    record_testsuite_property("workflow", caller["uses"])
+    record_testsuite_property("qare-ref", ref)
+    _check_organization_export(ref, record_testsuite_property)
 
     entries = json.loads((ROOT / ".qa/ledger.json").read_text())["entries"]
     suites = yaml.safe_load((ROOT / ".qa/config.yml").read_text())["suites"]
