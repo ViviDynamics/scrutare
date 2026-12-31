@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "qare.metrics.v1",
+  "recordedAt": "2026-12-31T08:28:38.913Z",
+  "runId": "pr-239",
+  "startedAt": "2026-12-31T08:14:17.428Z",
+  "finishedAt": "2026-12-31T08:15:23.610Z",
+  "wallMs": 66182,
+  "verdict": "blocked",
+  "criteria": {
+    "selected": [
+      {
+        "id": "c-c85286693cb1fdf8",
+        "outcome": "unverified",
+        "reason": "verifier: The filtered run selected only test_nightly_suites_use_the_verified_release_and_report_named_cases (suite.txt 'selected' lists it, stdout shows 1 passed). Its assertions, per the diff, check only that uses == 'ViviDynamics/qare/.github/workflows/pipeline.yml@' + qare-ref and that qare-ref == '2026.12.80'. That shows both references pin the same qualified release, but nothing in suite.txt, stdout.txt or stderr.txt (nor the test itself) demonstrates that release 2026.12.80 has organization settings support, so that part of the criterion is not evidenced."
+      },
+      {
+        "id": "c-a677cec14dde2347",
+        "outcome": "proven"
+      }
+    ],
+    "counts": {
+      "unverified": 1,
+      "proven": 1
+    }
+  },
+  "qareVersion": "2026.12.80",
+  "model": {
+    "plan": {
+      "inputTokens": 7069,
+      "outputTokens": 4116
+    },
+    "judge": {
+      "inputTokens": 13522,
+      "outputTokens": 14039
+    }
+  },
+  "context": {
+    "pr": 239
+  },
+  "jobs": [
+    {
+      "name": "collect (GitHub token only)",
+      "startedAt": "2026-12-31T08:07:09Z",
+      "completedAt": "2026-12-31T08:07:30Z",
+      "wallMs": 21000
+    },
+    {
+      "name": "plan (model key only)",
+      "startedAt": "2026-12-31T08:07:37Z",
+      "completedAt": "2026-12-31T08:13:09Z",
+      "wallMs": 332000
+    },
+    {
+      "name": "execute (no secrets)",
+      "startedAt": "2026-12-31T08:13:17Z",
+      "completedAt": "2026-12-31T08:15:31Z",
+      "wallMs": 134000
+    },
+    {
+      "name": "judge (model key only)",
+      "startedAt": "2026-12-31T08:15:38Z",
+      "completedAt": "2026-12-31T08:28:41Z",
+      "wallMs": 783000
+    }
+  ]
+}
