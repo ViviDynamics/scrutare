@@ -7,8 +7,8 @@
 #
 # One senior developer reviews the change in batches of about 500 lines. On a 1,771 line
 # change, a 2,000,000 token cap covered every batch and used 551,680 tokens; a 600,000 token
-# cap covered one batch of four. All batches share the one session timeout. Keep it below the
-# workflow's 50 minute review step, so there is time to post the review.
+# cap covered one batch of four. All batches share the one session timeout. Keep it at least
+# five minutes below the workflow's 50 minute review step, so the review can be posted.
 profile: self-hosted@1
 personas: [senior-dev]
 inspection:

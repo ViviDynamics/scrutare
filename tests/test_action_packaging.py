@@ -154,6 +154,9 @@ def test_this_repository_review_failure_is_reported_without_failing_the_job():
     review, report = workflow["jobs"]["review"]["steps"]
     assert review["id"] == "review"
     assert review["continue-on-error"] is True and report["continue-on-error"] is True
-    assert "steps.review.outcome == 'failure'" in report["if"]
+    assert report["if"] == (
+        "${{ steps.review.outcome == 'failure' && "
+        "github.event.pull_request.head.repo.full_name == github.repository }}"
+    )
     assert report["env"]["RUN"].endswith("/attempts/${{ github.run_attempt }}")
     assert report["run"].startswith('gh pr comment "$PR"')

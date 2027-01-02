@@ -48,4 +48,4 @@ jobs:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: >-
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY"
-          --body "The Scrutare job for $HEAD failed, so its review may be missing. This does not block the merge. [See why]($RUN)."
+          --body "The Scrutare review step failed for $HEAD, so its review may be missing. This does not block the merge. [See why]($RUN)."
