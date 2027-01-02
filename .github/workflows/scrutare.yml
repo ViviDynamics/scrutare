@@ -20,9 +20,10 @@ jobs:
   review:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - uses: ViviDynamics/scrutare@2026.12.19
+      - uses: ViviDynamics/scrutare@2026.12.48
+        id: review
         # Advisory: a failed review must not turn the pull request red or block a merge.
         # The run and its uploaded diagnostics still record why it failed.
         continue-on-error: true
@@ -31,3 +32,16 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.SCRUTARE_MODEL_KEY }}
         with:
           config: .github/scrutare.yaml
+      # The job stays green when a review fails, so say so on the pull request. A fork's
+      # token cannot comment; its failure shows only in the run.
+      - if: >-
+          ${{ steps.review.outcome == 'failure' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY"
+          --body "The Scrutare review of $HEAD did not finish. This does not block the merge. [See why]($RUN)."

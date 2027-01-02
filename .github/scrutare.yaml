@@ -1,33 +1,68 @@
 # Configuration for the Scrutare Action's reviews of this repository's pull requests
 # (.github/workflows/scrutare.yml). Read from the base branch.
 #
-# Repository context, v2 evidence and line counts let reviewers read changed files whole
+# Repository context, v2 evidence and cited reads let the reviewer read changed files whole
 # and cite exact lines (#168). Docs stay in review, so a change whose docs contradict its
 # code can be caught (#169): the exclude list is the default minus docs/** and *.md.
 #
-# With context on, a reviewer re-reads files over several turns, so the default 100k
-# per-persona budget ran out in every session on a 14-file change; 300k completed it.
+# One senior developer reviews the change in batches of about 500 lines. These token limits
+# completed a 1,771 line change with 551,680 tokens; 600,000 was too few. The session
+# timeout must leave the workflow's 60 minute job time to post the review.
+profile: self-hosted@1
+personas: [senior-dev]
+inspection:
+  batch_lines: 500
+  compact_context: true
+  short_paths: true
+  targeted: true
+  generated_shell_checks: true
+  continue_batches: true
 models:
   default:
     provider: openai
     base_url: https://llm.vividynamics.com/v1
     model: gpt-6.1-sol
     effort: high
-    structured_output: json_schema
-    cache_breakpoints: true
+    max_output_tokens: 32768
+    max_cutoffs: 1
     # Resend a request that fails transiently (timeout, 429, 502, 503, 504, 529).
     request_retries: 2
     request_retry_seconds: 60
+  # The gateway accepts this model name without listing it, which the profile's check needs.
+  preflight: {route: false, request: false}
+  session_timeout_seconds: 3000
+  session_wrapup_seconds: 2000
+  enforce_wrapup_seconds: true
+  session_wrapup_turns: 40
+  reserve_final_turn: true
 context:
   enabled: true
-  line_counts: true
+  tests_and_contracts: true
+  max_file_bytes: 262144
 findings:
   evidence: v2
-  citation_correction: true
+  citation_check: session
+  cited_reads: true
+  trace_correction: true
+  match_trace_lines: true
+  match_deleted_lines: true
+  match_deleted_blocks: true
+  match_reanchored_lines: true
+  match_corrected_lines: true
+  match_blank_lines: true
+  match_off_patch_lines: true
+  trace_correction_timeout_seconds: 90
+verdict:
+  require_anchor_evidence: true
+  escalate_dropped_blockers: true
+  require_failure_path: true
+  require_statement_quotes: true
 github:
   post_mode: comment
+  inline_comments: blocking
   paths:
     exclude: [package-lock.json, yarn.lock, pnpm-lock.yaml, Gemfile.lock, poetry.lock, uv.lock, Cargo.lock, go.sum, "**/vendor/**", "**/node_modules/**", "*.min.js", "*.min.css", "*.snap", "*.generated.*"]
 budgets:
-  per_persona_tokens: 300000
-  review_max_tokens: 1200000
+  per_persona_tokens: 2000000
+  review_max_tokens: 2000000
+  wrapup: 0.7

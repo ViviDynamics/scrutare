@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from scrutare import __version__
+from scrutare.config import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "ghcr.io/vividynamics/scrutare:2026.10.2"
@@ -137,3 +138,18 @@ def test_acceptance_config_focuses_approved_rail_and_invalid_case_stops_early():
 
     with pytest.raises(ValueError):
         parse_config((root / "failure.yaml").read_text())
+
+
+def test_this_repository_review_config_loads_and_leaves_the_job_time_to_post():
+    config = load_config(ROOT / ".github/scrutare.yaml").to_dict()
+    workflow = yaml.safe_load((ROOT / ".github/workflows/scrutare.yml").read_text())
+    job_seconds = workflow["jobs"]["review"]["timeout-minutes"] * 60
+    assert config["models"]["session_timeout_seconds"] <= job_seconds - 600
+
+
+def test_this_repository_review_failure_is_reported_without_failing_the_job():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/scrutare.yml").read_text())
+    review, report = workflow["jobs"]["review"]["steps"]
+    assert review["id"] == "review" and review["continue-on-error"] is True
+    assert "steps.review.outcome == 'failure'" in report["if"]
+    assert report["run"].startswith('gh pr comment "$PR"')
