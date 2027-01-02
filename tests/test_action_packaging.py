@@ -144,9 +144,9 @@ def test_this_repository_review_has_time_to_post_and_to_report_a_stall():
     config = load_config(ROOT / ".github/scrutare.yaml").to_dict()
     workflow = yaml.safe_load((ROOT / ".github/workflows/scrutare.yml").read_text())
     job = workflow["jobs"]["review"]
-    step_minutes = job["steps"][0]["timeout-minutes"]
+    step_minutes, report_minutes = (step["timeout-minutes"] for step in job["steps"])
     assert config["models"]["session_timeout_seconds"] <= (step_minutes - 5) * 60
-    assert step_minutes <= job["timeout-minutes"] - 5
+    assert step_minutes + report_minutes <= job["timeout-minutes"] - 5
 
 
 def test_this_repository_review_failure_is_reported_without_failing_the_job():

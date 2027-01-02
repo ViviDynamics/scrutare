@@ -7,8 +7,8 @@
 #
 # One senior developer reviews the change in batches of about 500 lines. On a 1,771 line
 # change, a 2,000,000 token cap covered every batch and used 551,680 tokens; a 600,000 token
-# cap covered one batch of four. Keep the session timeout below the workflow's 55 minute
-# review step, so there is time to post the review.
+# cap covered one batch of four. All batches share the one session timeout. Keep it below the
+# workflow's 50 minute review step, so there is time to post the review.
 profile: self-hosted@1
 personas: [senior-dev]
 inspection:
@@ -31,8 +31,8 @@ models:
     request_retry_seconds: 60
   # The gateway accepts this model name without listing it, which the profile's check needs.
   preflight: {route: false, request: false}
-  session_timeout_seconds: 3000
-  session_wrapup_seconds: 2000
+  session_timeout_seconds: 2700
+  session_wrapup_seconds: 1800
   enforce_wrapup_seconds: true
   session_wrapup_turns: 40
   reserve_final_turn: true
