@@ -5,9 +5,10 @@
 # and cite exact lines (#168). Docs stay in review, so a change whose docs contradict its
 # code can be caught (#169): the exclude list is the default minus docs/** and *.md.
 #
-# One senior developer reviews the change in batches of about 500 lines. These token limits
-# completed a 1,771 line change with 551,680 tokens; 600,000 was too few. The session
-# timeout must leave the workflow's 60 minute job time to post the review.
+# One senior developer reviews the change in batches of about 500 lines. On a 1,771 line
+# change, a 2,000,000 token cap covered every batch and used 551,680 tokens; a 600,000 token
+# cap covered one batch of four. Keep the session timeout below the workflow's 55 minute
+# review step, so there is time to post the review.
 profile: self-hosted@1
 personas: [senior-dev]
 inspection:

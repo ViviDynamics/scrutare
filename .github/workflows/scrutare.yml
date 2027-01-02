@@ -24,6 +24,8 @@ jobs:
     steps:
       - uses: ViviDynamics/scrutare@2026.12.48
         id: review
+        # Ends before the job does, so a stalled review can still be reported below.
+        timeout-minutes: 55
         # Advisory: a failed review must not turn the pull request red or block a merge.
         # The run and its uploaded diagnostics still record why it failed.
         continue-on-error: true
@@ -34,14 +36,15 @@ jobs:
           config: .github/scrutare.yaml
       # The job stays green when a review fails, so say so on the pull request. A fork's
       # token cannot comment; its failure shows only in the run.
-      - if: >-
+      - continue-on-error: true
+        if: >-
           ${{ steps.review.outcome == 'failure' &&
           github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: >-
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY"
           --body "The Scrutare review of $HEAD did not finish. This does not block the merge. [See why]($RUN)."

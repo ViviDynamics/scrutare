@@ -140,16 +140,20 @@ def test_acceptance_config_focuses_approved_rail_and_invalid_case_stops_early():
         parse_config((root / "failure.yaml").read_text())
 
 
-def test_this_repository_review_config_loads_and_leaves_the_job_time_to_post():
+def test_this_repository_review_has_time_to_post_and_to_report_a_stall():
     config = load_config(ROOT / ".github/scrutare.yaml").to_dict()
     workflow = yaml.safe_load((ROOT / ".github/workflows/scrutare.yml").read_text())
-    job_seconds = workflow["jobs"]["review"]["timeout-minutes"] * 60
-    assert config["models"]["session_timeout_seconds"] <= job_seconds - 600
+    job = workflow["jobs"]["review"]
+    step_minutes = job["steps"][0]["timeout-minutes"]
+    assert config["models"]["session_timeout_seconds"] <= (step_minutes - 5) * 60
+    assert step_minutes <= job["timeout-minutes"] - 5
 
 
 def test_this_repository_review_failure_is_reported_without_failing_the_job():
     workflow = yaml.safe_load((ROOT / ".github/workflows/scrutare.yml").read_text())
     review, report = workflow["jobs"]["review"]["steps"]
-    assert review["id"] == "review" and review["continue-on-error"] is True
+    assert review["id"] == "review"
+    assert review["continue-on-error"] is True and report["continue-on-error"] is True
     assert "steps.review.outcome == 'failure'" in report["if"]
+    assert report["env"]["RUN"].endswith("/attempts/${{ github.run_attempt }}")
     assert report["run"].startswith('gh pr comment "$PR"')
